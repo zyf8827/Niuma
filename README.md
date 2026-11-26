@@ -74,6 +74,10 @@
 
 ### 总体架构
 
+![Mendora 多 Agent 协作架构。调度 Agent 受理钉钉消息并统一回复，工单 Agent 在隔离沙箱内排障，策展 Agent 将结案经验沉淀到知识库，技术人员通过工作台协助或接管。](docs/assets/mendora-architecture.png)
+
+图中展示的是产品目标架构。技术人员可在工作台补充证据，交由工单 Agent 继续排查，也可以直接接管工单，接管后 AI 保持静默。各能力的接线情况见[项目现状与边界](docs/agents/项目现状与边界.md)。
+
 ```mermaid
 flowchart TB
     subgraph Channels["IM 与通知渠道"]
