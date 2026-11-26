@@ -32,7 +32,20 @@ func main() {
 		os.Exit(1)
 	}
 
-	st := store.NewMemoryStore()
+	var st store.Store
+	if cfg.Database.URL != "" {
+		pgStore, err := store.NewPostgresStore(context.Background(), cfg.Database.URL)
+		if err != nil {
+			logger.Error("init postgres store failed", "error", err)
+			os.Exit(1)
+		}
+		defer pgStore.Close()
+		st = pgStore
+		logger.Info("using PostgreSQL store (migrations applied)")
+	} else {
+		st = store.NewMemoryStore()
+		logger.Info("using in-memory store (set MENDORA_DATABASE_URL for PostgreSQL)")
+	}
 	authSvc := auth.NewService(st)
 	memMgr := memory.NewManager(cfg.Storage.DataDir)
 	kbSvc := builtin.NewService(cfg.Storage.DataDir)

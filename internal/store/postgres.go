@@ -1,0 +1,406 @@
+package store
+
+import (
+	"context"
+	_ "embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"mendora/internal/domain"
+)
+
+//go:embed migrations/00001_init.sql
+var initMigrationSQL string
+
+// PostgresStore implements Store backed by PostgreSQL + pgvector via pgxpool.
+type PostgresStore struct {
+	pool *pgxpool.Pool
+}
+
+func NewPostgresStore(ctx context.Context, connURL string) (*PostgresStore, error) {
+	pool, err := pgxpool.New(ctx, connURL)
+	if err != nil {
+		return nil, fmt.Errorf("connect postgres: %w", err)
+	}
+	if err := pool.Ping(ctx); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("ping postgres: %w", err)
+	}
+	ps := &PostgresStore{pool: pool}
+	if err := ps.Migrate(ctx); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("migrate postgres: %w", err)
+	}
+	return ps, nil
+}
+
+func (p *PostgresStore) Close() { p.pool.Close() }
+
+func (p *PostgresStore) Migrate(ctx context.Context) error {
+	_, err := p.pool.Exec(ctx, initMigrationSQL)
+	return err
+}
+
+func (p *PostgresStore) CreateUser(ctx context.Context, u *domain.User) error {
+	_, err := p.pool.Exec(ctx, `
+		INSERT INTO users (id, username, display_name, password_hash, role, dingtalk_user_id, active, created_at, updated_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+		u.ID, u.Username, u.DisplayName, u.PasswordHash, string(u.Role), u.DingTalkUserID, u.Active, u.CreatedAt, u.UpdatedAt)
+	if err != nil && strings.Contains(err.Error(), "duplicate key") {
+		return ErrConflict
+	}
+	return err
+}
+
+func (p *PostgresStore) GetUserByID(ctx context.Context, id string) (*domain.User, error) {
+	return p.scanUser(p.pool.QueryRow(ctx, `SELECT id, username, display_name, password_hash, role, dingtalk_user_id, active, created_at, updated_at FROM users WHERE id=$1`, id))
+}
+
+func (p *PostgresStore) GetUserByUsername(ctx context.Context, username string) (*domain.User, error) {
+	return p.scanUser(p.pool.QueryRow(ctx, `SELECT id, username, display_name, password_hash, role, dingtalk_user_id, active, created_at, updated_at FROM users WHERE username=$1`, username))
+}
+
+func (p *PostgresStore) ListUsers(ctx context.Context) ([]*domain.User, error) {
+	rows, err := p.pool.Query(ctx, `SELECT id, username, display_name, password_hash, role, dingtalk_user_id, active, created_at, updated_at FROM users ORDER BY created_at ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*domain.User
+	for rows.Next() {
+		u, err := p.scanUser(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+func (p *PostgresStore) scanUser(row pgx.Row) (*domain.User, error) {
+	var u domain.User
+	var role string
+	if err := row.Scan(&u.ID, &u.Username, &u.DisplayName, &u.PasswordHash, &role, &u.DingTalkUserID, &u.Active, &u.CreatedAt, &u.UpdatedAt); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	u.Role = domain.UserRole(role)
+	return &u, nil
+}
+
+func (p *PostgresStore) CreateProject(ctx context.Context, prj *domain.Project) error {
+	cfgRaw, _ := json.Marshal(prj.AgentConfig)
+	_, err := p.pool.Exec(ctx, `
+		INSERT INTO projects (id, key, name, description, profile_md, agent_config, status, created_at, updated_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+		prj.ID, prj.Key, prj.Name, prj.Description, prj.ProfileMD, cfgRaw, prj.Status, prj.CreatedAt, prj.UpdatedAt)
+	if err != nil && strings.Contains(err.Error(), "duplicate key") {
+		return ErrConflict
+	}
+	return err
+}
+
+func (p *PostgresStore) GetProject(ctx context.Context, id string) (*domain.Project, error) {
+	return p.scanProject(p.pool.QueryRow(ctx, `SELECT id, key, name, description, profile_md, agent_config, status, created_at, updated_at FROM projects WHERE id=$1`, id))
+}
+
+func (p *PostgresStore) ListProjects(ctx context.Context) ([]*domain.Project, error) {
+	rows, err := p.pool.Query(ctx, `SELECT id, key, name, description, profile_md, agent_config, status, created_at, updated_at FROM projects ORDER BY created_at ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*domain.Project
+	for rows.Next() {
+		prj, err := p.scanProject(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, prj)
+	}
+	return out, rows.Err()
+}
+
+func (p *PostgresStore) UpdateProject(ctx context.Context, prj *domain.Project) error {
+	cfgRaw, _ := json.Marshal(prj.AgentConfig)
+	tag, err := p.pool.Exec(ctx, `
+		UPDATE projects SET name=$2, description=$3, profile_md=$4, agent_config=$5, status=$6, updated_at=$7 WHERE id=$1`,
+		prj.ID, prj.Name, prj.Description, prj.ProfileMD, cfgRaw, prj.Status, prj.UpdatedAt)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (p *PostgresStore) scanProject(row pgx.Row) (*domain.Project, error) {
+	var prj domain.Project
+	var cfgRaw []byte
+	if err := row.Scan(&prj.ID, &prj.Key, &prj.Name, &prj.Description, &prj.ProfileMD, &cfgRaw, &prj.Status, &prj.CreatedAt, &prj.UpdatedAt); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	prj.AgentConfig = domain.DefaultProjectAgentConfig()
+	_ = json.Unmarshal(cfgRaw, &prj.AgentConfig)
+	return &prj, nil
+}
+
+func (p *PostgresStore) NextTicketNumber(ctx context.Context, projectID, projectKey string) (string, error) {
+	var count int
+	if err := p.pool.QueryRow(ctx, `SELECT COUNT(*) FROM tickets WHERE project_id=$1`, projectID).Scan(&count); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%s-%d", projectKey, count+1), nil
+}
+
+func (p *PostgresStore) CreateTicket(ctx context.Context, t *domain.Ticket) error {
+	var concRaw []byte
+	if t.AIConclusion != nil {
+		concRaw, _ = json.Marshal(t.AIConclusion)
+	}
+	snapRaw, _ := json.Marshal(t.RepoSnapshots)
+	_, err := p.pool.Exec(ctx, `
+		INSERT INTO tickets (
+			id, project_id, number, title, summary, status, handling_mode, kind, priority, category,
+			issue_kind, affected_version, fixed_version, fix_ref, fixed_at, fixed_by,
+			reporter_id, reporter_name, conversation_id, assignee_user_id,
+			ai_conclusion, human_conclusion_md, resolution, repo_snapshots, tech_assist_prompt,
+			answered_at, closed_at, reopened_count, last_activity_at, created_at, updated_at
+		) VALUES (
+			$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,
+			$11,$12,$13,$14,$15,$16,
+			$17,$18,$19,$20,
+			$21,$22,$23,$24,$25,
+			$26,$27,$28,$29,$30,$31
+		)`,
+		t.ID, t.ProjectID, t.Number, t.Title, t.Summary, string(t.Status), string(t.HandlingMode), t.Kind, t.Priority, t.Category,
+		string(t.IssueKind), t.AffectedVersion, t.FixedVersion, t.FixRef, t.FixedAt, t.FixedBy,
+		t.ReporterID, t.ReporterName, t.ConversationID, t.AssigneeUserID,
+		concRaw, t.HumanConclusionMD, t.Resolution, snapRaw, t.TechAssistPrompt,
+		t.AnsweredAt, t.ClosedAt, t.ReopenedCount, t.LastActivityAt, t.CreatedAt, t.UpdatedAt)
+	return err
+}
+
+func (p *PostgresStore) GetTicket(ctx context.Context, id string) (*domain.Ticket, error) {
+	return p.scanTicket(p.pool.QueryRow(ctx, `
+		SELECT id, project_id, number, title, summary, status, handling_mode, kind, priority, category,
+			issue_kind, affected_version, fixed_version, fix_ref, fixed_at, fixed_by,
+			reporter_id, reporter_name, conversation_id, assignee_user_id,
+			ai_conclusion, human_conclusion_md, resolution, repo_snapshots, tech_assist_prompt,
+			answered_at, closed_at, reopened_count, last_activity_at, created_at, updated_at
+		FROM tickets WHERE id=$1`, id))
+}
+
+func (p *PostgresStore) ListTickets(ctx context.Context, f TicketFilter) ([]*domain.Ticket, error) {
+	rows, err := p.pool.Query(ctx, `
+		SELECT id, project_id, number, title, summary, status, handling_mode, kind, priority, category,
+			issue_kind, affected_version, fixed_version, fix_ref, fixed_at, fixed_by,
+			reporter_id, reporter_name, conversation_id, assignee_user_id,
+			ai_conclusion, human_conclusion_md, resolution, repo_snapshots, tech_assist_prompt,
+			answered_at, closed_at, reopened_count, last_activity_at, created_at, updated_at
+		FROM tickets
+		WHERE ($1='' OR project_id=$1)
+		  AND ($2='' OR status=$2)
+		  AND ($3='' OR handling_mode=$3)
+		  AND ($4='' OR issue_kind=$4)
+		  AND ($5='' OR number ILIKE '%'||$5||'%' OR title ILIKE '%'||$5||'%' OR reporter_name ILIKE '%'||$5||'%')
+		ORDER BY updated_at DESC`,
+		f.ProjectID, string(f.Status), string(f.HandlingMode), string(f.IssueKind), strings.TrimSpace(f.Query))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*domain.Ticket
+	for rows.Next() {
+		tk, err := p.scanTicket(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, tk)
+	}
+	return out, rows.Err()
+}
+
+func (p *PostgresStore) UpdateTicket(ctx context.Context, t *domain.Ticket) error {
+	var concRaw []byte
+	if t.AIConclusion != nil {
+		concRaw, _ = json.Marshal(t.AIConclusion)
+	}
+	snapRaw, _ := json.Marshal(t.RepoSnapshots)
+	tag, err := p.pool.Exec(ctx, `
+		UPDATE tickets SET
+			title=$2, summary=$3, status=$4, handling_mode=$5, priority=$6, category=$7,
+			issue_kind=$8, affected_version=$9, fixed_version=$10, fix_ref=$11, fixed_at=$12, fixed_by=$13,
+			assignee_user_id=$14, ai_conclusion=$15, human_conclusion_md=$16, resolution=$17,
+			repo_snapshots=$18, tech_assist_prompt=$19, answered_at=$20, closed_at=$21,
+			reopened_count=$22, last_activity_at=$23, updated_at=$24
+		WHERE id=$1`,
+		t.ID, t.Title, t.Summary, string(t.Status), string(t.HandlingMode), t.Priority, t.Category,
+		string(t.IssueKind), t.AffectedVersion, t.FixedVersion, t.FixRef, t.FixedAt, t.FixedBy,
+		t.AssigneeUserID, concRaw, t.HumanConclusionMD, t.Resolution,
+		snapRaw, t.TechAssistPrompt, t.AnsweredAt, t.ClosedAt,
+		t.ReopenedCount, t.LastActivityAt, t.UpdatedAt)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (p *PostgresStore) scanTicket(row pgx.Row) (*domain.Ticket, error) {
+	var t domain.Ticket
+	var status, mode, issueKind string
+	var concRaw, snapRaw []byte
+	if err := row.Scan(
+		&t.ID, &t.ProjectID, &t.Number, &t.Title, &t.Summary, &status, &mode, &t.Kind, &t.Priority, &t.Category,
+		&issueKind, &t.AffectedVersion, &t.FixedVersion, &t.FixRef, &t.FixedAt, &t.FixedBy,
+		&t.ReporterID, &t.ReporterName, &t.ConversationID, &t.AssigneeUserID,
+		&concRaw, &t.HumanConclusionMD, &t.Resolution, &snapRaw, &t.TechAssistPrompt,
+		&t.AnsweredAt, &t.ClosedAt, &t.ReopenedCount, &t.LastActivityAt, &t.CreatedAt, &t.UpdatedAt,
+	); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	t.Status = domain.TicketStatus(status)
+	t.HandlingMode = domain.HandlingMode(mode)
+	t.IssueKind = domain.IssueKind(issueKind)
+	if len(concRaw) > 0 {
+		var c domain.Conclusion
+		if json.Unmarshal(concRaw, &c) == nil {
+			t.AIConclusion = &c
+		}
+	}
+	if len(snapRaw) > 0 {
+		_ = json.Unmarshal(snapRaw, &t.RepoSnapshots)
+	}
+	return &t, nil
+}
+
+func (p *PostgresStore) AppendTicketEvent(ctx context.Context, ev *domain.TicketEvent) error {
+	_, err := p.pool.Exec(ctx, `INSERT INTO ticket_events (id, ticket_id, type, actor, payload, created_at) VALUES ($1,$2,$3,$4,$5,$6)`,
+		ev.ID, ev.TicketID, ev.Type, ev.Actor, ev.Payload, ev.CreatedAt)
+	return err
+}
+
+func (p *PostgresStore) ListTicketEvents(ctx context.Context, ticketID string) ([]*domain.TicketEvent, error) {
+	rows, err := p.pool.Query(ctx, `SELECT id, ticket_id, type, actor, payload, created_at FROM ticket_events WHERE ticket_id=$1 ORDER BY created_at ASC`, ticketID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*domain.TicketEvent
+	for rows.Next() {
+		var ev domain.TicketEvent
+		if err := rows.Scan(&ev.ID, &ev.TicketID, &ev.Type, &ev.Actor, &ev.Payload, &ev.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, &ev)
+	}
+	return out, rows.Err()
+}
+
+func (p *PostgresStore) CreateAgentRun(ctx context.Context, r *domain.AgentRun) error {
+	_, err := p.pool.Exec(ctx, `
+		INSERT INTO agent_runs (id, project_id, ticket_id, role, model, trigger, status, stop_reason, tokens_in, tokens_out, started_at, ended_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+		r.ID, r.ProjectID, r.TicketID, string(r.Role), r.Model, r.Trigger, r.Status, r.StopReason, r.TokensIn, r.TokensOut, r.StartedAt, r.EndedAt)
+	return err
+}
+
+func (p *PostgresStore) UpdateAgentRun(ctx context.Context, r *domain.AgentRun) error {
+	_, err := p.pool.Exec(ctx, `UPDATE agent_runs SET status=$2, stop_reason=$3, tokens_in=$4, tokens_out=$5, ended_at=$6 WHERE id=$1`,
+		r.ID, r.Status, r.StopReason, r.TokensIn, r.TokensOut, r.EndedAt)
+	return err
+}
+
+func (p *PostgresStore) ListAgentRuns(ctx context.Context, ticketID string) ([]*domain.AgentRun, error) {
+	rows, err := p.pool.Query(ctx, `
+		SELECT id, project_id, ticket_id, role, model, trigger, status, stop_reason, tokens_in, tokens_out, started_at, ended_at
+		FROM agent_runs WHERE ($1='' OR ticket_id=$1) ORDER BY started_at DESC`, ticketID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*domain.AgentRun
+	for rows.Next() {
+		var r domain.AgentRun
+		var role string
+		if err := rows.Scan(&r.ID, &r.ProjectID, &r.TicketID, &role, &r.Model, &r.Trigger, &r.Status, &r.StopReason, &r.TokensIn, &r.TokensOut, &r.StartedAt, &r.EndedAt); err != nil {
+			return nil, err
+		}
+		r.Role = domain.AgentRole(role)
+		out = append(out, &r)
+	}
+	return out, rows.Err()
+}
+
+func (p *PostgresStore) AppendAgentEvent(ctx context.Context, ev *domain.AgentEvent) error {
+	_, err := p.pool.Exec(ctx, `INSERT INTO agent_events (id, run_id, seq, type, payload, created_at) VALUES ($1,$2,$3,$4,$5,$6)`,
+		ev.ID, ev.RunID, ev.Seq, ev.Type, ev.Payload, ev.CreatedAt)
+	return err
+}
+
+func (p *PostgresStore) ListAgentEvents(ctx context.Context, runID string) ([]*domain.AgentEvent, error) {
+	rows, err := p.pool.Query(ctx, `SELECT id, run_id, seq, type, payload, created_at FROM agent_events WHERE run_id=$1 ORDER BY seq ASC`, runID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*domain.AgentEvent
+	for rows.Next() {
+		var ev domain.AgentEvent
+		if err := rows.Scan(&ev.ID, &ev.RunID, &ev.Seq, &ev.Type, &ev.Payload, &ev.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, &ev)
+	}
+	return out, rows.Err()
+}
+
+func (p *PostgresStore) RecordMemoryChange(ctx context.Context, c *domain.AgentMemoryChange) error {
+	srcRaw, _ := json.Marshal(c.SourceTicketIDs)
+	_, err := p.pool.Exec(ctx, `
+		INSERT INTO agent_memory_changes (id, project_id, role, git_commit, source_ticket_ids, actor, summary, rolled_back, created_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+		c.ID, c.ProjectID, string(c.Role), c.GitCommit, srcRaw, c.Actor, c.Summary, c.RolledBack, c.CreatedAt)
+	return err
+}
+
+func (p *PostgresStore) ListMemoryChanges(ctx context.Context, projectID string, role domain.AgentRole) ([]*domain.AgentMemoryChange, error) {
+	rows, err := p.pool.Query(ctx, `
+		SELECT id, project_id, role, git_commit, source_ticket_ids, actor, summary, rolled_back, created_at
+		FROM agent_memory_changes WHERE project_id=$1 AND ($2='' OR role=$2) ORDER BY created_at DESC`,
+		projectID, string(role))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*domain.AgentMemoryChange
+	for rows.Next() {
+		var c domain.AgentMemoryChange
+		var r string
+		var srcRaw []byte
+		if err := rows.Scan(&c.ID, &c.ProjectID, &r, &c.GitCommit, &srcRaw, &c.Actor, &c.Summary, &c.RolledBack, &c.CreatedAt); err != nil {
+			return nil, err
+		}
+		c.Role = domain.AgentRole(r)
+		_ = json.Unmarshal(srcRaw, &c.SourceTicketIDs)
+		out = append(out, &c)
+	}
+	return out, rows.Err()
+}
