@@ -73,6 +73,18 @@ func (m *MCPSource) ListTools(ctx context.Context) ([]mcpToolDesc, error) {
 }
 
 func (m *MCPSource) CallTool(ctx context.Context, name string, args json.RawMessage) (string, error) {
+	if len(m.cfg.AllowTools) > 0 {
+		allowed := false
+		for _, n := range m.cfg.AllowTools {
+			if n == name {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return "", fmt.Errorf("mcp tool %q is not in allow_tools", name)
+		}
+	}
 	var parsed any = map[string]any{}
 	if len(args) > 0 {
 		_ = json.Unmarshal(args, &parsed)

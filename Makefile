@@ -1,10 +1,13 @@
 GO := /usr/local/go/bin/go
 export PATH := /usr/local/go/bin:$(PATH)
 
-.PHONY: dev-backend dev-web build test lint sandbox-image
+.PHONY: dev dev-backend dev-web build test lint sandbox-image
+
+dev:
+	$(MAKE) -j2 dev-backend dev-web
 
 dev-backend:
-	$(GO) run ./cmd/mendora server
+	./scripts/dev-backend.sh
 
 dev-web:
 	cd web && pnpm dev

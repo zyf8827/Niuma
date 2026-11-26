@@ -160,3 +160,65 @@ func (s *BotSender) postJSON(ctx context.Context, url string, payload any) error
 	}
 	return nil
 }
+
+// WebhookSender implements channel.Sender on top of BotSender using per-conversation session webhooks.
+type WebhookSender struct {
+	bot            *BotSender
+	resolveWebhook func(convID string) string
+}
+
+func NewWebhookSender(bot *BotSender, resolveWebhook func(convID string) string) *WebhookSender {
+	if bot == nil {
+		bot = NewBotSender()
+	}
+	return &WebhookSender{bot: bot, resolveWebhook: resolveWebhook}
+}
+
+func (s *WebhookSender) Capabilities() channel.Capabilities {
+	return channel.Capabilities{
+		SupportsCard:       true,
+		SupportsCardUpdate: false,
+		SupportsMention:    true,
+		SupportsPullSync:   true,
+	}
+}
+
+func (s *WebhookSender) SendText(ctx context.Context, convID, text string, mentionIDs []string) (string, error) {
+	if s.resolveWebhook == nil {
+		return "", fmt.Errorf("dingtalk session webhook resolver not configured")
+	}
+	webhookURL := strings.TrimSpace(s.resolveWebhook(convID))
+	if webhookURL == "" {
+		return "", fmt.Errorf("no dingtalk session webhook cached for conversation %s", convID)
+	}
+	if err := s.bot.guard.Check(nil, text, false); err != nil {
+		return "", err
+	}
+	payload := map[string]any{
+		"msgtype": "text",
+		"text": map[string]string{
+			"content": text,
+		},
+		"at": map[string]any{
+			"atUserIds": mentionIDs,
+		},
+	}
+	if err := s.bot.postJSON(ctx, webhookURL, payload); err != nil {
+		return "", err
+	}
+	return domain.NewID("dtmsg"), nil
+}
+
+func (s *WebhookSender) SendMarkdown(ctx context.Context, convID, title, md string, mentionIDs []string) (string, error) {
+	if s.resolveWebhook == nil {
+		return "", fmt.Errorf("dingtalk session webhook resolver not configured")
+	}
+	webhookURL := strings.TrimSpace(s.resolveWebhook(convID))
+	if webhookURL == "" {
+		return "", fmt.Errorf("no dingtalk session webhook cached for conversation %s", convID)
+	}
+	if err := s.bot.SendMarkdown(ctx, webhookURL, nil, title, md, mentionIDs, false); err != nil {
+		return "", err
+	}
+	return domain.NewID("dtmsg"), nil
+}

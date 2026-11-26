@@ -1,5 +1,9 @@
 server:
   addr: ":18487"
+  # 反向代理后的对外根地址。留空则管理台不生成钉钉回调地址。
+  # 也可用环境变量 MENDORA_PUBLIC_BASE_URL 覆盖。
+  public_base_url: ""
+  # 生产环境改为 false，不再灌入演示项目和工单。没有超级管理员时仍会创建 admin / admin123。
   dev_seed: true
   session_secret: "change-me-in-production"
 ldap:
@@ -30,6 +34,7 @@ sandbox:
   max_global_concurrent_agents: 5
 
 channel:
+  dws_config_dir: ""
   dingtalk_poll_interval_sec: 30
   mention_immediate_pull_timeout_sec: 3
   unattributed_retention_days: 30
@@ -79,41 +84,45 @@ llm:
     ticket: ""
     curator: ""
     memory_reflect: ""
-    vision: "vision"
-    ocr: "ocr"
-    asr: "asr"
-    embedding: "embed"
-    rerank: "rerank"
+    # 以下可选能力默认留空：
+    # - vision 留空时默认使用主 LLM（视为多模态）
+    # - ocr 留空时使用内置离线 OCR
+    # - asr / embedding / rerank 留空时默认不启用（检索不走向量召回）
+    vision: ""
+    ocr: ""
+    asr: ""
+    embedding: ""
+    rerank: ""
   providers:
     dashscope:
+      name: "阿里云百炼 (DashScope)"
       base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1"
       api_key_env: "DASHSCOPE_API_KEY"
     deepseek:
+      name: "DeepSeek"
       base_url: "https://api.deepseek.com/v1"
       api_key_env: "DEEPSEEK_API_KEY"
+    glm_coding:
+      name: "智谱 GLM Coding Plan"
+      base_url: "https://open.bigmodel.cn/api/coding/paas/v4"
+      api_key_env: "GLM_API_KEY"
+    mimo:
+      name: "小米 MiMo"
+      base_url: "https://api.xiaomimimo.com/v1"
+      api_key_env: "MIMO_API_KEY"
+    kimi:
+      name: "Kimi (Moonshot)"
+      base_url: "https://api.moonshot.cn/v1"
+      api_key_env: "MOONSHOT_API_KEY"
   model_profiles:
     fast:
+      kind: "llm"
       provider: "dashscope"
       model: "qwen-plus"
       max_context: 128000
     strong:
+      kind: "llm"
       provider: "deepseek"
       model: "deepseek-chat"
       max_context: 128000
       fallback: ["dashscope/qwen-max"]
-    vision:
-      provider: "dashscope"
-      model: "qwen-vl-max"
-    ocr:
-      provider: "dashscope"
-      model: "qwen-vl-ocr"
-    asr:
-      provider: "dashscope"
-      model: "qwen3-asr"
-    embed:
-      provider: "dashscope"
-      model: "qwen3-vl-embedding"
-      dims: 1024
-    rerank:
-      provider: "dashscope"
-      model: "qwen3-vl-reranker"

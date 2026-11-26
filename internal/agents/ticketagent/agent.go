@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"mendora/internal/domain"
@@ -59,23 +60,31 @@ func (o *Orchestrator) BuildSystemPrompt(prj *domain.Project) string {
 	return b.String()
 }
 
-func (o *Orchestrator) BuildToolset(prj *domain.Project, tk *domain.Ticket) *tool.Registry {
-	return tool.NewRegistry(
+func (o *Orchestrator) BuildToolset(prj *domain.Project, tk *domain.Ticket, extra ...tool.Tool) *tool.Registry {
+	tools := []tool.Tool{
 		&kbSearchTool{kb: o.kb, projectKey: prj.Key},
 		&kbReadTool{kb: o.kb, projectKey: prj.Key},
 		&ticketSearchTool{store: o.store, projectID: tk.ProjectID, ticketID: tk.ID},
 		&ticketNoteTool{store: o.store, ticketID: tk.ID},
+		&updateSummaryTool{store: o.store, ticketID: tk.ID},
 		&requestInfoTool{store: o.store, ticketID: tk.ID},
 		&requestTechAssistTool{store: o.store, ticketID: tk.ID},
 		&submitConclusionTool{store: o.store, ticketID: tk.ID},
 		&requestEscalationTool{store: o.store, ticketID: tk.ID},
-	)
+	}
+	for _, t := range extra {
+		if t != nil {
+			tools = append(tools, t)
+		}
+	}
+	return tool.NewRegistry(tools...)
 }
 
 type RunOptions struct {
 	MaxContext     int
 	BeforeToolCall runtime.BeforeToolCallHook
 	Publish        runtime.EventSink
+	ExtraTools     []tool.Tool
 }
 
 func (o *Orchestrator) RunOnce(ctx context.Context, prj *domain.Project, tk *domain.Ticket, profileName, trigger, userPrompt string, env *tool.Env, opts RunOptions) (*domain.AgentRun, *runtime.RunResult, error) {
@@ -103,7 +112,12 @@ func (o *Orchestrator) RunOnce(ctx context.Context, prj *domain.Project, tk *dom
 	env.ProjectID = prj.ID
 	env.TicketID = tk.ID
 	env.AgentID = run.ID
-	env.TicketRevision = &tk.Revision
+	rev := tk.Revision
+	if env.TicketRevision == nil {
+		env.TicketRevision = &rev
+	} else {
+		atomic.StoreInt64(env.TicketRevision, rev)
+	}
 
 	var eventErr error
 	res, err := o.runner.Run(ctx, runtime.RunRequest{
@@ -116,7 +130,7 @@ func (o *Orchestrator) RunOnce(ctx context.Context, prj *domain.Project, tk *dom
 			MaxTokens:  prj.AgentConfig.TicketAgent.MaxTokensPerRun,
 			MaxElapsed: time.Duration(prj.AgentConfig.TicketAgent.MaxMinutesPerRun) * time.Minute,
 		},
-		Tools:          o.BuildToolset(prj, tk),
+		Tools:          o.BuildToolset(prj, tk, opts.ExtraTools...),
 		Env:            env,
 		Compaction:     runtime.CompactionConfig{MaxContextTokens: opts.MaxContext},
 		BeforeToolCall: opts.BeforeToolCall,
@@ -230,6 +244,49 @@ func (t *ticketNoteTool) Run(ctx context.Context, args json.RawMessage, _ *tool.
 		ID: domain.NewID("tevt"), TicketID: t.ticketID, Type: "agent_note", Actor: "agent:ticket", Payload: raw, CreatedAt: time.Now().UTC(),
 	})
 	return tool.Result{Output: "note recorded"}, nil
+}
+
+type updateSummaryTool struct {
+	store    store.Store
+	ticketID string
+}
+
+func (t *updateSummaryTool) Name() string { return "update_summary" }
+func (t *updateSummaryTool) Description() string {
+	return "根据最新排查进展精炼并更新当前工单摘要（仅更新内部摘要，不改变状态）"
+}
+func (t *updateSummaryTool) Permission() tool.Permission { return tool.PermTicketMutate }
+func (t *updateSummaryTool) Yields() bool                { return false }
+func (t *updateSummaryTool) Schema() json.RawMessage {
+	return json.RawMessage(`{"type":"object","properties":{"summary":{"type":"string"}},"required":["summary"]}`)
+}
+func (t *updateSummaryTool) Run(ctx context.Context, args json.RawMessage, env *tool.Env) (tool.Result, error) {
+	var in struct {
+		Summary string `json:"summary"`
+	}
+	if err := json.Unmarshal(args, &in); err != nil {
+		return tool.Result{Output: err.Error(), IsError: true}, nil
+	}
+	summary := strings.TrimSpace(in.Summary)
+	if summary == "" {
+		return tool.Result{Output: "summary is required", IsError: true}, nil
+	}
+	tk, err := activeTicket(ctx, t.store, t.ticketID, env)
+	if err != nil {
+		return tool.Result{Output: err.Error(), IsError: true}, nil
+	}
+	now := time.Now().UTC()
+	tk.Summary = summary
+	tk.UpdatedAt = now
+	if err := t.store.UpdateTicket(ctx, tk, &domain.TicketEvent{
+		ID: domain.NewID("tevt"), TicketID: t.ticketID, Type: "summary_updated", Actor: "agent:ticket", Payload: args, CreatedAt: now,
+	}); err != nil {
+		return tool.Result{}, err
+	}
+	if env != nil && env.TicketRevision != nil {
+		atomic.StoreInt64(env.TicketRevision, tk.Revision)
+	}
+	return tool.Result{Output: "summary updated"}, nil
 }
 
 type requestInfoTool struct {
@@ -390,7 +447,7 @@ func activeTicket(ctx context.Context, st store.Store, ticketID string, env *too
 	if tk.HandlingMode == domain.HandlingModeHuman {
 		return nil, ticket.ErrAlreadyHumanMode
 	}
-	if env != nil && env.TicketRevision != nil && tk.Revision != *env.TicketRevision {
+	if env != nil && env.TicketRevision != nil && tk.Revision != atomic.LoadInt64(env.TicketRevision) {
 		return nil, store.ErrConflict
 	}
 	return tk, nil

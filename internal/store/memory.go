@@ -23,6 +23,7 @@ type MemoryStore struct {
 	mu            sync.RWMutex
 	users         map[string]*domain.User
 	projects      map[string]*domain.Project
+	projectRepos  map[string]*domain.ProjectRepo
 	agentLeases   map[string]ticketAgentLease
 	tickets       map[string]*domain.Ticket
 	ticketSeq     map[string]int
@@ -31,12 +32,16 @@ type MemoryStore struct {
 	agentEvents   map[string][]*domain.AgentEvent
 	memoryChanges []*domain.AgentMemoryChange
 	kbImportJobs  map[string]*domain.KBImportJob
+	changes       changeBus
 }
+
+func (m *MemoryStore) SetChangeNotifier(fn Notifier) { m.changes.set(fn) }
 
 func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{
 		users:        make(map[string]*domain.User),
 		projects:     make(map[string]*domain.Project),
+		projectRepos: make(map[string]*domain.ProjectRepo),
 		agentLeases:  make(map[string]ticketAgentLease),
 		tickets:      make(map[string]*domain.Ticket),
 		ticketSeq:    make(map[string]int),
@@ -114,6 +119,27 @@ func (m *MemoryStore) ListUsers(_ context.Context) ([]*domain.User, error) {
 	return out, nil
 }
 
+func (m *MemoryStore) UpdateUser(_ context.Context, u *domain.User) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.users[u.ID]; !ok {
+		return ErrNotFound
+	}
+	cp := *u
+	m.users[u.ID] = &cp
+	return nil
+}
+
+func (m *MemoryStore) DeleteUser(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.users[id]; !ok {
+		return ErrNotFound
+	}
+	delete(m.users, id)
+	return nil
+}
+
 func (m *MemoryStore) CreateProject(_ context.Context, p *domain.Project) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -161,6 +187,79 @@ func (m *MemoryStore) UpdateProject(_ context.Context, p *domain.Project) error 
 	return nil
 }
 
+func (m *MemoryStore) ListProjectRepos(_ context.Context, projectID string) ([]*domain.ProjectRepo, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]*domain.ProjectRepo, 0)
+	for _, r := range m.projectRepos {
+		if r.ProjectID == projectID {
+			cp := *r
+			cp.HasSecret = cp.Secret != ""
+			out = append(out, &cp)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
+	return out, nil
+}
+
+func (m *MemoryStore) GetProjectRepo(_ context.Context, projectID, repoID string) (*domain.ProjectRepo, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	r, ok := m.projectRepos[repoID]
+	if !ok || r.ProjectID != projectID {
+		return nil, ErrNotFound
+	}
+	cp := *r
+	cp.HasSecret = cp.Secret != ""
+	return &cp, nil
+}
+
+func (m *MemoryStore) CreateProjectRepo(_ context.Context, r *domain.ProjectRepo) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.projects[r.ProjectID]; !ok {
+		return ErrNotFound
+	}
+	for _, existing := range m.projectRepos {
+		if existing.ProjectID == r.ProjectID && strings.EqualFold(existing.Name, r.Name) {
+			return ErrConflict
+		}
+	}
+	cp := *r
+	cp.HasSecret = cp.Secret != ""
+	m.projectRepos[r.ID] = &cp
+	return nil
+}
+
+func (m *MemoryStore) UpdateProjectRepo(_ context.Context, r *domain.ProjectRepo) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	existing, ok := m.projectRepos[r.ID]
+	if !ok || existing.ProjectID != r.ProjectID {
+		return ErrNotFound
+	}
+	for _, other := range m.projectRepos {
+		if other.ProjectID == r.ProjectID && other.ID != r.ID && strings.EqualFold(other.Name, r.Name) {
+			return ErrConflict
+		}
+	}
+	cp := *r
+	cp.HasSecret = cp.Secret != ""
+	m.projectRepos[r.ID] = &cp
+	return nil
+}
+
+func (m *MemoryStore) DeleteProjectRepo(_ context.Context, projectID, repoID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	existing, ok := m.projectRepos[repoID]
+	if !ok || existing.ProjectID != projectID {
+		return ErrNotFound
+	}
+	delete(m.projectRepos, repoID)
+	return nil
+}
+
 func (m *MemoryStore) NextTicketNumber(_ context.Context, projectID, projectKey string) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -181,12 +280,13 @@ func (m *MemoryStore) NextTicketNumber(_ context.Context, projectID, projectKey 
 
 func (m *MemoryStore) CreateTicket(_ context.Context, t *domain.Ticket, events ...*domain.TicketEvent) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	cp := *t
 	m.tickets[t.ID] = &cp
 	for _, event := range events {
 		m.appendTicketEvent(event)
 	}
+	m.mu.Unlock()
+	m.changes.emit(Change{Kind: "ticket", ProjectID: t.ProjectID, TicketID: t.ID})
 	return nil
 }
 
@@ -234,12 +334,13 @@ func (m *MemoryStore) ListTickets(_ context.Context, f TicketFilter) ([]*domain.
 
 func (m *MemoryStore) UpdateTicket(_ context.Context, t *domain.Ticket, events ...*domain.TicketEvent) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	existing := m.tickets[t.ID]
 	if existing == nil {
+		m.mu.Unlock()
 		return ErrNotFound
 	}
 	if existing.Revision != t.Revision {
+		m.mu.Unlock()
 		return ErrConflict
 	}
 	t.Revision++
@@ -248,13 +349,19 @@ func (m *MemoryStore) UpdateTicket(_ context.Context, t *domain.Ticket, events .
 	for _, event := range events {
 		m.appendTicketEvent(event)
 	}
+	projectID := t.ProjectID
+	ticketID := t.ID
+	m.mu.Unlock()
+	m.changes.emit(Change{Kind: "ticket", ProjectID: projectID, TicketID: ticketID})
 	return nil
 }
 
 func (m *MemoryStore) AppendTicketEvent(_ context.Context, ev *domain.TicketEvent) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.appendTicketEvent(ev)
+	ticketID := ev.TicketID
+	m.mu.Unlock()
+	m.changes.emit(Change{Kind: "ticket", TicketID: ticketID})
 	return nil
 }
 
@@ -277,20 +384,23 @@ func (m *MemoryStore) ListTicketEvents(_ context.Context, ticketID string) ([]*d
 
 func (m *MemoryStore) CreateAgentRun(_ context.Context, r *domain.AgentRun) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	cp := *r
 	m.agentRuns[r.ID] = &cp
+	m.mu.Unlock()
+	m.changes.emit(Change{Kind: "run", ProjectID: r.ProjectID, TicketID: r.TicketID, RunID: r.ID})
 	return nil
 }
 
 func (m *MemoryStore) UpdateAgentRun(_ context.Context, r *domain.AgentRun) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if _, ok := m.agentRuns[r.ID]; !ok {
+		m.mu.Unlock()
 		return ErrNotFound
 	}
 	cp := *r
 	m.agentRuns[r.ID] = &cp
+	m.mu.Unlock()
+	m.changes.emit(Change{Kind: "run", ProjectID: r.ProjectID, TicketID: r.TicketID, RunID: r.ID})
 	return nil
 }
 
@@ -373,18 +483,21 @@ func cloneKBImportJob(j *domain.KBImportJob) *domain.KBImportJob {
 
 func (m *MemoryStore) CreateKBImportJob(_ context.Context, j *domain.KBImportJob) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.kbImportJobs[j.ID] = cloneKBImportJob(j)
+	m.mu.Unlock()
+	m.changes.emit(Change{Kind: "kb_import", ProjectID: j.ProjectID, RunID: j.RunID})
 	return nil
 }
 
 func (m *MemoryStore) UpdateKBImportJob(_ context.Context, j *domain.KBImportJob) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if _, ok := m.kbImportJobs[j.ID]; !ok {
+		m.mu.Unlock()
 		return ErrNotFound
 	}
 	m.kbImportJobs[j.ID] = cloneKBImportJob(j)
+	m.mu.Unlock()
+	m.changes.emit(Change{Kind: "kb_import", ProjectID: j.ProjectID, RunID: j.RunID})
 	return nil
 }
 

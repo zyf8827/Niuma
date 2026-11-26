@@ -29,12 +29,21 @@ type Store interface {
 	GetUserByID(ctx context.Context, id string) (*domain.User, error)
 	GetUserByUsername(ctx context.Context, username string) (*domain.User, error)
 	ListUsers(ctx context.Context) ([]*domain.User, error)
+	UpdateUser(ctx context.Context, u *domain.User) error
+	DeleteUser(ctx context.Context, id string) error
 
 	// Projects
 	CreateProject(ctx context.Context, p *domain.Project) error
 	GetProject(ctx context.Context, id string) (*domain.Project, error)
 	ListProjects(ctx context.Context) ([]*domain.Project, error)
 	UpdateProject(ctx context.Context, p *domain.Project) error
+
+	// Project Code Repositories
+	ListProjectRepos(ctx context.Context, projectID string) ([]*domain.ProjectRepo, error)
+	GetProjectRepo(ctx context.Context, projectID, repoID string) (*domain.ProjectRepo, error)
+	CreateProjectRepo(ctx context.Context, r *domain.ProjectRepo) error
+	UpdateProjectRepo(ctx context.Context, r *domain.ProjectRepo) error
+	DeleteProjectRepo(ctx context.Context, projectID, repoID string) error
 
 	// Tickets & Timeline
 	CreateTicket(ctx context.Context, t *domain.Ticket, events ...*domain.TicketEvent) error
@@ -64,4 +73,8 @@ type Store interface {
 	UpdateKBImportJob(ctx context.Context, j *domain.KBImportJob) error
 	GetKBImportJob(ctx context.Context, id string) (*domain.KBImportJob, error)
 	ListKBImportJobs(ctx context.Context, projectID string) ([]*domain.KBImportJob, error)
+
+	// SetChangeNotifier reports ticket, run, and knowledge-import writes after they commit.
+	// A nil notifier disables it. The callback must not be invoked while a store lock is held.
+	SetChangeNotifier(Notifier)
 }

@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"strings"
 
@@ -27,17 +28,34 @@ type MediaConfig struct {
 	AutoPreprocessEnabled    bool    `yaml:"auto_preprocess_enabled" json:"auto_preprocess_enabled"`
 	ImageVLMDescEnabled      bool    `yaml:"image_vlm_desc_enabled" json:"image_vlm_desc_enabled"`
 	MultimodalEmbedEnabled   bool    `yaml:"multimodal_embed_enabled" json:"multimodal_embed_enabled"`
-	AudioMaxMinutes          int     `yaml:"audio_max_minutes" json:"audio_max_minutes"`                   // Truncate audio longer than N minutes (default 10)
-	AudioSegmentSeconds      int     `yaml:"audio_segment_seconds" json:"audio_segment_seconds"`           // Chunk length sent to vLLM/OpenAI ASR (default 180s)
-	VideoSceneThreshold      float64 `yaml:"video_scene_threshold" json:"video_scene_threshold"`           // ffmpeg scene change threshold (default 0.15)
+	AudioMaxMinutes          int     `yaml:"audio_max_minutes" json:"audio_max_minutes"`                     // Truncate audio longer than N minutes (default 10)
+	AudioSegmentSeconds      int     `yaml:"audio_segment_seconds" json:"audio_segment_seconds"`             // Chunk length sent to vLLM/OpenAI ASR (default 180s)
+	VideoSceneThreshold      float64 `yaml:"video_scene_threshold" json:"video_scene_threshold"`             // ffmpeg scene change threshold (default 0.15)
 	VideoFallbackIntervalSec int     `yaml:"video_fallback_interval_sec" json:"video_fallback_interval_sec"` // Guaranteed frame interval (default 2s)
-	VideoMaxKeyframes        int     `yaml:"video_max_keyframes" json:"video_max_keyframes"`               // Max keyframes extracted on ingest (default 16)
+	VideoMaxKeyframes        int     `yaml:"video_max_keyframes" json:"video_max_keyframes"`                 // Max keyframes extracted on ingest (default 16)
 }
 
 type ServerConfig struct {
 	Addr          string `yaml:"addr" json:"addr"`
+	PublicBaseURL string `yaml:"public_base_url" json:"public_base_url"` // External origin behind a reverse proxy. No path.
 	DevSeed       bool   `yaml:"dev_seed" json:"dev_seed"`
 	SessionSecret string `yaml:"session_secret" json:"-"`
+}
+
+// NormalizePublicBaseURL accepts an empty value or an http(s) origin with no user, path, query, or fragment.
+func NormalizePublicBaseURL(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil {
+		return "", fmt.Errorf("对外地址须是 http 或 https 根地址，例如 https://mendora.example.com")
+	}
+	if u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+		return "", fmt.Errorf("对外地址不能带路径、参数或锚点")
+	}
+	return u.Scheme + "://" + u.Host, nil
 }
 
 type DatabaseConfig struct {
@@ -62,14 +80,15 @@ type SandboxConfig struct {
 }
 
 type ChannelConfig struct {
-	DingTalkPollIntervalSec       int `yaml:"dingtalk_poll_interval_sec" json:"dingtalk_poll_interval_sec"`
-	MentionImmediatePullTimeout   int `yaml:"mention_immediate_pull_timeout_sec" json:"mention_immediate_pull_timeout_sec"`
-	UnattributedRetentionDays     int `yaml:"unattributed_retention_days" json:"unattributed_retention_days"`
-	BotDisconnectAlertMinutes     int `yaml:"bot_disconnect_alert_minutes" json:"bot_disconnect_alert_minutes"`
-	MaxArchiveExtractMB           int `yaml:"max_archive_extract_mb" json:"max_archive_extract_mb"`
-	MaxArchiveExtractFiles        int `yaml:"max_archive_extract_files" json:"max_archive_extract_files"`
-	MaxArchiveCompressionRatio    int `yaml:"max_archive_compression_ratio" json:"max_archive_compression_ratio"`
-	RepoFetchIntervalMinutes      int `yaml:"repo_fetch_interval_minutes" json:"repo_fetch_interval_minutes"`
+	DwsConfigDir                string `yaml:"dws_config_dir" json:"dws_config_dir"`
+	DingTalkPollIntervalSec     int    `yaml:"dingtalk_poll_interval_sec" json:"dingtalk_poll_interval_sec"`
+	MentionImmediatePullTimeout int    `yaml:"mention_immediate_pull_timeout_sec" json:"mention_immediate_pull_timeout_sec"`
+	UnattributedRetentionDays   int    `yaml:"unattributed_retention_days" json:"unattributed_retention_days"`
+	BotDisconnectAlertMinutes   int    `yaml:"bot_disconnect_alert_minutes" json:"bot_disconnect_alert_minutes"`
+	MaxArchiveExtractMB         int    `yaml:"max_archive_extract_mb" json:"max_archive_extract_mb"`
+	MaxArchiveExtractFiles      int    `yaml:"max_archive_extract_files" json:"max_archive_extract_files"`
+	MaxArchiveCompressionRatio  int    `yaml:"max_archive_compression_ratio" json:"max_archive_compression_ratio"`
+	RepoFetchIntervalMinutes    int    `yaml:"repo_fetch_interval_minutes" json:"repo_fetch_interval_minutes"`
 }
 
 type HarnessConfig struct {
@@ -100,6 +119,44 @@ type RetentionConfig struct {
 
 const EmbeddingRole = "embedding"
 
+type ModelKind string
+
+const (
+	ModelKindLLM       ModelKind = "llm"
+	ModelKindVision    ModelKind = "vision"
+	ModelKindOCR       ModelKind = "ocr"
+	ModelKindASR       ModelKind = "asr"
+	ModelKindEmbedding ModelKind = "embedding"
+	ModelKindRerank    ModelKind = "rerank"
+)
+
+func ValidModelKind(k ModelKind) bool {
+	switch k {
+	case "", ModelKindLLM, ModelKindVision, ModelKindOCR, ModelKindASR, ModelKindEmbedding, ModelKindRerank:
+		return true
+	default:
+		return false
+	}
+}
+
+// ExpectedKindForRole returns the model kind required by a system/project role slot.
+func ExpectedKindForRole(role string) ModelKind {
+	switch role {
+	case "vision":
+		return ModelKindVision
+	case "ocr":
+		return ModelKindOCR
+	case "asr":
+		return ModelKindASR
+	case EmbeddingRole:
+		return ModelKindEmbedding
+	case "rerank":
+		return ModelKindRerank
+	default:
+		return ModelKindLLM
+	}
+}
+
 type LLMConfig struct {
 	DefaultModelProfile string                    `yaml:"default_model_profile" json:"default_model_profile"`
 	RoleDefaultProfiles map[string]string         `yaml:"role_default_profiles" json:"role_default_profiles"`
@@ -108,17 +165,91 @@ type LLMConfig struct {
 }
 
 type ProviderConfig struct {
+	Name      string `yaml:"name,omitempty" json:"name,omitempty"`
 	BaseURL   string `yaml:"base_url" json:"base_url"`
-	APIKeyEnv string `yaml:"api_key_env" json:"api_key_env"`
-	APIKey    string `yaml:"api_key" json:"-"`
+	APIKeyEnv string `yaml:"api_key_env,omitempty" json:"api_key_env,omitempty"`
+	APIKey    string `yaml:"api_key,omitempty" json:"-"`
+	HasAPIKey bool   `yaml:"-" json:"has_api_key"`
 }
 
 type ModelProfile struct {
-	Provider   string   `yaml:"provider" json:"provider"`
-	Model      string   `yaml:"model" json:"model"`
-	MaxContext int      `yaml:"max_context" json:"max_context"`
-	Dims       int      `yaml:"dims,omitempty" json:"dims,omitempty"`
-	Fallback   []string `yaml:"fallback,omitempty" json:"fallback,omitempty"`
+	Kind           ModelKind      `yaml:"kind,omitempty" json:"kind"`
+	Provider       string         `yaml:"provider" json:"provider"`
+	Model          string         `yaml:"model" json:"model"`
+	MaxContext     int            `yaml:"max_context,omitempty" json:"max_context,omitempty"`
+	SupportsVision *bool          `yaml:"supports_vision,omitempty" json:"supports_vision,omitempty"`
+	Dims           int            `yaml:"dims,omitempty" json:"dims,omitempty"`
+	Params         map[string]any `yaml:"params,omitempty" json:"params,omitempty"`
+	Fallback       []string       `yaml:"fallback,omitempty" json:"fallback,omitempty"`
+}
+
+func (p ModelProfile) EffectiveKind() ModelKind {
+	if p.Kind == "" {
+		return ModelKindLLM
+	}
+	return p.Kind
+}
+
+func (p ModelProfile) VisionCapable() bool {
+	if p.SupportsVision != nil {
+		return *p.SupportsVision
+	}
+	k := p.EffectiveKind()
+	return k == ModelKindLLM || k == ModelKindVision
+}
+
+// inferKind fills missing Kind on legacy profiles based on role bindings, dims, or profile/model name.
+func inferKind(name string, roles map[string]string, p ModelProfile) ModelKind {
+	if p.Kind != "" {
+		return p.Kind
+	}
+	for role, profName := range roles {
+		if profName == name {
+			if k := ExpectedKindForRole(role); k != ModelKindLLM {
+				return k
+			}
+		}
+	}
+	if p.Dims > 0 {
+		return ModelKindEmbedding
+	}
+	lower := strings.ToLower(name + " " + p.Model)
+	switch {
+	case strings.Contains(lower, "embed"):
+		return ModelKindEmbedding
+	case strings.Contains(lower, "rerank"):
+		return ModelKindRerank
+	case strings.Contains(lower, "asr") || strings.Contains(lower, "whisper") || strings.Contains(lower, "sensevoice"):
+		return ModelKindASR
+	case strings.Contains(lower, "ocr"):
+		return ModelKindOCR
+	case name == "vision":
+		return ModelKindVision
+	default:
+		return ModelKindLLM
+	}
+}
+
+// Sanitized returns a copy of LLMConfig safe for JSON responses with HasAPIKey populated and Kind normalized.
+func (c LLMConfig) Sanitized() LLMConfig {
+	out := LLMConfig{
+		DefaultModelProfile: c.DefaultModelProfile,
+		RoleDefaultProfiles: make(map[string]string, len(c.RoleDefaultProfiles)),
+		Providers:           make(map[string]ProviderConfig, len(c.Providers)),
+		ModelProfiles:       make(map[string]ModelProfile, len(c.ModelProfiles)),
+	}
+	for k, v := range c.RoleDefaultProfiles {
+		out.RoleDefaultProfiles[k] = v
+	}
+	for k, p := range c.Providers {
+		p.HasAPIKey = strings.TrimSpace(p.APIKey) != ""
+		out.Providers[k] = p
+	}
+	for k, m := range c.ModelProfiles {
+		m.Kind = inferKind(k, c.RoleDefaultProfiles, m)
+		out.ModelProfiles[k] = m
+	}
+	return out
 }
 
 func Default() *Config {
@@ -190,24 +321,22 @@ func Default() *Config {
 				"ticket":         "",
 				"curator":        "",
 				"memory_reflect": "",
-				"vision":         "vision",
-				"ocr":            "ocr",
-				"asr":            "asr",
-				EmbeddingRole:   "embed",
-				"rerank":         "rerank",
+				"vision":         "",
+				"ocr":            "",
+				"asr":            "",
+				EmbeddingRole:    "",
+				"rerank":         "",
 			},
 			Providers: map[string]ProviderConfig{
-				"dashscope": {BaseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1", APIKeyEnv: "DASHSCOPE_API_KEY"},
-				"deepseek":  {BaseURL: "https://api.deepseek.com/v1", APIKeyEnv: "DEEPSEEK_API_KEY"},
+				"dashscope":  {Name: "阿里云百炼 (DashScope)", BaseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1", APIKeyEnv: "DASHSCOPE_API_KEY"},
+				"deepseek":   {Name: "DeepSeek", BaseURL: "https://api.deepseek.com/v1", APIKeyEnv: "DEEPSEEK_API_KEY"},
+				"glm_coding": {Name: "智谱 GLM Coding Plan", BaseURL: "https://open.bigmodel.cn/api/coding/paas/v4", APIKeyEnv: "GLM_API_KEY"},
+				"mimo":       {Name: "小米 MiMo", BaseURL: "https://api.xiaomimimo.com/v1", APIKeyEnv: "MIMO_API_KEY"},
+				"kimi":       {Name: "Kimi (Moonshot)", BaseURL: "https://api.moonshot.cn/v1", APIKeyEnv: "MOONSHOT_API_KEY"},
 			},
 			ModelProfiles: map[string]ModelProfile{
-				"fast":   {Provider: "dashscope", Model: "qwen-plus", MaxContext: 128000},
-				"strong": {Provider: "deepseek", Model: "deepseek-chat", MaxContext: 128000, Fallback: []string{"dashscope/qwen-max"}},
-				"vision": {Provider: "dashscope", Model: "qwen-vl-max"},
-				"ocr":    {Provider: "dashscope", Model: "qwen-vl-ocr"},
-				"asr":    {Provider: "dashscope", Model: "qwen3-asr"},
-				"embed":  {Provider: "dashscope", Model: "qwen3-vl-embedding", Dims: 1024},
-				"rerank": {Provider: "dashscope", Model: "qwen3-vl-reranker"},
+				"fast":   {Kind: ModelKindLLM, Provider: "dashscope", Model: "qwen-plus", MaxContext: 128000},
+				"strong": {Kind: ModelKindLLM, Provider: "deepseek", Model: "deepseek-chat", MaxContext: 128000, Fallback: []string{"dashscope/qwen-max"}},
 			},
 		},
 	}
@@ -227,6 +356,14 @@ func Load(path string) (*Config, error) {
 	if v := os.Getenv("MENDORA_ADDR"); v != "" {
 		cfg.Server.Addr = v
 	}
+	if v := os.Getenv("MENDORA_PUBLIC_BASE_URL"); v != "" {
+		cfg.Server.PublicBaseURL = v
+	}
+	publicBase, err := NormalizePublicBaseURL(cfg.Server.PublicBaseURL)
+	if err != nil {
+		return nil, err
+	}
+	cfg.Server.PublicBaseURL = publicBase
 	if v := os.Getenv("MENDORA_DATABASE_URL"); v != "" {
 		cfg.Database.URL = v
 	}
@@ -239,17 +376,19 @@ func Load(path string) (*Config, error) {
 	if v := os.Getenv("MENDORA_SESSION_SECRET"); v != "" {
 		cfg.Server.SessionSecret = v
 	}
+	if v := os.Getenv("MENDORA_DWS_CONFIG_DIR"); v != "" {
+		cfg.Channel.DwsConfigDir = v
+	}
 	for k, p := range cfg.LLM.Providers {
 		if p.APIKey == "" && p.APIKeyEnv != "" {
 			p.APIKey = os.Getenv(p.APIKeyEnv)
-			cfg.LLM.Providers[k] = p
 		}
+		p.HasAPIKey = strings.TrimSpace(p.APIKey) != ""
+		cfg.LLM.Providers[k] = p
 	}
-	embedding := cfg.LLM.RoleDefaultProfiles[EmbeddingRole]
-	profile := cfg.LLM.ModelProfiles[embedding]
-	if embedding == "" || strings.TrimSpace(profile.Model) == "" || profile.Dims <= 0 ||
-		strings.TrimSpace(cfg.LLM.Providers[profile.Provider].BaseURL) == "" {
-		return nil, fmt.Errorf("llm.role_default_profiles.embedding must reference a model with a provider URL and positive dimensions")
+	for k, m := range cfg.LLM.ModelProfiles {
+		m.Kind = inferKind(k, cfg.LLM.RoleDefaultProfiles, m)
+		cfg.LLM.ModelProfiles[k] = m
 	}
 	if password := os.Getenv("MENDORA_LDAP_BIND_PASSWORD"); password != "" {
 		cfg.LDAP.BindPassword = password

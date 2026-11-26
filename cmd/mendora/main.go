@@ -59,25 +59,47 @@ func main() {
 			logger.Info("dev seed ready", "admin", "admin/admin123", "engineer", "dev1/dev123")
 		}
 	}
+	created, err := app.EnsureBootstrapAdmin(context.Background(), st)
+	if err != nil {
+		logger.Error("bootstrap admin failed", "error", err)
+		os.Exit(1)
+	}
+	if created {
+		logger.Info("bootstrap admin created", "username", app.BootstrapAdminUsername, "password", app.BootstrapAdminPassword)
+	}
 
 	srv := api.NewServer(cfg, st, authSvc, memMgr, kbSvc, sbxMgr, logger)
 	schedCtx, schedCancel := context.WithCancel(context.Background())
 	defer schedCancel()
 	sched := scheduler.New(logger)
 	sched.Add("autoclose_answered", 10*time.Minute, func(ctx context.Context) error {
-		n, err := scheduler.AutoCloseAnswered(ctx, st, 72*time.Hour, time.Now().UTC())
+		n, err := scheduler.AutoCloseAnsweredWithHook(ctx, st, 72*time.Hour, time.Now().UTC(), srv.TriggerCurateClosedTicket)
 		if n > 0 {
 			logger.Info("auto-closed answered tickets", "count", n)
 		}
 		return err
 	})
 	sched.Add("waiting_ticket_timeouts", time.Minute, func(ctx context.Context) error {
-		n, err := scheduler.ApplyWaitingTimeouts(ctx, st, time.Now().UTC())
+		n, err := scheduler.ApplyWaitingTimeoutsWithNotify(ctx, st, time.Now().UTC(), srv.NotifyTicket)
 		if n > 0 {
 			logger.Info("applied waiting ticket timeouts", "count", n)
 		}
 		return err
 	})
+	repoFetchInterval := 10 * time.Minute
+	if cfg.Channel.RepoFetchIntervalMinutes > 0 {
+		repoFetchInterval = time.Duration(cfg.Channel.RepoFetchIntervalMinutes) * time.Minute
+	}
+	sched.Add("repo_fetch", repoFetchInterval, srv.SyncAllProjectRepos)
+	sched.Add("worktree_cleanup", 6*time.Hour, srv.CleanupClosedWorktrees)
+	sched.Add("memory_reflect", 24*time.Hour, srv.ReflectAllProjectMemories)
+	if cfg.Channel.DwsConfigDir != "" {
+		pollInterval := 30 * time.Second
+		if cfg.Channel.DingTalkPollIntervalSec > 0 {
+			pollInterval = time.Duration(cfg.Channel.DingTalkPollIntervalSec) * time.Second
+		}
+		sched.Add("dingtalk_poll", pollInterval, srv.PollDingTalkGroups)
+	}
 	sched.Add("ticket_agent", time.Second, srv.ProcessTicketAgentEvent)
 	schedDone := sched.Start(schedCtx)
 

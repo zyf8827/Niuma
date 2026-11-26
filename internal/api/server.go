@@ -28,34 +28,49 @@ import (
 	"mendora/internal/harness/memory"
 	"mendora/internal/harness/sandbox"
 	"mendora/internal/knowledge/builtin"
+	"mendora/internal/media"
+	"mendora/internal/notify"
+	"mendora/internal/repo"
 	"mendora/internal/store"
 	"mendora/internal/ticket"
 	"mendora/web"
 )
 
 type Server struct {
-	cfgMu   sync.RWMutex
-	cfg     *config.Config
-	store   store.Store
-	auth    *auth.Service
-	mem     *memory.Manager
-	kb      *builtin.Service
-	sandbox *sandbox.Manager
-	sse     *SSEBroker
-	logger  *slog.Logger
+	cfgMu      sync.RWMutex
+	cfg        *config.Config
+	store      store.Store
+	auth       *auth.Service
+	mem        *memory.Manager
+	kb         *builtin.Service
+	sandbox    *sandbox.Manager
+	repos      *repo.Service
+	notifier   *notify.Service
+	dingtalk   *dingtalkHub
+	mediaIndex *media.MediaVectorIndex
+	sse        *SSEBroker
+	live       *LiveBroker
+	logger     *slog.Logger
 }
 
 func NewServer(cfg *config.Config, st store.Store, authSvc *auth.Service, mem *memory.Manager, kb *builtin.Service, sbx *sandbox.Manager, logger *slog.Logger) *Server {
-	return &Server{
-		cfg:     cfg,
-		store:   st,
-		auth:    authSvc,
-		mem:     mem,
-		kb:      kb,
-		sandbox: sbx,
-		sse:     NewSSEBroker(),
-		logger:  logger,
+	srv := &Server{
+		cfg:        cfg,
+		store:      st,
+		auth:       authSvc,
+		mem:        mem,
+		kb:         kb,
+		sandbox:    sbx,
+		repos:      repo.NewService(cfg.Storage.DataDir),
+		notifier:   newNotifyService(cfg.Notify),
+		dingtalk:   newDingTalkHub(cfg.Channel.DwsConfigDir),
+		mediaIndex: media.NewMediaVectorIndex(),
+		sse:        NewSSEBroker(),
+		live:       NewLiveBroker(),
+		logger:     logger,
 	}
+	srv.store.SetChangeNotifier(srv.live.Publish)
+	return srv
 }
 
 func (s *Server) Router() http.Handler {
@@ -82,6 +97,8 @@ func (s *Server) Router() http.Handler {
 
 			r.With(requireSuperAdmin).Get("/users", s.handleListUsers)
 			r.With(requireSuperAdmin).Post("/users", s.handleCreateUser)
+			r.With(requireSuperAdmin).Put("/users/{id}", s.handleUpdateUser)
+			r.With(requireSuperAdmin).Delete("/users/{id}", s.handleDeleteUser)
 
 			// Projects & Agent Settings
 			r.Get("/projects", s.handleListProjects)
@@ -89,6 +106,11 @@ func (s *Server) Router() http.Handler {
 			r.Get("/projects/{id}", s.handleGetProject)
 			r.With(requireSuperAdmin).Put("/projects/{id}/profile", s.handleUpdateProjectProfile)
 			r.With(requireSuperAdmin).Put("/projects/{id}/agent-config", s.handleUpdateAgentConfig)
+			r.With(requireSuperAdmin).Post("/projects/{id}/external-sources/test", s.handleTestExternalSource)
+			r.Get("/projects/{id}/repos", s.handleListProjectRepos)
+			r.With(requireSuperAdmin).Post("/projects/{id}/repos", s.handleCreateProjectRepo)
+			r.With(requireSuperAdmin).Put("/projects/{id}/repos/{repo_id}", s.handleUpdateProjectRepo)
+			r.With(requireSuperAdmin).Delete("/projects/{id}/repos/{repo_id}", s.handleDeleteProjectRepo)
 
 			// Agent Private Memory (Role Memory)
 			r.With(requireMemoryRole).Get("/projects/{id}/agent-memory/{role}", s.handleGetAgentMemory)
@@ -120,11 +142,13 @@ func (s *Server) Router() http.Handler {
 			r.Get("/tickets/{id}/tech-assist/files", s.handleListTechAssistFiles)
 			r.Get("/tickets/{id}/tech-assist/file", s.handleGetTechAssistFile)
 			r.Post("/tickets/{id}/mark-fixed", s.handleMarkFixed)
+			r.Post("/tickets/{id}/relay-reply", s.handleTicketRelayReply)
 			r.Put("/tickets/{id}/human-conclusion", s.handlePutHumanConclusion)
 			r.Get("/tickets/{id}/export", s.handleExportTicket)
 
 			// Agent runtime topology and per-run traces
 			r.Get("/agent-runtime", s.handleAgentRuntime)
+			r.Get("/live", s.handleLive)
 			r.Get("/tickets/{id}/agent/runs", s.handleListAgentRuns)
 			r.Get("/agent-runs/{id}/events", s.handleListAgentEvents)
 			r.Get("/agent-runs/{id}/stream", s.handleStreamAgentEvents)
@@ -137,6 +161,7 @@ func (s *Server) Router() http.Handler {
 			r.Get("/system/config", s.handleGetSystemConfig)
 			r.With(requireSuperAdmin).Put("/system/config", s.handleUpdateSystemConfig)
 			r.With(requireSuperAdmin).Post("/system/config/reset", s.handleResetSystemConfig)
+			r.With(requireSuperAdmin).Post("/system/models/test", s.handleTestModel)
 			r.With(requireSuperAdmin).Post("/system/sandboxes/check", s.handleCheckSandbox)
 		})
 	})
@@ -160,20 +185,40 @@ func requireSuperAdmin(next http.Handler) http.Handler {
 
 func (s *Server) handleDingTalkWebhook(w http.ResponseWriter, r *http.Request) {
 	projectID := chi.URLParam(r, "project_id")
+	if _, err := s.store.GetProject(r.Context(), projectID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeErr(w, http.StatusNotFound, "project not found")
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, "无法读取项目")
+		return
+	}
 	raw, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "read body failed")
 		return
 	}
-	msg, _, err := dingtalk.ParseBotCallback(raw)
+	msg, sessionWebhook, err := dingtalk.ParseBotCallback(raw)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid dingtalk callback: "+err.Error())
 		return
 	}
-	s.logger.Info("dingtalk callback received",
+	action, ticketID, procErr := s.ProcessDingTalkMessage(r.Context(), projectID, msg, sessionWebhook)
+	if procErr != nil {
+		s.logger.Warn("dingtalk callback processing failed",
+			"project_id", projectID, "conv", msg.ConvPlatformID, "msg_id", msg.PlatformMsgID, "error", procErr)
+		writeErr(w, http.StatusInternalServerError, "处理钉钉消息失败")
+		return
+	}
+	s.logger.Info("dingtalk callback processed",
 		"project_id", projectID, "conv", msg.ConvPlatformID, "msg_id", msg.PlatformMsgID,
-		"sender", msg.SenderName, "mentions_bot", msg.MentionsBot)
-	writeJSON(w, http.StatusOK, map[string]any{"accepted": true, "msg_id": msg.PlatformMsgID})
+		"action", action, "ticket_id", ticketID, "mentions_bot", msg.MentionsBot)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"accepted":  true,
+		"msg_id":    msg.PlatformMsgID,
+		"action":    action,
+		"ticket_id": ticketID,
+	})
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
@@ -236,6 +281,17 @@ func publicProject(p *domain.Project) domain.Project {
 	policy.EscalationWebhookURL = ""
 	policy.TechAssistWebhookURL = ""
 	policy.IssueConfirmedWebhookURL = ""
+	if len(p.AgentConfig.ExternalSources) > 0 {
+		clean := make([]domain.ExternalSourceConfig, len(p.AgentConfig.ExternalSources))
+		for i, src := range p.AgentConfig.ExternalSources {
+			src.HasDSN = strings.TrimSpace(src.DSN) != ""
+			src.HasHeaders = len(src.Headers) > 0
+			src.DSN = ""
+			src.Headers = nil
+			clean[i] = src
+		}
+		public.AgentConfig.ExternalSources = clean
+	}
 	return public
 }
 
@@ -348,6 +404,38 @@ func (s *Server) handleUpdateAgentConfig(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusBadRequest, "invalid agent config")
 		return
 	}
+	if len(cfg.ExternalSources) > 0 {
+		prevByID := make(map[string]domain.ExternalSourceConfig, len(p.AgentConfig.ExternalSources))
+		prevByName := make(map[string]domain.ExternalSourceConfig, len(p.AgentConfig.ExternalSources))
+		for _, prev := range p.AgentConfig.ExternalSources {
+			if prev.ID != "" {
+				prevByID[prev.ID] = prev
+			}
+			if prev.Name != "" {
+				prevByName[prev.Name] = prev
+			}
+		}
+		for i := range cfg.ExternalSources {
+			src := &cfg.ExternalSources[i]
+			if src.ID == "" {
+				src.ID = domain.NewID("src")
+			}
+			prev, ok := prevByID[src.ID]
+			if !ok && src.Name != "" {
+				prev, ok = prevByName[src.Name]
+			}
+			if ok {
+				if strings.TrimSpace(src.DSN) == "" {
+					src.DSN = prev.DSN
+				}
+				if len(src.Headers) == 0 {
+					src.Headers = prev.Headers
+				}
+			}
+			src.HasDSN = strings.TrimSpace(src.DSN) != ""
+			src.HasHeaders = len(src.Headers) > 0
+		}
+	}
 	// Enforce: all models are defined centrally in System Settings; projects may only select existing system model profiles.
 	s.cfgMu.RLock()
 	validProfiles := s.cfg.LLM.ModelProfiles
@@ -364,8 +452,20 @@ func (s *Server) handleUpdateAgentConfig(w http.ResponseWriter, r *http.Request)
 		"rerank":         cfg.Models.Rerank,
 	} {
 		if name != "" {
-			if _, ok := validProfiles[name]; !ok {
+			prof, ok := validProfiles[name]
+			if !ok {
 				writeErr(w, http.StatusBadRequest, "模型 "+field+" 引用了未在系统配置中定义的模型档位: "+name)
+				return
+			}
+			expected := config.ExpectedKindForRole(field)
+			got := prof.EffectiveKind()
+			if expected == config.ModelKindVision {
+				if got != config.ModelKindVision && got != config.ModelKindLLM {
+					writeErr(w, http.StatusBadRequest, "视觉模型只能选择视觉或对话大模型档位: "+name)
+					return
+				}
+			} else if got != expected {
+				writeErr(w, http.StatusBadRequest, "模型 "+field+" 的类型与所选档位不匹配: "+name)
 				return
 			}
 		}
@@ -584,6 +684,7 @@ func (s *Server) handleCreateTicket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().UTC()
+	snapshots := s.snapshotProjectRepos(r.Context(), p)
 	tk := &domain.Ticket{
 		ID:             domain.NewID("tkt"),
 		ProjectID:      p.ID,
@@ -597,6 +698,7 @@ func (s *Server) handleCreateTicket(w http.ResponseWriter, r *http.Request) {
 		Category:       "unknown",
 		IssueKind:      domain.IssueKindNone,
 		ReporterName:   body.ReporterName,
+		RepoSnapshots:  snapshots,
 		LastActivityAt: now,
 		CreatedAt:      now,
 		UpdatedAt:      now,
@@ -695,6 +797,9 @@ func (s *Server) handleTicketAction(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusInternalServerError, "保存工单失败")
 		}
 		return
+	}
+	if tk.Status == domain.TicketStatusClosed {
+		s.TriggerCurateClosedTicket(tk.ID)
 	}
 
 	writeJSON(w, http.StatusOK, tk)
@@ -853,6 +958,14 @@ func (s *Server) handleMarkFixed(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if body.NotifyReporter {
+		if prj, prjErr := s.store.GetProject(r.Context(), tk.ProjectID); prjErr == nil {
+			notifyCtx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+			s.NotifyTicket(notifyCtx, prj, tk, notify.KindIssueConfirmed, "fixed", "缺陷已标记修复，解决版本: "+tk.FixedVersion)
+			cancel()
+		}
+	}
+	s.TriggerCurateClosedTicket(tk.ID)
 
 	writeJSON(w, http.StatusOK, tk)
 }
@@ -1007,28 +1120,84 @@ func (s *Server) handleStreamAgentEvents(w http.ResponseWriter, r *http.Request)
 	}
 }
 
-const embeddingLockedMessage = "更换全局向量嵌入模型需要重建全部向量索引，系统设置暂不支持此操作"
+const embeddingChangedWarning = "全局向量嵌入模型已修改，已有向量索引将失效并需要重新构建"
+
+type providerUpdateInput struct {
+	Name      string `json:"name,omitempty"`
+	BaseURL   string `json:"base_url"`
+	APIKeyEnv string `json:"api_key_env,omitempty"`
+	APIKey    string `json:"api_key,omitempty"`
+}
+
+type llmConfigUpdateInput struct {
+	DefaultModelProfile string                         `json:"default_model_profile"`
+	RoleDefaultProfiles map[string]string              `json:"role_default_profiles"`
+	Providers           map[string]providerUpdateInput `json:"providers"`
+	ModelProfiles       map[string]config.ModelProfile `json:"model_profiles"`
+}
 
 func sameEmbedding(current, updated config.LLMConfig) bool {
-	name := current.RoleDefaultProfiles[config.EmbeddingRole]
-	before := current.ModelProfiles[name]
-	after := updated.ModelProfiles[name]
-	return name == updated.RoleDefaultProfiles[config.EmbeddingRole] &&
-		before.Provider == after.Provider && before.Model == after.Model && before.Dims == after.Dims &&
+	beforeName := strings.TrimSpace(current.RoleDefaultProfiles[config.EmbeddingRole])
+	afterName := strings.TrimSpace(updated.RoleDefaultProfiles[config.EmbeddingRole])
+	if beforeName != afterName {
+		return false
+	}
+	if beforeName == "" {
+		return true
+	}
+	before := current.ModelProfiles[beforeName]
+	after := updated.ModelProfiles[afterName]
+	return before.Provider == after.Provider &&
+		before.Model == after.Model &&
+		before.Dims == after.Dims &&
 		current.Providers[before.Provider].BaseURL == updated.Providers[after.Provider].BaseURL
 }
 
-func preserveEmbeddingRole(roles map[string]string, current config.LLMConfig) {
-	if _, provided := roles[config.EmbeddingRole]; !provided {
-		roles[config.EmbeddingRole] = current.RoleDefaultProfiles[config.EmbeddingRole]
+func validateLLMConfig(cfg config.LLMConfig) error {
+	for name, prof := range cfg.ModelProfiles {
+		if !config.ValidModelKind(prof.Kind) {
+			return fmt.Errorf("模型档位 %s 的类型无效: %s", name, prof.Kind)
+		}
+		if prof.MaxContext < 0 || prof.Dims < 0 {
+			return fmt.Errorf("模型档位 %s 的数值参数不能为负数", name)
+		}
 	}
+	if def := strings.TrimSpace(cfg.DefaultModelProfile); def != "" {
+		prof, ok := cfg.ModelProfiles[def]
+		if !ok {
+			return fmt.Errorf("默认对话模型档位不存在: %s", def)
+		}
+		if prof.EffectiveKind() != config.ModelKindLLM {
+			return fmt.Errorf("默认对话模型只能选择对话大模型档位: %s", def)
+		}
+	}
+	for role, profName := range cfg.RoleDefaultProfiles {
+		profName = strings.TrimSpace(profName)
+		if profName == "" {
+			continue
+		}
+		prof, ok := cfg.ModelProfiles[profName]
+		if !ok {
+			return fmt.Errorf("角色 %s 绑定了不存在的模型档位: %s", role, profName)
+		}
+		expected := config.ExpectedKindForRole(role)
+		got := prof.EffectiveKind()
+		if expected == config.ModelKindVision {
+			if got != config.ModelKindVision && got != config.ModelKindLLM {
+				return fmt.Errorf("视觉理解模型只能选择视觉或对话大模型档位: %s", profName)
+			}
+		} else if got != expected {
+			return fmt.Errorf("角色 %s 与模型档位 %s 的类型不匹配", role, profName)
+		}
+	}
+	return nil
 }
 
 func (s *Server) handleGetSystemDefaults(w http.ResponseWriter, _ *http.Request) {
 	s.cfgMu.RLock()
 	defer s.cfgMu.RUnlock()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"llm":     s.cfg.LLM,
+		"llm":     s.cfg.LLM.Sanitized(),
 		"sandbox": s.cfg.Sandbox,
 	})
 }
@@ -1050,14 +1219,14 @@ func (s *Server) handleUpdateSystemDefaults(w http.ResponseWriter, r *http.Reque
 		updated.DefaultModelProfile = body.DefaultModelProfile
 	}
 	if body.RoleDefaultProfiles != nil {
-		preserveEmbeddingRole(body.RoleDefaultProfiles, s.cfg.LLM)
 		updated.RoleDefaultProfiles = body.RoleDefaultProfiles
 	}
-	if !sameEmbedding(s.cfg.LLM, updated) {
+	if err := validateLLMConfig(updated); err != nil {
 		s.cfgMu.Unlock()
-		writeErr(w, http.StatusConflict, embeddingLockedMessage)
+		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	embeddingChanged := !sameEmbedding(s.cfg.LLM, updated)
 	s.cfg.LLM = updated
 	if body.DefaultSandboxImage != "" {
 		s.cfg.Sandbox.DefaultImage = body.DefaultSandboxImage
@@ -1065,29 +1234,26 @@ func (s *Server) handleUpdateSystemDefaults(w http.ResponseWriter, r *http.Reque
 	if body.RunAs != "" {
 		s.cfg.Sandbox.RunAs = body.RunAs
 	}
-	outLLM := s.cfg.LLM
+	outLLM := s.cfg.LLM.Sanitized()
 	outSbx := s.cfg.Sandbox
 	s.cfgMu.Unlock()
-	writeJSON(w, http.StatusOK, map[string]any{"llm": outLLM, "sandbox": outSbx})
+	resp := map[string]any{"llm": outLLM, "sandbox": outSbx, "embedding_changed": embeddingChanged}
+	if embeddingChanged {
+		resp["warnings"] = []string{embeddingChangedWarning}
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleGetSystemConfig(w http.ResponseWriter, _ *http.Request) {
 	s.cfgMu.RLock()
 	defer s.cfgMu.RUnlock()
-	writeJSON(w, http.StatusOK, map[string]any{
-		"llm":       s.cfg.LLM,
-		"media":     s.cfg.Media,
-		"sandbox":   s.cfg.Sandbox,
-		"channel":   s.cfg.Channel,
-		"harness":   s.cfg.Harness,
-		"notify":    s.cfg.Notify,
-		"retention": s.cfg.Retention,
-	})
+	writeJSON(w, http.StatusOK, s.systemConfigBody(false))
 }
 
 func (s *Server) handleUpdateSystemConfig(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		LLM       *config.LLMConfig       `json:"llm"`
+		Server    *publicServerConfig     `json:"server"`
+		LLM       *llmConfigUpdateInput   `json:"llm"`
 		Media     *config.MediaConfig     `json:"media"`
 		Sandbox   *config.SandboxConfig   `json:"sandbox"`
 		Channel   *config.ChannelConfig   `json:"channel"`
@@ -1099,36 +1265,65 @@ func (s *Server) handleUpdateSystemConfig(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusBadRequest, "invalid config payload: "+err.Error())
 		return
 	}
+	var publicBase string
+	if body.Server != nil {
+		var err error
+		publicBase, err = config.NormalizePublicBaseURL(body.Server.PublicBaseURL)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
 	s.cfgMu.Lock()
+	embeddingChanged := false
 	if body.LLM != nil {
 		updated := s.cfg.LLM
 		if body.LLM.DefaultModelProfile != "" {
 			updated.DefaultModelProfile = body.LLM.DefaultModelProfile
 		}
 		if body.LLM.RoleDefaultProfiles != nil {
-			preserveEmbeddingRole(body.LLM.RoleDefaultProfiles, s.cfg.LLM)
 			updated.RoleDefaultProfiles = body.LLM.RoleDefaultProfiles
 		}
 		if body.LLM.Providers != nil {
+			providers := make(map[string]config.ProviderConfig, len(body.LLM.Providers))
 			for k, p := range body.LLM.Providers {
-				if p.APIKey == "" {
+				apiKey := strings.TrimSpace(p.APIKey)
+				if apiKey == "" {
 					if prev, ok := s.cfg.LLM.Providers[k]; ok {
-						p.APIKey = prev.APIKey
+						apiKey = prev.APIKey
 					}
 				}
-				body.LLM.Providers[k] = p
+				if apiKey == "" && strings.TrimSpace(p.APIKeyEnv) != "" {
+					apiKey = os.Getenv(strings.TrimSpace(p.APIKeyEnv))
+				}
+				providers[k] = config.ProviderConfig{
+					Name:      strings.TrimSpace(p.Name),
+					BaseURL:   strings.TrimSpace(p.BaseURL),
+					APIKeyEnv: strings.TrimSpace(p.APIKeyEnv),
+					APIKey:    apiKey,
+					HasAPIKey: apiKey != "",
+				}
 			}
-			updated.Providers = body.LLM.Providers
+			updated.Providers = providers
 		}
 		if body.LLM.ModelProfiles != nil {
-			updated.ModelProfiles = body.LLM.ModelProfiles
+			profiles := make(map[string]config.ModelProfile, len(body.LLM.ModelProfiles))
+			for k, prof := range body.LLM.ModelProfiles {
+				prof.Kind = prof.EffectiveKind()
+				profiles[k] = prof
+			}
+			updated.ModelProfiles = profiles
 		}
-		if !sameEmbedding(s.cfg.LLM, updated) {
+		if err := validateLLMConfig(updated); err != nil {
 			s.cfgMu.Unlock()
-			writeErr(w, http.StatusConflict, embeddingLockedMessage)
+			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		embeddingChanged = !sameEmbedding(s.cfg.LLM, updated)
 		s.cfg.LLM = updated
+	}
+	if body.Server != nil {
+		s.cfg.Server.PublicBaseURL = publicBase
 	}
 	if body.Media != nil {
 		s.cfg.Media = *body.Media
@@ -1145,19 +1340,12 @@ func (s *Server) handleUpdateSystemConfig(w http.ResponseWriter, r *http.Request
 	if body.Notify != nil {
 		body.Notify.SMTPPassword = s.cfg.Notify.SMTPPassword
 		s.cfg.Notify = *body.Notify
+		s.notifier = newNotifyService(s.cfg.Notify)
 	}
 	if body.Retention != nil {
 		s.cfg.Retention = *body.Retention
 	}
-	resp := map[string]any{
-		"llm":       s.cfg.LLM,
-		"media":     s.cfg.Media,
-		"sandbox":   s.cfg.Sandbox,
-		"channel":   s.cfg.Channel,
-		"harness":   s.cfg.Harness,
-		"notify":    s.cfg.Notify,
-		"retention": s.cfg.Retention,
-	}
+	resp := s.systemConfigBody(embeddingChanged)
 	s.cfgMu.Unlock()
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -1165,13 +1353,7 @@ func (s *Server) handleUpdateSystemConfig(w http.ResponseWriter, r *http.Request
 func (s *Server) handleResetSystemConfig(w http.ResponseWriter, _ *http.Request) {
 	def := config.Default()
 	s.cfgMu.Lock()
-	embedding := s.cfg.LLM.RoleDefaultProfiles[config.EmbeddingRole]
-	profile := s.cfg.LLM.ModelProfiles[embedding]
-	def.LLM.RoleDefaultProfiles[config.EmbeddingRole] = embedding
-	if embedding != "" {
-		def.LLM.ModelProfiles[embedding] = profile
-		def.LLM.Providers[profile.Provider] = s.cfg.LLM.Providers[profile.Provider]
-	}
+	embeddingChanged := !sameEmbedding(s.cfg.LLM, def.LLM)
 	s.cfg.LLM = def.LLM
 	s.cfg.Media = def.Media
 	s.cfg.Sandbox = def.Sandbox
@@ -1179,18 +1361,35 @@ func (s *Server) handleResetSystemConfig(w http.ResponseWriter, _ *http.Request)
 	s.cfg.Harness = def.Harness
 	def.Notify.SMTPPassword = s.cfg.Notify.SMTPPassword
 	s.cfg.Notify = def.Notify
+	s.notifier = newNotifyService(s.cfg.Notify)
 	s.cfg.Retention = def.Retention
-	resp := map[string]any{
-		"llm":       s.cfg.LLM,
-		"media":     s.cfg.Media,
-		"sandbox":   s.cfg.Sandbox,
-		"channel":   s.cfg.Channel,
-		"harness":   s.cfg.Harness,
-		"notify":    s.cfg.Notify,
-		"retention": s.cfg.Retention,
-	}
+	resp := s.systemConfigBody(embeddingChanged)
 	s.cfgMu.Unlock()
 	writeJSON(w, http.StatusOK, resp)
+}
+
+type publicServerConfig struct {
+	PublicBaseURL string `json:"public_base_url"`
+}
+
+// systemConfigBody copies the in-memory settings for JSON. Caller holds cfgMu.
+// Session secret, database URL, and provider keys stay out of the payload.
+func (s *Server) systemConfigBody(embeddingChanged bool) map[string]any {
+	resp := map[string]any{
+		"server":            publicServerConfig{PublicBaseURL: s.cfg.Server.PublicBaseURL},
+		"llm":               s.cfg.LLM.Sanitized(),
+		"media":             s.cfg.Media,
+		"sandbox":           s.cfg.Sandbox,
+		"channel":           s.cfg.Channel,
+		"harness":           s.cfg.Harness,
+		"notify":            s.cfg.Notify,
+		"retention":         s.cfg.Retention,
+		"embedding_changed": embeddingChanged,
+	}
+	if embeddingChanged {
+		resp["warnings"] = []string{embeddingChangedWarning}
+	}
+	return resp
 }
 
 func (s *Server) handleCheckSandbox(w http.ResponseWriter, r *http.Request) {

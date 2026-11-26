@@ -369,7 +369,7 @@ func TestBuildToolset_RegistersTicketSearch(t *testing.T) {
 		t.Fatalf("prompt missing clue rule: %s", prompt)
 	}
 	reg := orch.BuildToolset(prj, &domain.Ticket{ID: "current", ProjectID: "p1"})
-	want := []string{"kb_search", "kb_read", "ticket_search", "ticket_note", "request_info", "request_tech_assist", "submit_conclusion", "request_escalation"}
+	want := []string{"kb_search", "kb_read", "ticket_search", "ticket_note", "update_summary", "request_info", "request_tech_assist", "submit_conclusion", "request_escalation"}
 	defs := reg.Definitions()
 	if len(defs) != len(want) {
 		t.Fatalf("definitions=%d", len(defs))

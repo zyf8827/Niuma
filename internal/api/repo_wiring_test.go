@@ -1,0 +1,180 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"mendora/internal/auth"
+	"mendora/internal/config"
+	"mendora/internal/domain"
+	"mendora/internal/harness/llm"
+	"mendora/internal/knowledge/builtin"
+	"mendora/internal/store"
+)
+
+func initTestGitRepo(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	run := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %s: %v (%s)", strings.Join(args, " "), err, string(out))
+		}
+	}
+	run("init", "-b", "main")
+	run("config", "user.email", "test@mendora.local")
+	run("config", "user.name", "Test")
+	if err := os.WriteFile(filepath.Join(dir, "AGENTS.md"), []byte("请重点检查 cmd/app.go 中的导出逻辑。"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "cmd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "cmd", "app.go"), []byte("package cmd\n\nfunc Export() string {\n\treturn \"export failed: nil writer\"\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run("add", ".")
+	run("commit", "-m", "initial commit")
+	return dir
+}
+
+func TestRepoWiring_SnapshotWorktreeGuideAndCodeEvidence(t *testing.T) {
+	ctx := t.Context()
+	st := store.NewMemoryStore()
+	prj := &domain.Project{ID: "prj_repo", Key: "REP", Name: "仓库测试", Status: "active"}
+	if err := st.CreateProject(ctx, prj); err != nil {
+		t.Fatal(err)
+	}
+	hash, err := auth.HashPassword("testpass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	user := &domain.User{ID: "admin", Username: "admin", DisplayName: "Admin", PasswordHash: hash, Role: domain.RoleSuperAdmin, Active: true}
+	if err := st.CreateUser(ctx, user); err != nil {
+		t.Fatal(err)
+	}
+
+	repoDir := initTestGitRepo(t)
+	now := time.Now().UTC()
+	if err := st.CreateProjectRepo(ctx, &domain.ProjectRepo{
+		ID: "repo_1", ProjectID: prj.ID, Name: "backend", URL: repoDir, ProdBranch: "main",
+		AuthType: domain.RepoAuthNone, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	step := 0
+	modelSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []llm.Message        `json:"messages"`
+			Tools    []llm.ToolDefinition `json:"tools"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		step++
+		toolNames := map[string]bool{}
+		for _, td := range req.Tools {
+			toolNames[td.Function.Name] = true
+		}
+		if !toolNames["read"] || !toolNames["grep"] {
+			t.Errorf("expected read and grep tools mounted, got %+v", toolNames)
+		}
+		if toolNames["bash"] {
+			t.Errorf("host-fallback bash must not be mounted when sandbox is nil")
+		}
+		if !strings.Contains(req.Messages[1].Content, "代码库导览") || !strings.Contains(req.Messages[1].Content, "请重点检查 cmd/app.go") {
+			t.Errorf("expected AGENTS.md guide injected into prompt, got %s", req.Messages[1].Content)
+		}
+
+		var name, args string
+		switch step {
+		case 1:
+			name = "read"
+			args = `{"path":"/readonly/repos/backend/cmd/app.go"}`
+		case 2:
+			last := req.Messages[len(req.Messages)-1]
+			if last.Role != "tool" || !strings.Contains(last.Content, "export failed: nil writer") {
+				t.Errorf("expected read tool output from worktree, got %+v", last)
+			}
+			// First try a fabricated excerpt; BeforeToolCall must block it.
+			name = "submit_conclusion"
+			args = `{"summary":"导出报错","user_advice":"请联系研发修复导出模块","confidence":"high","evidence":[{"type":"code","repo":"backend","path":"cmd/app.go","excerpt":"不存在的源码行"}]}`
+		default:
+			last := req.Messages[len(req.Messages)-1]
+			if !strings.Contains(last.Content, "证据原文无法") {
+				t.Errorf("expected fabricated code excerpt to be rejected, got %+v", last)
+			}
+			name = "submit_conclusion"
+			args = `{"summary":"导出报错","user_advice":"请联系研发修复导出模块","confidence":"high","evidence":[{"type":"code","repo":"backend","path":"cmd/app.go","excerpt":"export failed: nil writer"}]}`
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{map[string]any{
+				"finish_reason": "tool_calls",
+				"message": map[string]any{
+					"role": "assistant",
+					"tool_calls": []any{map[string]any{
+						"id": "call_1", "type": "function",
+						"function": map[string]string{"name": name, "arguments": args},
+					}},
+				},
+			}},
+		})
+	}))
+	defer modelSrv.Close()
+
+	sysCfg := config.Default()
+	sysCfg.Storage.DataDir = t.TempDir()
+	sysCfg.LLM.DefaultModelProfile = "test"
+	sysCfg.LLM.ModelProfiles["test"] = config.ModelProfile{Provider: "test", Model: "test"}
+	sysCfg.LLM.Providers["test"] = config.ProviderConfig{BaseURL: modelSrv.URL, APIKey: "secret-key"}
+
+	authSvc := auth.NewService(st)
+	_, token, err := authSvc.Login(ctx, user.Username, "testpass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kb := builtin.NewService(sysCfg.Storage.DataDir)
+	s := NewServer(sysCfg, st, authSvc, nil, kb, nil, slog.Default())
+	router := s.Router()
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+prj.ID+"/tickets", strings.NewReader(`{"title":"导出报错"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(&http.Cookie{Name: auth.CookieName, Value: token})
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create ticket failed: %d %s", w.Code, w.Body)
+	}
+	var tk domain.Ticket
+	if err := json.Unmarshal(w.Body.Bytes(), &tk); err != nil {
+		t.Fatal(err)
+	}
+	if len(tk.RepoSnapshots) != 1 || tk.RepoSnapshots[0].RepoName != "backend" || tk.RepoSnapshots[0].CommitSHA == "" {
+		t.Fatalf("expected repo snapshot recorded on ticket creation, got %+v", tk.RepoSnapshots)
+	}
+
+	if err := s.ProcessTicketAgentEvent(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := st.GetTicket(ctx, tk.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Status != domain.TicketStatusAnswered || updated.AIConclusion == nil {
+		t.Fatalf("expected ticket answered with code evidence, got %+v", updated)
+	}
+}

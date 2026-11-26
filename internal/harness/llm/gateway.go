@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"mendora/internal/config"
@@ -76,6 +77,23 @@ type ResolvedModel struct {
 	Profile     config.ModelProfile `json:"profile"`
 }
 
+type CapabilityMode string
+
+const (
+	CapabilityModeProfile     CapabilityMode = "profile"
+	CapabilityModeFallbackLLM CapabilityMode = "fallback_llm"
+	CapabilityModeBuiltin     CapabilityMode = "builtin"
+	CapabilityModeDisabled    CapabilityMode = "disabled"
+)
+
+type ResolvedCapability struct {
+	Kind        config.ModelKind    `json:"kind"`
+	Mode        CapabilityMode      `json:"mode"`
+	ProfileName string              `json:"profile_name,omitempty"`
+	Source      string              `json:"source,omitempty"`
+	Profile     config.ModelProfile `json:"profile,omitempty"`
+}
+
 // ResolveModel resolves the effective LLM profile with 4-tier inheritance:
 // Project Role > Project Default > System Role Default > System Global Default.
 func ResolveModel(role domain.AgentRole, proj domain.ProjectModelConfig, sys config.LLMConfig) (ResolvedModel, error) {
@@ -86,6 +104,9 @@ func ResolveModel(role domain.AgentRole, proj domain.ProjectModelConfig, sys con
 		prof, ok := sys.ModelProfiles[name]
 		if !ok {
 			return ResolvedModel{}, false, fmt.Errorf("unknown model profile %q (from %s)", name, source)
+		}
+		if prof.EffectiveKind() != config.ModelKindLLM {
+			return ResolvedModel{}, false, fmt.Errorf("model profile %q has kind %s, expected llm (from %s)", name, prof.EffectiveKind(), source)
 		}
 		return ResolvedModel{ProfileName: name, Source: source, Profile: prof}, true, nil
 	}
@@ -116,6 +137,69 @@ func ResolveModel(role domain.AgentRole, proj domain.ProjectModelConfig, sys con
 	return ResolvedModel{}, fmt.Errorf("no default model profile configured for role %s", role)
 }
 
+// ResolveCapability resolves multimodal/retrieval capabilities with explicit defaults:
+// - vision: project -> system -> fallback to main LLM (assumed multimodal)
+// - ocr: project -> system -> builtin offline OCR
+// - asr / embedding / rerank: project (if applicable) -> system -> disabled
+func ResolveCapability(kind config.ModelKind, proj domain.ProjectModelConfig, sys config.LLMConfig) (ResolvedCapability, error) {
+	pick := func(name, source string) (ResolvedCapability, bool, error) {
+		if name == "" {
+			return ResolvedCapability{}, false, nil
+		}
+		prof, ok := sys.ModelProfiles[name]
+		if !ok {
+			return ResolvedCapability{}, false, fmt.Errorf("unknown %s profile %q (from %s)", kind, name, source)
+		}
+		return ResolvedCapability{
+			Kind:        kind,
+			Mode:        CapabilityModeProfile,
+			ProfileName: name,
+			Source:      source,
+			Profile:     prof,
+		}, true, nil
+	}
+
+	var projName string
+	switch kind {
+	case config.ModelKindVision:
+		projName = proj.Vision
+	case config.ModelKindOCR:
+		projName = proj.OCR
+	case config.ModelKindASR:
+		projName = proj.ASR
+	case config.ModelKindRerank:
+		projName = proj.Rerank
+	}
+	if res, ok, err := pick(projName, "project_role"); ok || err != nil {
+		return res, err
+	}
+	if res, ok, err := pick(sys.RoleDefaultProfiles[string(kind)], "system_role"); ok || err != nil {
+		return res, err
+	}
+
+	switch kind {
+	case config.ModelKindVision:
+		llmRes, err := ResolveModel(domain.AgentRoleTicket, proj, sys)
+		if err != nil {
+			return ResolvedCapability{Kind: kind, Mode: CapabilityModeDisabled}, nil
+		}
+		if !llmRes.Profile.VisionCapable() {
+			return ResolvedCapability{Kind: kind, Mode: CapabilityModeDisabled}, nil
+		}
+		return ResolvedCapability{
+			Kind:        kind,
+			Mode:        CapabilityModeFallbackLLM,
+			ProfileName: llmRes.ProfileName,
+			Source:      llmRes.Source,
+			Profile:     llmRes.Profile,
+		}, nil
+	case config.ModelKindOCR:
+		return ResolvedCapability{Kind: kind, Mode: CapabilityModeBuiltin}, nil
+	default:
+		return ResolvedCapability{Kind: kind, Mode: CapabilityModeDisabled}, nil
+	}
+}
+
 // OpenAICompatGateway calls OpenAI-compatible endpoints (DashScope/Qwen, DeepSeek, Kimi, GLM).
 type OpenAICompatGateway struct {
 	cfg      config.LLMConfig
@@ -140,15 +224,85 @@ func (g *OpenAICompatGateway) Chat(ctx context.Context, req ChatRequest) (*ChatR
 	if !ok {
 		return nil, fmt.Errorf("model profile %q not found", req.ProfileName)
 	}
-	prov, ok := g.cfg.Providers[prof.Provider]
-	if !ok {
-		return nil, fmt.Errorf("provider %q not found", prof.Provider)
+
+	candidates := []config.ModelProfile{prof}
+	for _, fb := range prof.Fallback {
+		if fbProf, ok := g.resolveFallbackProfile(fb, prof); ok {
+			candidates = append(candidates, fbProf)
+		}
 	}
 
-	payload := map[string]any{
-		"model":    prof.Model,
-		"messages": req.Messages,
+	var lastErr error
+	for _, cand := range candidates {
+		prov, ok := g.cfg.Providers[cand.Provider]
+		if !ok {
+			lastErr = fmt.Errorf("provider %q not found", cand.Provider)
+			continue
+		}
+		resp, err := g.chatWithRetry(ctx, cand, prov, req)
+		if err == nil {
+			return resp, nil
+		}
+		lastErr = err
+		if ctx.Err() != nil {
+			return nil, lastErr
+		}
 	}
+	return nil, lastErr
+}
+
+func (g *OpenAICompatGateway) resolveFallbackProfile(fb string, primary config.ModelProfile) (config.ModelProfile, bool) {
+	fb = strings.TrimSpace(fb)
+	if fb == "" {
+		return config.ModelProfile{}, false
+	}
+	if prof, ok := g.cfg.ModelProfiles[fb]; ok {
+		return prof, true
+	}
+	if provName, modelName, ok := strings.Cut(fb, "/"); ok && provName != "" && modelName != "" {
+		if _, exists := g.cfg.Providers[provName]; exists {
+			return config.ModelProfile{
+				Kind:     primary.EffectiveKind(),
+				Provider: provName,
+				Model:    modelName,
+				Params:   primary.Params,
+			}, true
+		}
+	}
+	return config.ModelProfile{}, false
+}
+
+func (g *OpenAICompatGateway) chatWithRetry(ctx context.Context, prof config.ModelProfile, prov config.ProviderConfig, req ChatRequest) (*ChatResponse, error) {
+	const maxAttempts = 3
+	var lastErr error
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if attempt > 0 {
+			wait := time.Duration(attempt) * 50 * time.Millisecond
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(wait):
+			}
+		}
+		resp, retryable, err := g.chatSingle(ctx, prof, prov, req)
+		if err == nil {
+			return resp, nil
+		}
+		lastErr = err
+		if !retryable || ctx.Err() != nil {
+			return nil, lastErr
+		}
+	}
+	return nil, lastErr
+}
+
+func (g *OpenAICompatGateway) chatSingle(ctx context.Context, prof config.ModelProfile, prov config.ProviderConfig, req ChatRequest) (*ChatResponse, bool, error) {
+	payload := make(map[string]any, len(prof.Params)+4)
+	for k, v := range prof.Params {
+		payload[k] = v
+	}
+	payload["model"] = prof.Model
+	payload["messages"] = req.Messages
 	if len(req.Tools) > 0 {
 		payload["tools"] = req.Tools
 	}
@@ -157,12 +311,12 @@ func (g *OpenAICompatGateway) Chat(ctx context.Context, req ChatRequest) (*ChatR
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, prov.BaseURL+"/chat/completions", bytes.NewReader(body))
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(prov.BaseURL, "/")+"/chat/completions", bytes.NewReader(body))
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	if prov.APIKey != "" {
@@ -171,16 +325,17 @@ func (g *OpenAICompatGateway) Chat(ctx context.Context, req ChatRequest) (*ChatR
 
 	resp, err := g.http.Do(httpReq)
 	if err != nil {
-		return nil, err
+		return nil, ctx.Err() == nil, err
 	}
 	defer resp.Body.Close()
 
 	respBytes, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, err
+		return nil, ctx.Err() == nil, err
 	}
 	if resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("llm provider %s returned HTTP %d", prof.Provider, resp.StatusCode)
+		retryable := resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500
+		return nil, retryable, fmt.Errorf("llm provider %s returned HTTP %d", prof.Provider, resp.StatusCode)
 	}
 
 	var parsed struct {
@@ -195,10 +350,10 @@ func (g *OpenAICompatGateway) Chat(ctx context.Context, req ChatRequest) (*ChatR
 		} `json:"usage"`
 	}
 	if err := json.Unmarshal(respBytes, &parsed); err != nil {
-		return nil, fmt.Errorf("decode llm response: %w", err)
+		return nil, false, fmt.Errorf("decode llm response: %w", err)
 	}
 	if len(parsed.Choices) == 0 {
-		return nil, fmt.Errorf("llm returned zero choices")
+		return nil, false, fmt.Errorf("llm returned zero choices")
 	}
 	return &ChatResponse{
 		Message:      parsed.Choices[0].Message,
@@ -206,5 +361,5 @@ func (g *OpenAICompatGateway) Chat(ctx context.Context, req ChatRequest) (*ChatR
 		TokensIn:     parsed.Usage.PromptTokens,
 		TokensOut:    parsed.Usage.CompletionTokens,
 		Model:        parsed.Model,
-	}, nil
+	}, false, nil
 }

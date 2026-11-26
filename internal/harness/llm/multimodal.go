@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -12,6 +13,8 @@ import (
 
 	"mendora/internal/config"
 )
+
+var ErrCapabilityDisabled = errors.New("model capability is not configured")
 
 // EmbedInput supports both pure-text and multimodal inputs (Qwen3-VL-Embedding, EmbeddingGemma-2, etc.).
 type EmbedInput struct {
@@ -38,7 +41,11 @@ type Transcript struct {
 
 // EmbedMultimodal uses the system embedding profile for every project.
 func (g *OpenAICompatGateway) EmbedMultimodal(ctx context.Context, inputs []EmbedInput) ([][]float32, error) {
-	prof, prov, err := g.resolveProfile(g.cfg.RoleDefaultProfiles[config.EmbeddingRole])
+	profileName := strings.TrimSpace(g.cfg.RoleDefaultProfiles[config.EmbeddingRole])
+	if profileName == "" {
+		return nil, fmt.Errorf("embedding: %w", ErrCapabilityDisabled)
+	}
+	prof, prov, err := g.resolveProfile(profileName)
 	if err != nil {
 		return nil, err
 	}
@@ -63,10 +70,12 @@ func (g *OpenAICompatGateway) EmbedMultimodal(ctx context.Context, inputs []Embe
 		}
 	}
 
-	payload := map[string]any{
-		"model": prof.Model,
-		"input": rawInputs,
+	payload := make(map[string]any, len(prof.Params)+3)
+	for k, v := range prof.Params {
+		payload[k] = v
 	}
+	payload["model"] = prof.Model
+	payload["input"] = rawInputs
 	if dims > 0 {
 		payload["dimensions"] = dims
 	}
@@ -122,11 +131,14 @@ func (g *OpenAICompatGateway) Rerank(ctx context.Context, profileName, query str
 	if err != nil {
 		return nil, err
 	}
-	body, _ := json.Marshal(map[string]any{
-		"model":     prof.Model,
-		"query":     query,
-		"documents": docs,
-	})
+	payload := make(map[string]any, len(prof.Params)+3)
+	for k, v := range prof.Params {
+		payload[k] = v
+	}
+	payload["model"] = prof.Model
+	payload["query"] = query
+	payload["documents"] = docs
+	body, _ := json.Marshal(payload)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(prov.BaseURL, "/")+"/rerank", bytes.NewReader(body))
 	if err != nil {
 		return nil, err
@@ -230,15 +242,17 @@ func (g *OpenAICompatGateway) OCRImage(ctx context.Context, profileName, imageBa
 	if strings.TrimSpace(prompt) == "" {
 		prompt = "请准确识别图片中的全部文字、报错码、单据号、界面菜单位置和表格结构，按 Markdown 格式输出，禁止猜测或补全看不清的内容。"
 	}
-	payload := map[string]any{
-		"model": prof.Model,
-		"messages": []map[string]any{
-			{
-				"role": "user",
-				"content": []map[string]any{
-					{"type": "image_url", "image_url": map[string]string{"url": "data:" + imageMIME + ";base64," + imageBase64}},
-					{"type": "text", "text": prompt},
-				},
+	payload := make(map[string]any, len(prof.Params)+2)
+	for k, v := range prof.Params {
+		payload[k] = v
+	}
+	payload["model"] = prof.Model
+	payload["messages"] = []map[string]any{
+		{
+			"role": "user",
+			"content": []map[string]any{
+				{"type": "image_url", "image_url": map[string]string{"url": "data:" + imageMIME + ";base64," + imageBase64}},
+				{"type": "text", "text": prompt},
 			},
 		},
 	}
@@ -280,6 +294,7 @@ func (g *OpenAICompatGateway) resolveProfile(profileName string) (prof struct {
 	Provider string
 	Model    string
 	Dims     int
+	Params   map[string]any
 }, prov struct {
 	BaseURL string
 	APIKey  string
@@ -295,6 +310,7 @@ func (g *OpenAICompatGateway) resolveProfile(profileName string) (prof struct {
 	prof.Provider = p.Provider
 	prof.Model = p.Model
 	prof.Dims = p.Dims
+	prof.Params = p.Params
 	prov.BaseURL = pr.BaseURL
 	prov.APIKey = pr.APIKey
 	return prof, prov, nil

@@ -41,43 +41,42 @@ func TestBuildAgentRuntime_Statuses(t *testing.T) {
 	}
 
 	snap := buildAgentRuntime([]*domain.Project{prj, other, nil}, tickets, runs, jobs)
-	if snap.Summary.Projects != 2 || snap.Summary.Running != 2 || snap.Summary.Queued != 1 || snap.Summary.WaitingHuman != 1 || snap.Summary.WaitingInfo != 1 || snap.Summary.Silenced != 1 || snap.Summary.Failed != 1 {
+	if snap.Summary.Projects != 2 || snap.Summary.Running != 2 || snap.Summary.Queued != 1 || snap.Summary.WaitingHuman != 1 || snap.Summary.WaitingInfo != 1 || snap.Summary.Silenced != 0 || snap.Summary.Failed != 0 {
 		t.Fatalf("summary %+v", snap.Summary)
 	}
-	if snap.Projects[0].ProjectKey != "AAA" || snap.Projects[0].ProjectName != "AAA" || snap.Projects[0].Dispatcher.Status != "offline" {
+	if snap.Projects[0].ProjectKey != "AAA" || snap.Projects[0].ProjectName != "AAA" || snap.Projects[0].Dispatcher.Status != "idle" {
 		t.Fatalf("archived project: %+v", snap.Projects[0])
 	}
 	erp := snap.Projects[1]
-	if erp.Channels[0].Kind != "dingtalk" || erp.Channels[0].Status != "standby" || erp.Channels[1].Status != "active" {
+	if erp.Channels[0].Kind != "dingtalk" || erp.Channels[0].Status != "active" || erp.Channels[1].Status != "active" {
 		t.Fatalf("channels: %+v", erp.Channels)
 	}
-	if erp.Dispatcher.Status != "offline" {
+	if erp.Dispatcher.Status != "idle" {
 		t.Fatalf("dispatcher status %s", erp.Dispatcher.Status)
 	}
 	byID := map[string]RuntimeNode{}
 	for _, node := range erp.Agents {
 		byID[node.ID] = node
 	}
-	if _, ok := byID["closed"]; ok {
-		t.Fatal("closed ticket is on the board")
+	for _, omitted := range []string{"closed", "stale", "human", "broken"} {
+		if _, ok := byID[omitted]; ok {
+			t.Fatalf("ended ticket agent %q should not be on the board", omitted)
+		}
 	}
 	if byID["live"].Status != "running" || byID["live"].RunID != "live-run" || byID["live"].Model != "deepseek-chat" {
 		t.Fatalf("live agent: %+v", byID["live"])
 	}
-	if byID["stale"].Status != "idle" || byID["queued"].Status != "queued" || byID["broken"].Status != "failed" {
-		t.Fatalf("ticket statuses: stale=%s queued=%s broken=%s", byID["stale"].Status, byID["queued"].Status, byID["broken"].Status)
+	if byID["queued"].Status != "queued" || byID["hitl"].Status != "waiting_human" || byID["info"].Status != "waiting_info" {
+		t.Fatalf("active ticket statuses: queued=%+v hitl=%+v info=%+v", byID["queued"], byID["hitl"], byID["info"])
 	}
-	if byID["hitl"].Status != "waiting_human" || byID["info"].Status != "waiting_info" || byID["human"].Status != "silenced" {
-		t.Fatalf("hold statuses: %+v %+v %+v", byID["hitl"].Status, byID["info"].Status, byID["human"].Status)
-	}
-	if erp.Agents[0].ID != "live" || erp.Agents[1].ID != "broken" {
+	if erp.Agents[0].ID != "live" || erp.Agents[1].ID != "queued" {
 		t.Fatalf("order: %s then %s", erp.Agents[0].ID, erp.Agents[1].ID)
 	}
 	kb := byID[prj.ID+":kb_migrator"]
 	if kb.Status != "running" || kb.Detail != "kb.zip" || kb.RunID != "kb-run" {
 		t.Fatalf("kb node: %+v", kb)
 	}
-	if byID[prj.ID+":curator"].Status != "offline" || byID[prj.ID+":memory_reflect"].Status != "idle" {
+	if byID[prj.ID+":curator"].Status != "idle" || byID[prj.ID+":memory_reflect"].Status != "idle" {
 		t.Fatal("support agents have the wrong idle state")
 	}
 
@@ -133,7 +132,7 @@ func TestAgentRuntime_RequiresLoginAndReturnsSnapshot(t *testing.T) {
 	if err := json.Unmarshal(resp.Body.Bytes(), &snap); err != nil {
 		t.Fatal(err)
 	}
-	if len(snap.Projects) != 1 || snap.Projects[0].Dispatcher.Status != "offline" || snap.Summary.Queued != 1 {
+	if len(snap.Projects) != 1 || snap.Projects[0].Dispatcher.Status != "idle" || snap.Summary.Queued != 1 {
 		t.Fatalf("snapshot %+v", snap)
 	}
 }

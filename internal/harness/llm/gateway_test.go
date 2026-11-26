@@ -1,6 +1,10 @@
 package llm
 
 import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"mendora/internal/config"
@@ -37,5 +41,116 @@ func TestResolveModel_Inheritance(t *testing.T) {
 	res, err = ResolveModel(domain.AgentRoleTicket, domain.ProjectModelConfig{}, sys)
 	if err != nil || res.ProfileName != "strong" || res.Source != "system_default" {
 		t.Fatalf("expected system_default strong, got %+v err=%v", res, err)
+	}
+}
+
+func TestResolveCapability_DefaultFallbacks(t *testing.T) {
+	sys := config.Default().LLM
+	proj := domain.ProjectModelConfig{}
+
+	vis, err := ResolveCapability(config.ModelKindVision, proj, sys)
+	if err != nil || vis.Mode != CapabilityModeFallbackLLM || vis.ProfileName != "strong" {
+		t.Fatalf("expected vision fallback to main llm strong, got %+v err=%v", vis, err)
+	}
+
+	ocr, err := ResolveCapability(config.ModelKindOCR, proj, sys)
+	if err != nil || ocr.Mode != CapabilityModeBuiltin {
+		t.Fatalf("expected ocr builtin mode, got %+v err=%v", ocr, err)
+	}
+
+	for _, kind := range []config.ModelKind{config.ModelKindASR, config.ModelKindEmbedding, config.ModelKindRerank} {
+		capRes, err := ResolveCapability(kind, proj, sys)
+		if err != nil || capRes.Mode != CapabilityModeDisabled {
+			t.Fatalf("expected %s disabled by default, got %+v err=%v", kind, capRes, err)
+		}
+	}
+}
+
+func TestGateway_ChatMergesArbitraryParamsAndProtectsCoreFields(t *testing.T) {
+	var captured map[string]any
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&captured)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"model":"qwen3-max","choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}`))
+	}))
+	defer ts.Close()
+
+	cfg := config.LLMConfig{
+		Providers: map[string]config.ProviderConfig{
+			"mock": {BaseURL: ts.URL, APIKey: "k"},
+		},
+		ModelProfiles: map[string]config.ModelProfile{
+			"qwen_think": {
+				Kind:     config.ModelKindLLM,
+				Provider: "mock",
+				Model:    "qwen3-max",
+				Params: map[string]any{
+					"model":           "should-not-override",
+					"temperature":     0.25,
+					"enable_thinking": true,
+					"thinking_budget": 4096,
+				},
+			},
+		},
+	}
+	gw := NewGateway(cfg, nil)
+	_, err := gw.Chat(context.Background(), ChatRequest{
+		ProfileName: "qwen_think",
+		Messages:    []Message{{Role: "user", Content: "hi"}},
+	})
+	if err != nil {
+		t.Fatalf("Chat failed: %v", err)
+	}
+	if captured["model"] != "qwen3-max" {
+		t.Fatalf("protected model field was overwritten: %v", captured["model"])
+	}
+	if captured["temperature"] != 0.25 || captured["enable_thinking"] != true || captured["thinking_budget"] != float64(4096) {
+		t.Fatalf("expected params merged into payload, got %+v", captured)
+	}
+}
+
+func TestGateway_RetriesAndFallsBack(t *testing.T) {
+	primaryAttempts := 0
+	primarySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		primaryAttempts++
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer primarySrv.Close()
+
+	fallbackCalls := 0
+	fallbackSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fallbackCalls++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"model":"qwen-max","choices":[{"message":{"role":"assistant","content":"ok-from-fallback"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":3}}`))
+	}))
+	defer fallbackSrv.Close()
+
+	cfg := config.LLMConfig{
+		Providers: map[string]config.ProviderConfig{
+			"primary": {BaseURL: primarySrv.URL, APIKey: "k1"},
+			"backup":  {BaseURL: fallbackSrv.URL, APIKey: "k2"},
+		},
+		ModelProfiles: map[string]config.ModelProfile{
+			"strong": {
+				Kind:     config.ModelKindLLM,
+				Provider: "primary",
+				Model:    "deepseek-chat",
+				Fallback: []string{"backup/qwen-max"},
+			},
+		},
+	}
+	gw := NewGateway(cfg, nil)
+	resp, err := gw.Chat(context.Background(), ChatRequest{
+		ProfileName: "strong",
+		Messages:    []Message{{Role: "user", Content: "hi"}},
+	})
+	if err != nil {
+		t.Fatalf("Chat failed: %v", err)
+	}
+	if primaryAttempts != 3 {
+		t.Fatalf("expected 3 primary attempts (1 + 2 retries), got %d", primaryAttempts)
+	}
+	if fallbackCalls != 1 || resp.Message.Content != "ok-from-fallback" {
+		t.Fatalf("expected fallback response, got calls=%d resp=%+v", fallbackCalls, resp)
 	}
 }

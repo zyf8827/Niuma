@@ -20,8 +20,11 @@ var initMigrationSQL string
 
 // PostgresStore implements Store backed by PostgreSQL + pgvector via pgxpool.
 type PostgresStore struct {
-	pool *pgxpool.Pool
+	pool    *pgxpool.Pool
+	changes changeBus
 }
+
+func (p *PostgresStore) SetChangeNotifier(fn Notifier) { p.changes.set(fn) }
 
 func NewPostgresStore(ctx context.Context, connURL string) (*PostgresStore, error) {
 	pool, err := pgxpool.New(ctx, connURL)
@@ -91,6 +94,32 @@ func (p *PostgresStore) ListUsers(ctx context.Context) ([]*domain.User, error) {
 		out = append(out, u)
 	}
 	return out, rows.Err()
+}
+
+func (p *PostgresStore) UpdateUser(ctx context.Context, u *domain.User) error {
+	tag, err := p.pool.Exec(ctx, `
+		UPDATE users
+		SET display_name=$2, password_hash=$3, role=$4, dingtalk_user_id=$5, active=$6, updated_at=$7
+		WHERE id=$1`,
+		u.ID, u.DisplayName, u.PasswordHash, string(u.Role), u.DingTalkUserID, u.Active, u.UpdatedAt)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (p *PostgresStore) DeleteUser(ctx context.Context, id string) error {
+	tag, err := p.pool.Exec(ctx, `DELETE FROM users WHERE id=$1`, id)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (p *PostgresStore) scanUser(row pgx.Row) (*domain.User, error) {
@@ -168,6 +197,83 @@ func (p *PostgresStore) scanProject(row pgx.Row) (*domain.Project, error) {
 	return &prj, nil
 }
 
+const projectRepoColumns = `id, project_id, name, description, url, prod_branch, auth_type, username, secret, created_at, updated_at`
+
+func (p *PostgresStore) ListProjectRepos(ctx context.Context, projectID string) ([]*domain.ProjectRepo, error) {
+	rows, err := p.pool.Query(ctx, `SELECT `+projectRepoColumns+` FROM project_repos WHERE project_id=$1 ORDER BY created_at ASC`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]*domain.ProjectRepo, 0)
+	for rows.Next() {
+		r, err := p.scanProjectRepo(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (p *PostgresStore) GetProjectRepo(ctx context.Context, projectID, repoID string) (*domain.ProjectRepo, error) {
+	return p.scanProjectRepo(p.pool.QueryRow(ctx, `SELECT `+projectRepoColumns+` FROM project_repos WHERE project_id=$1 AND id=$2`, projectID, repoID))
+}
+
+func (p *PostgresStore) CreateProjectRepo(ctx context.Context, r *domain.ProjectRepo) error {
+	_, err := p.pool.Exec(ctx, `
+		INSERT INTO project_repos (id, project_id, name, description, url, prod_branch, auth_type, username, secret, created_at, updated_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+		r.ID, r.ProjectID, r.Name, r.Description, r.URL, r.ProdBranch, string(r.AuthType), r.Username, r.Secret, r.CreatedAt, r.UpdatedAt)
+	if err != nil && strings.Contains(err.Error(), "duplicate key") {
+		return ErrConflict
+	}
+	return err
+}
+
+func (p *PostgresStore) UpdateProjectRepo(ctx context.Context, r *domain.ProjectRepo) error {
+	tag, err := p.pool.Exec(ctx, `
+		UPDATE project_repos
+		SET name=$3, description=$4, url=$5, prod_branch=$6, auth_type=$7, username=$8, secret=$9, updated_at=$10
+		WHERE project_id=$1 AND id=$2`,
+		r.ProjectID, r.ID, r.Name, r.Description, r.URL, r.ProdBranch, string(r.AuthType), r.Username, r.Secret, r.UpdatedAt)
+	if err != nil {
+		if strings.Contains(err.Error(), "duplicate key") {
+			return ErrConflict
+		}
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (p *PostgresStore) DeleteProjectRepo(ctx context.Context, projectID, repoID string) error {
+	tag, err := p.pool.Exec(ctx, `DELETE FROM project_repos WHERE project_id=$1 AND id=$2`, projectID, repoID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (p *PostgresStore) scanProjectRepo(row pgx.Row) (*domain.ProjectRepo, error) {
+	var r domain.ProjectRepo
+	var authType string
+	if err := row.Scan(&r.ID, &r.ProjectID, &r.Name, &r.Description, &r.URL, &r.ProdBranch, &authType, &r.Username, &r.Secret, &r.CreatedAt, &r.UpdatedAt); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	r.AuthType = domain.RepoAuthType(authType)
+	r.HasSecret = r.Secret != ""
+	return &r, nil
+}
+
 func (p *PostgresStore) NextTicketNumber(ctx context.Context, projectID, projectKey string) (string, error) {
 	var number int64
 	err := p.pool.QueryRow(ctx, `
@@ -223,6 +329,7 @@ func (p *PostgresStore) CreateTicket(ctx context.Context, t *domain.Ticket, even
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
+	p.changes.emit(Change{Kind: "ticket", ProjectID: t.ProjectID, TicketID: t.ID})
 	return nil
 }
 
@@ -313,6 +420,7 @@ func (p *PostgresStore) UpdateTicket(ctx context.Context, t *domain.Ticket, even
 		return err
 	}
 	t.Revision = revision
+	p.changes.emit(Change{Kind: "ticket", ProjectID: t.ProjectID, TicketID: t.ID})
 	return nil
 }
 
@@ -353,7 +461,11 @@ const insertTicketEvent = `INSERT INTO ticket_events (id, ticket_id, type, actor
 func (p *PostgresStore) AppendTicketEvent(ctx context.Context, ev *domain.TicketEvent) error {
 	_, err := p.pool.Exec(ctx, insertTicketEvent,
 		ev.ID, ev.TicketID, ev.Type, ev.Actor, ev.Payload, ev.CreatedAt, ev.AgentTrigger)
-	return err
+	if err != nil {
+		return err
+	}
+	p.changes.emit(Change{Kind: "ticket", TicketID: ev.TicketID})
+	return nil
 }
 
 func (p *PostgresStore) ListTicketEvents(ctx context.Context, ticketID string) ([]*domain.TicketEvent, error) {
@@ -378,13 +490,24 @@ func (p *PostgresStore) CreateAgentRun(ctx context.Context, r *domain.AgentRun) 
 		INSERT INTO agent_runs (id, project_id, ticket_id, role, model, trigger, status, stop_reason, tokens_in, tokens_out, started_at, ended_at)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
 		r.ID, r.ProjectID, r.TicketID, string(r.Role), r.Model, r.Trigger, r.Status, r.StopReason, r.TokensIn, r.TokensOut, r.StartedAt, r.EndedAt)
-	return err
+	if err != nil {
+		return err
+	}
+	p.changes.emit(Change{Kind: "run", ProjectID: r.ProjectID, TicketID: r.TicketID, RunID: r.ID})
+	return nil
 }
 
 func (p *PostgresStore) UpdateAgentRun(ctx context.Context, r *domain.AgentRun) error {
-	_, err := p.pool.Exec(ctx, `UPDATE agent_runs SET status=$2, stop_reason=$3, tokens_in=$4, tokens_out=$5, ended_at=$6 WHERE id=$1`,
+	tag, err := p.pool.Exec(ctx, `UPDATE agent_runs SET status=$2, stop_reason=$3, tokens_in=$4, tokens_out=$5, ended_at=$6 WHERE id=$1`,
 		r.ID, r.Status, r.StopReason, r.TokensIn, r.TokensOut, r.EndedAt)
-	return err
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	p.changes.emit(Change{Kind: "run", ProjectID: r.ProjectID, TicketID: r.TicketID, RunID: r.ID})
+	return nil
 }
 
 func (p *PostgresStore) ListAgentRuns(ctx context.Context, ticketID string) ([]*domain.AgentRun, error) {
@@ -478,7 +601,11 @@ func (p *PostgresStore) CreateKBImportJob(ctx context.Context, j *domain.KBImpor
 		j.ID, j.ProjectID, j.RunID, j.Filename, j.ArchiveSize, j.Instructions, j.Model, string(j.Status), j.Actor,
 		srcRaw, writtenRaw, skippedRaw, j.Summary, warnRaw, j.Error, j.Steps, j.TokensIn, j.TokensOut,
 		j.CreatedAt, j.StartedAt, j.CompletedAt)
-	return err
+	if err != nil {
+		return err
+	}
+	p.changes.emit(Change{Kind: "kb_import", ProjectID: j.ProjectID, RunID: j.RunID})
+	return nil
 }
 
 func (p *PostgresStore) UpdateKBImportJob(ctx context.Context, j *domain.KBImportJob) error {
@@ -501,6 +628,7 @@ func (p *PostgresStore) UpdateKBImportJob(ctx context.Context, j *domain.KBImpor
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
+	p.changes.emit(Change{Kind: "kb_import", ProjectID: j.ProjectID, RunID: j.RunID})
 	return nil
 }
 

@@ -33,16 +33,16 @@ const (
 )
 
 type User struct {
-	AuthSource AuthSource `json:"auth_source"`
-	ID             string    `json:"id"`
-	Username       string    `json:"username"`
-	DisplayName    string    `json:"display_name"`
-	PasswordHash   string    `json:"-"`
-	Role           UserRole  `json:"role"`
-	DingTalkUserID string    `json:"dingtalk_user_id,omitempty"`
-	Active         bool      `json:"active"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	AuthSource     AuthSource `json:"auth_source"`
+	ID             string     `json:"id"`
+	Username       string     `json:"username"`
+	DisplayName    string     `json:"display_name"`
+	PasswordHash   string     `json:"-"`
+	Role           UserRole   `json:"role"`
+	DingTalkUserID string     `json:"dingtalk_user_id,omitempty"`
+	Active         bool       `json:"active"`
+	CreatedAt      time.Time  `json:"created_at"`
+	UpdatedAt      time.Time  `json:"updated_at"`
 }
 
 type AgentRole string
@@ -67,16 +67,59 @@ type Project struct {
 	UpdatedAt   time.Time          `json:"updated_at"`
 }
 
+type RepoAuthType string
+
+const (
+	RepoAuthNone      RepoAuthType = "none"
+	RepoAuthHTTPBasic RepoAuthType = "http_basic"
+	RepoAuthToken     RepoAuthType = "token"
+)
+
+type ProjectRepo struct {
+	ID          string       `json:"id"`
+	ProjectID   string       `json:"project_id"`
+	Name        string       `json:"name"`
+	Description string       `json:"description"`
+	URL         string       `json:"url"`
+	ProdBranch  string       `json:"prod_branch"`
+	AuthType    RepoAuthType `json:"auth_type"`
+	Username    string       `json:"username,omitempty"`
+	Secret      string       `json:"-"`
+	HasSecret   bool         `json:"has_secret"`
+	CreatedAt   time.Time    `json:"created_at"`
+	UpdatedAt   time.Time    `json:"updated_at"`
+}
+
+type ExternalSourceConfig struct {
+	ID          string            `json:"id"`
+	Kind        string            `json:"kind"` // mcp | sql | dingtalk_doc
+	Name        string            `json:"name"`
+	Description string            `json:"description,omitempty"`
+	Enabled     bool              `json:"enabled"`
+	Endpoint    string            `json:"endpoint,omitempty"`
+	DSN         string            `json:"dsn,omitempty"`
+	HasDSN      bool              `json:"has_dsn,omitempty"`
+	Headers     map[string]string `json:"headers,omitempty"`
+	HasHeaders  bool              `json:"has_headers,omitempty"`
+	AllowTools  []string          `json:"allow_tools,omitempty"`
+	AllowTables []string          `json:"allow_tables,omitempty"`
+	MaxRows     int               `json:"max_rows,omitempty"`
+	TimeoutSec  int               `json:"timeout_sec,omitempty"`
+	ConfigDir   string            `json:"config_dir,omitempty"`
+	SpaceID     string            `json:"space_id,omitempty"`
+}
+
 type ProjectAgentConfig struct {
-	Models       ProjectModelConfig       `json:"models"`
-	Sandbox      ProjectSandboxConfig     `json:"sandbox"`
-	Dispatcher   DispatcherConfig         `json:"dispatcher"`
-	TicketAgent  TicketAgentConfig        `json:"ticket_agent"`
-	Correlation  CorrelationConfig        `json:"correlation"`
-	Lifecycle    LifecycleConfig          `json:"lifecycle"`
-	Curator      CuratorConfig            `json:"curator"`
-	Memory       AgentMemoryReflectConfig `json:"memory"`
-	NotifyPolicy ProjectNotifyPolicy      `json:"notify_policy"`
+	Models          ProjectModelConfig       `json:"models"`
+	Sandbox         ProjectSandboxConfig     `json:"sandbox"`
+	Dispatcher      DispatcherConfig         `json:"dispatcher"`
+	TicketAgent     TicketAgentConfig        `json:"ticket_agent"`
+	Correlation     CorrelationConfig        `json:"correlation"`
+	Lifecycle       LifecycleConfig          `json:"lifecycle"`
+	Curator         CuratorConfig            `json:"curator"`
+	Memory          AgentMemoryReflectConfig `json:"memory"`
+	NotifyPolicy    ProjectNotifyPolicy      `json:"notify_policy"`
+	ExternalSources []ExternalSourceConfig   `json:"external_sources,omitempty"`
 }
 
 // ProjectModelConfig supports per-role LLM override or inheritance (empty string = inherit).
@@ -263,7 +306,7 @@ type RepoSnapshot struct {
 }
 
 type Ticket struct {
-	Revision int64 `json:"-"`
+	Revision          int64          `json:"-"`
 	ID                string         `json:"id"`
 	ProjectID         string         `json:"project_id"`
 	Number            string         `json:"number"`
@@ -299,13 +342,13 @@ type Ticket struct {
 }
 
 type TicketEvent struct {
-	AgentTrigger string `json:"-"`
-	ID        string          `json:"id"`
-	TicketID  string          `json:"ticket_id"`
-	Type      string          `json:"type"`
-	Actor     string          `json:"actor"`
-	Payload   json.RawMessage `json:"payload"`
-	CreatedAt time.Time       `json:"created_at"`
+	AgentTrigger string          `json:"-"`
+	ID           string          `json:"id"`
+	TicketID     string          `json:"ticket_id"`
+	Type         string          `json:"type"`
+	Actor        string          `json:"actor"`
+	Payload      json.RawMessage `json:"payload"`
+	CreatedAt    time.Time       `json:"created_at"`
 }
 
 type AgentRun struct {

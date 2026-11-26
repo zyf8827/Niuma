@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"time"
 
 	"mendora/internal/auth"
@@ -12,15 +14,67 @@ import (
 	"mendora/internal/store"
 )
 
+const (
+	// BootstrapAdminUsername is the local super admin created on an empty deployment.
+	BootstrapAdminUsername = "admin"
+	// BootstrapAdminPassword is the initial password. An existing super admin keeps theirs.
+	BootstrapAdminPassword = "admin123"
+)
+
+// EnsureBootstrapAdmin inserts admin/admin123 when the store has no super admin.
+// A later start does not reset that password. created is true only when this call inserts the user.
+func EnsureBootstrapAdmin(ctx context.Context, st store.Store) (bool, error) {
+	users, err := st.ListUsers(ctx)
+	if err != nil {
+		return false, err
+	}
+	for _, u := range users {
+		if u.Role == domain.RoleSuperAdmin {
+			return false, nil
+		}
+	}
+	if _, err := st.GetUserByUsername(ctx, BootstrapAdminUsername); err == nil {
+		return false, fmt.Errorf("bootstrap admin: username %s exists but no super admin", BootstrapAdminUsername)
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return false, err
+	}
+
+	hash, err := auth.HashPassword(BootstrapAdminPassword)
+	if err != nil {
+		return false, err
+	}
+	now := time.Now().UTC()
+	err = st.CreateUser(ctx, &domain.User{
+		ID: domain.NewID("usr"), Username: BootstrapAdminUsername, DisplayName: "系统管理员",
+		PasswordHash: hash, Role: domain.RoleSuperAdmin, Active: true, CreatedAt: now, UpdatedAt: now,
+	})
+	if errors.Is(err, store.ErrConflict) {
+		users, err = st.ListUsers(ctx)
+		if err != nil {
+			return false, err
+		}
+		for _, u := range users {
+			if u.Role == domain.RoleSuperAdmin {
+				return false, nil
+			}
+		}
+		return false, fmt.Errorf("bootstrap admin: username %s exists but no super admin", BootstrapAdminUsername)
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // SeedDevData populates initial local users, a sample project, role memories, sample KB articles, and representative tickets
 // covering all key states (HITL tech assist, confirmed bug, answered dual-view, and human-silenced).
 func SeedDevData(ctx context.Context, st store.Store, mem *memory.Manager, kb *builtin.Service) error {
 	now := time.Now().UTC()
 
-	adminHash, _ := auth.HashPassword("admin123")
+	adminHash, _ := auth.HashPassword(BootstrapAdminPassword)
 	devHash, _ := auth.HashPassword("dev123")
 	_ = st.CreateUser(ctx, &domain.User{
-		ID: domain.NewID("usr"), Username: "admin", DisplayName: "系统管理员",
+		ID: domain.NewID("usr"), Username: BootstrapAdminUsername, DisplayName: "系统管理员",
 		PasswordHash: adminHash, Role: domain.RoleSuperAdmin, Active: true, CreatedAt: now, UpdatedAt: now,
 	})
 	_ = st.CreateUser(ctx, &domain.User{

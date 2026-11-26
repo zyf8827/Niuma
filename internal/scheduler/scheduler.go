@@ -74,6 +74,11 @@ func (s *Scheduler) Start(ctx context.Context) <-chan struct{} {
 
 // AutoCloseAnswered closes answered tickets past autoCloseAfter (skipping confirmed_issue tickets).
 func AutoCloseAnswered(ctx context.Context, st store.Store, autoCloseAfter time.Duration, now time.Time) (int, error) {
+	return AutoCloseAnsweredWithHook(ctx, st, autoCloseAfter, now, nil)
+}
+
+// AutoCloseAnsweredWithHook closes answered tickets past autoCloseAfter and optionally notifies onClosed per closed ticket.
+func AutoCloseAnsweredWithHook(ctx context.Context, st store.Store, autoCloseAfter time.Duration, now time.Time, onClosed func(ticketID string)) (int, error) {
 	items, err := st.ListTickets(ctx, store.TicketFilter{Status: domain.TicketStatusAnswered})
 	if err != nil {
 		return 0, err
@@ -112,6 +117,9 @@ func AutoCloseAnswered(ctx context.Context, st store.Store, autoCloseAfter time.
 				continue
 			}
 			return closed, err
+		}
+		if onClosed != nil {
+			onClosed(tk.ID)
 		}
 		closed++
 	}

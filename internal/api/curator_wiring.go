@@ -1,0 +1,151 @@
+package api
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	"mendora/internal/agents/curator"
+	"mendora/internal/domain"
+	"mendora/internal/harness/llm"
+	"mendora/internal/store"
+)
+
+// CurateClosedTicket extracts reusable public knowledge from a closed ticket when Curator is configured.
+func (s *Server) CurateClosedTicket(ctx context.Context, ticketID string) error {
+	if s.kb == nil {
+		return nil
+	}
+	tk, err := s.store.GetTicket(ctx, ticketID)
+	if err != nil {
+		return err
+	}
+	if tk.Status != domain.TicketStatusClosed || tk.Kind == "quick" ||
+		tk.Resolution == "invalid" || tk.Resolution == "waiting_info_timeout" {
+		return nil
+	}
+
+	runs, err := s.store.ListAgentRuns(ctx, tk.ID)
+	if err != nil {
+		return err
+	}
+	for _, r := range runs {
+		if r.Role == domain.AgentRoleCurator && r.Status == "completed" {
+			if tk.ClosedAt == nil || !r.StartedAt.Before(*tk.ClosedAt) {
+				return nil
+			}
+		}
+	}
+
+	prj, err := s.store.GetProject(ctx, tk.ProjectID)
+	if err != nil {
+		return err
+	}
+	s.cfgMu.RLock()
+	llmCfg := s.cfg.LLM
+	s.cfgMu.RUnlock()
+
+	resolved, err := llm.ResolveModel(domain.AgentRoleCurator, prj.AgentConfig.Models, llmCfg)
+	if err != nil || strings.TrimSpace(llmCfg.Providers[resolved.Profile.Provider].APIKey) == "" {
+		s.logger.Info("curator skipped: model profile or provider key not configured", "ticket_id", tk.ID)
+		return nil
+	}
+
+	now := time.Now().UTC()
+	run := &domain.AgentRun{
+		ID:        domain.NewID("arun"),
+		ProjectID: prj.ID,
+		TicketID:  tk.ID,
+		Role:      domain.AgentRoleCurator,
+		Model:     resolved.ProfileName,
+		Trigger:   "ticket.closed",
+		Status:    "running",
+		StartedAt: now,
+	}
+	if err := s.store.CreateAgentRun(ctx, run); err != nil {
+		return err
+	}
+
+	actions, curateErr := curator.New(s.store, s.kb, s.mem, llm.NewGateway(llmCfg, nil)).
+		CurateTicket(ctx, prj, tk, resolved.ProfileName)
+
+	ended := time.Now().UTC()
+	run.EndedAt = &ended
+	if curateErr != nil {
+		run.Status = "failed"
+		run.StopReason = curateErr.Error()
+	} else {
+		run.Status = "completed"
+		run.StopReason = "curated"
+	}
+	if err := s.store.UpdateAgentRun(ctx, run); err != nil {
+		s.logger.Warn("update curator run failed", "run_id", run.ID, "error", err)
+	}
+	if curateErr != nil {
+		return curateErr
+	}
+	if len(actions) > 0 {
+		if err := s.store.AppendTicketEvent(ctx, newTicketEvent(tk.ID, "kb_curated", "agent:curator", map[string]any{
+			"run_id":  run.ID,
+			"actions": actions,
+		})); err != nil {
+			s.logger.Warn("append kb_curated event failed", "ticket_id", tk.ID, "error", err)
+		}
+	}
+	return nil
+}
+
+// TriggerCurateClosedTicket runs knowledge curation asynchronously after ticket closure.
+func (s *Server) TriggerCurateClosedTicket(ticketID string) {
+	if s.kb == nil || ticketID == "" {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer cancel()
+		if err := s.CurateClosedTicket(ctx, ticketID); err != nil {
+			s.logger.Warn("curate closed ticket failed", "ticket_id", ticketID, "error", err)
+		}
+	}()
+}
+
+// ReflectAllProjectMemories periodically updates the Learned section of role memories
+// for projects with AutoReflectEnabled set.
+func (s *Server) ReflectAllProjectMemories(ctx context.Context) error {
+	if s.mem == nil {
+		return nil
+	}
+	projects, err := s.store.ListProjects(ctx)
+	if err != nil {
+		return err
+	}
+	s.cfgMu.RLock()
+	llmCfg := s.cfg.LLM
+	s.cfgMu.RUnlock()
+
+	for _, prj := range projects {
+		if !prj.AgentConfig.Memory.AutoReflectEnabled {
+			continue
+		}
+		resolved, err := llm.ResolveModel(domain.AgentRoleMemoryReflect, prj.AgentConfig.Models, llmCfg)
+		if err != nil || strings.TrimSpace(llmCfg.Providers[resolved.Profile.Provider].APIKey) == "" {
+			continue
+		}
+		samples, err := s.store.ListTickets(ctx, store.TicketFilter{ProjectID: prj.ID})
+		if err != nil || len(samples) == 0 {
+			continue
+		}
+		if len(samples) > 20 {
+			samples = samples[:20]
+		}
+		c := curator.New(s.store, s.kb, s.mem, llm.NewGateway(llmCfg, nil))
+		for _, role := range []domain.AgentRole{domain.AgentRoleDispatcher, domain.AgentRoleTicket, domain.AgentRoleCurator} {
+			rCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+			if _, err := c.ReflectRoleMemory(rCtx, prj, role, samples, resolved.ProfileName); err != nil {
+				s.logger.Warn("scheduled memory reflection failed", "project_id", prj.ID, "role", role, "error", err)
+			}
+			cancel()
+		}
+	}
+	return nil
+}

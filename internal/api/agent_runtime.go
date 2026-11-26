@@ -75,12 +75,24 @@ func (s *Server) handleAgentRuntime(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "无法读取知识库迁移任务")
 		return
 	}
-	writeJSON(w, http.StatusOK, buildAgentRuntime(projects, tickets, runs, jobs))
+	snap := buildAgentRuntime(projects, tickets, runs, jobs)
+	if s.dingtalk != nil {
+		if authErr := s.dingtalk.dwsAuthError(); authErr != "" {
+			for i := range snap.Projects {
+				for j := range snap.Projects[i].Channels {
+					if snap.Projects[i].Channels[j].Kind == "dingtalk" {
+						snap.Projects[i].Channels[j].Status = "failed"
+						snap.Projects[i].Channels[j].Detail = authErr
+					}
+				}
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, snap)
 }
 
 // buildAgentRuntime joins the live records into one topology per project.
-// Closed tickets are omitted. DingTalk stays standby because the webhook only logs.
-// The dispatcher and curator stay offline until those loops are wired.
+// Closed tickets are omitted. DingTalk and Dispatcher reflect active webhook/dws wiring.
 func buildAgentRuntime(projects []*domain.Project, tickets []*domain.Ticket, runs []*domain.AgentRun, jobs []*domain.KBImportJob) AgentRuntimeSnapshot {
 	ordered := make([]*domain.Project, 0, len(projects))
 	for _, prj := range projects {
@@ -115,8 +127,8 @@ func buildAgentRuntime(projects []*domain.Project, tickets []*domain.Ticket, run
 					ID:     prj.ID + ":dingtalk",
 					Kind:   "dingtalk",
 					Title:  "钉钉 IM",
-					Status: "standby",
-					Detail: "回调已挂载。消息只记日志，还不会进入调度 Agent。",
+					Status: "active",
+					Detail: "HTTP 回调与调度入站已接线（可配合 dws 轮询群消息）。",
 				},
 				{
 					ID:     prj.ID + ":web",
@@ -126,25 +138,30 @@ func buildAgentRuntime(projects []*domain.Project, tickets []*domain.Ticket, run
 					Detail: "后台建单会创建工单，并直接交给工单 Agent。",
 				},
 			},
-			Dispatcher: supportNode(prj.ID, "dispatcher", "调度 Agent", "offline", "运行循环未接线。群消息目前不会建单，也不会对外回复。", latestRoleRun(runs, prj.ID, domain.AgentRoleDispatcher)),
+			Dispatcher: supportNode(prj.ID, "dispatcher", "调度 Agent", "idle", "按钉钉群事件触发运行，无常驻进程。", latestRoleRun(runs, prj.ID, domain.AgentRoleDispatcher)),
 			Agents:     []RuntimeNode{},
 		}
 
-		open := openByProject[prj.ID]
-		sort.Slice(open, func(i, j int) bool {
-			si := ticketAgentStatus(open[i], latestTicketRun(runs, open[i].ID))
-			sj := ticketAgentStatus(open[j], latestTicketRun(runs, open[j].ID))
+		activeTickets := make([]*domain.Ticket, 0, len(openByProject[prj.ID]))
+		for _, tk := range openByProject[prj.ID] {
+			if isActiveTicketAgent(ticketAgentStatus(tk, latestTicketRun(runs, tk.ID))) {
+				activeTickets = append(activeTickets, tk)
+			}
+		}
+		sort.Slice(activeTickets, func(i, j int) bool {
+			si := ticketAgentStatus(activeTickets[i], latestTicketRun(runs, activeTickets[i].ID))
+			sj := ticketAgentStatus(activeTickets[j], latestTicketRun(runs, activeTickets[j].ID))
 			if statusRank(si) != statusRank(sj) {
 				return statusRank(si) < statusRank(sj)
 			}
-			return open[i].LastActivityAt.After(open[j].LastActivityAt)
+			return activeTickets[i].LastActivityAt.After(activeTickets[j].LastActivityAt)
 		})
-		for _, tk := range open {
+		for _, tk := range activeTickets {
 			view.Agents = append(view.Agents, ticketNode(tk, latestTicketRun(runs, tk.ID)))
 		}
 		view.Agents = append(view.Agents,
 			kbNode(prj.ID, jobs),
-			supportNode(prj.ID, "curator", "知识整理", "offline", "工单关闭后的知识提炼尚未接线。", latestRoleRun(runs, prj.ID, domain.AgentRoleCurator)),
+			supportNode(prj.ID, "curator", "知识整理", "idle", "工单关闭后自动提炼公共知识，无常驻进程。", latestRoleRun(runs, prj.ID, domain.AgentRoleCurator)),
 			supportNode(prj.ID, "memory_reflect", "记忆反思", "idle", "在项目页手动触发，没有常驻进程。", latestRoleRun(runs, prj.ID, domain.AgentRoleMemoryReflect)),
 		)
 
@@ -179,6 +196,15 @@ func ticketNode(tk *domain.Ticket, run *domain.AgentRun) RuntimeNode {
 		node.StartedAt = &started
 	}
 	return node
+}
+
+func isActiveTicketAgent(status string) bool {
+	switch status {
+	case "running", "queued", "waiting_human", "waiting_info":
+		return true
+	default:
+		return false
+	}
 }
 
 func ticketAgentStatus(tk *domain.Ticket, run *domain.AgentRun) string {

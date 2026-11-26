@@ -112,6 +112,15 @@ func StandardToolset(bridge *FSBridge) []tool.Tool {
 	}
 }
 
+// ReadOnlyToolset returns read and grep tools for degraded environments without a Docker sandbox,
+// avoiding host-fallback bash execution.
+func ReadOnlyToolset(bridge *FSBridge) []tool.Tool {
+	return []tool.Tool{
+		&ReadTool{bridge: bridge},
+		&GrepTool{bridge: bridge},
+	}
+}
+
 // --- 1. ReadTool (head truncation + offset/limit continuation, BOM-aware) ---
 
 type ReadTool struct{ bridge *FSBridge }
