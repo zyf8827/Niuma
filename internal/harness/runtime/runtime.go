@@ -119,6 +119,8 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (*RunResult, error) {
 	}
 
 	var queuedFollowUps []string
+	lastUsageTokens := 0
+	lastUsageMsgIdx := -1
 	drainInbox := func(acceptFollowUp bool) int {
 		if req.Inbox == nil {
 			return 0
@@ -168,9 +170,11 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (*RunResult, error) {
 
 		drainInbox(false)
 
-		if compacted, didCompact, cerr := CompactIfNeeded(ctx, r.provider, req.ProfileName, messages, req.Compaction); cerr == nil && didCompact {
+		if compacted, didCompact, cerr := CompactIfNeeded(ctx, r.provider, req.ProfileName, messages, lastUsageTokens, lastUsageMsgIdx, req.Compaction); cerr == nil && didCompact {
 			oldCount := len(messages)
 			messages = compacted
+			lastUsageTokens = 0
+			lastUsageMsgIdx = -1
 			res.Compactions++
 			emit("compaction", map[string]any{"before_messages": oldCount, "after_messages": len(messages)})
 		}
@@ -202,6 +206,10 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (*RunResult, error) {
 		})
 
 		messages = append(messages, resp.Message)
+		if resp.TokensIn+resp.TokensOut > 0 {
+			lastUsageTokens = resp.TokensIn + resp.TokensOut
+			lastUsageMsgIdx = len(messages) - 1
+		}
 		if len(resp.Message.ToolCalls) == 0 {
 			if drainInbox(true) > 0 {
 				continue

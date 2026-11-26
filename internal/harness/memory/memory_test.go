@@ -48,4 +48,20 @@ func TestManager_PinnedProtectionAndBudget(t *testing.T) {
 	if err != nil || sha2 == "" || sha2 == sha1 {
 		t.Fatalf("expected new commit from valid reflection, sha1=%q sha2=%q err=%v", sha1, sha2, err)
 	}
+
+	// History & Rollback work cleanly
+	hist, err := mgr.History("ERP", domain.AgentRoleDispatcher, 10)
+	if err != nil || len(hist) < 2 {
+		t.Fatalf("expected >=2 commits in history, got %+v err=%v", hist, err)
+	}
+	if _, err := mgr.Rollback(ctx, "ERP", sha2); err != nil {
+		t.Fatalf("Rollback failed: %v", err)
+	}
+	afterRB, _ := mgr.Read("ERP", domain.AgentRoleDispatcher)
+	if Parse(afterRB).Learned != "- 初始学习条目。" {
+		t.Fatalf("expected rolled back Learned section, got %q", Parse(afterRB).Learned)
+	}
+	if err := mgr.AppendEpisode(ctx, "ERP", domain.AgentRoleDispatcher, "ERP-1", "首次反思记录"); err != nil {
+		t.Fatalf("AppendEpisode failed: %v", err)
+	}
 }

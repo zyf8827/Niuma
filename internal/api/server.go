@@ -86,6 +86,7 @@ func (s *Server) Router() http.Handler {
 			r.Put("/projects/{id}/agent-memory/{role}", s.handlePutAgentMemory)
 			r.Get("/projects/{id}/agent-memory/{role}/changes", s.handleListMemoryChanges)
 			r.Post("/projects/{id}/agent-memory/{role}/reflect", s.handleTriggerMemoryReflect)
+			r.Post("/projects/{id}/agent-memory/{role}/rollback", s.handleRollbackAgentMemory)
 
 			// Builtin Knowledge Base (Markdown + Git)
 			r.Get("/projects/{id}/kb/tree", s.handleKBTree)
@@ -362,6 +363,38 @@ func (s *Server) handleTriggerMemoryReflect(w http.ResponseWriter, r *http.Reque
 		"role":       role,
 		"message":    "反思自学习任务已入队，将仅更新 Learned 区块并保护 Pinned 规则",
 	})
+}
+
+func (s *Server) handleRollbackAgentMemory(w http.ResponseWriter, r *http.Request) {
+	p, err := s.store.GetProject(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "project not found")
+		return
+	}
+	role := domain.AgentRole(chi.URLParam(r, "role"))
+	var body struct {
+		Commit string `json:"commit"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Commit == "" {
+		writeErr(w, http.StatusBadRequest, "commit is required")
+		return
+	}
+	newCommit, err := s.mem.Rollback(r.Context(), p.Key, body.Commit)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	u := auth.CurrentUser(r.Context())
+	_ = s.store.RecordMemoryChange(r.Context(), &domain.AgentMemoryChange{
+		ID:        domain.NewID("mchg"),
+		ProjectID: p.ID,
+		Role:      role,
+		GitCommit: newCommit,
+		Actor:     "human:" + u.Username,
+		Summary:   "回滚提交 " + body.Commit,
+		CreatedAt: time.Now().UTC(),
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"rolled_back": body.Commit, "new_commit": newCommit})
 }
 
 func (s *Server) handleListTickets(w http.ResponseWriter, r *http.Request) {

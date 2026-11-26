@@ -147,6 +147,74 @@ func (m *Manager) SaveReflection(_ context.Context, projectKey string, role doma
 	return m.writeAndCommit(projectKey, role, proposedContent, msg)
 }
 
+type CommitRecord struct {
+	Commit  string `json:"commit"`
+	Date    string `json:"date"`
+	Author  string `json:"author"`
+	Message string `json:"message"`
+}
+
+// History returns recent Git commits for a specific role's MEMORY.md.
+func (m *Manager) History(projectKey string, role domain.AgentRole, limit int) ([]CommitRecord, error) {
+	dir := m.repoDir(projectKey)
+	if _, err := os.Stat(filepath.Join(dir, ".git")); errors.Is(err, os.ErrNotExist) {
+		return []CommitRecord{}, nil
+	}
+	if limit <= 0 {
+		limit = 20
+	}
+	rel := filepath.Join(string(role), "MEMORY.md")
+	cmd := exec.Command("git", "log", fmt.Sprintf("-n%d", limit), "--pretty=format:%h|%aI|%an|%s", "--", rel)
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	if err != nil {
+		return []CommitRecord{}, nil
+	}
+	var records []CommitRecord
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		if line == "" {
+			continue
+		}
+		parts := strings.SplitN(line, "|", 4)
+		if len(parts) == 4 {
+			records = append(records, CommitRecord{Commit: parts[0], Date: parts[1], Author: parts[2], Message: parts[3]})
+		}
+	}
+	return records, nil
+}
+
+// Rollback reverts a specific commit in the project's memory Git repository.
+func (m *Manager) Rollback(_ context.Context, projectKey, commitSHA string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	dir := m.repoDir(projectKey)
+	if err := runGit(dir, "revert", "--no-edit", commitSHA); err != nil {
+		_ = runGit(dir, "revert", "--abort")
+		return "", err
+	}
+	return gitHead(dir), nil
+}
+
+// AppendEpisode records a timestamped episodic reflection entry into role/episodes.md (tiered memory).
+func (m *Manager) AppendEpisode(_ context.Context, projectKey string, role domain.AgentRole, ticketNumber, note string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.ensureRepo(projectKey); err != nil {
+		return err
+	}
+	epPath := filepath.Join(m.repoDir(projectKey), string(role), "episodes.md")
+	if err := os.MkdirAll(filepath.Dir(epPath), 0o755); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(epPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	_, werr := fmt.Fprintf(f, "- [%s][%s] %s\n", time.Now().UTC().Format("2006-01-02 15:04"), ticketNumber, strings.TrimSpace(note))
+	_ = f.Close()
+	return werr
+}
+
 func (m *Manager) writeAndCommit(projectKey string, role domain.AgentRole, content, commitMsg string) (string, error) {
 	p := m.filePath(projectKey, role)
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {

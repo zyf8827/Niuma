@@ -2,14 +2,15 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 
 	"mendora/internal/harness/llm"
 )
 
-// Structured compaction prompt adapted from pi's durable/src/harness/compaction.ts,
-// preserving exact file paths, function names, commit SHAs, and verified evidence.
+// Structured compaction prompt adapted from pi's durable/src/harness/compaction.ts & coding-agent/compaction/utils.ts.
 const compactionSystemPrompt = `You are a context summarization assistant for a technical support agent.
 Read the conversation history and produce a concise structured checkpoint summary so the agent can seamlessly continue investigating.
 Do NOT continue the conversation. ONLY output the structured summary.`
@@ -41,71 +42,203 @@ Conversation to compact:
 %s`
 
 type CompactionConfig struct {
-	MaxContextTokens int // Trigger compaction when estimated tokens exceed 70% of this; 0 disables
-	KeepRecentMsgs   int // Number of trailing messages kept verbatim (default 6)
+	MaxContextTokens int // Trigger compaction when context exceeds 70% of this; 0 disables
+	KeepRecentTokens int // Trailing token budget kept verbatim (default 20000, aligned with pi)
 }
 
-// EstimateTokens provides a fast UTF-8 / CJK-aware token estimate (~2.5 bytes per token conservatively).
-func EstimateTokens(msgs []llm.Message) int {
-	totalBytes := 0
+type FileOps struct {
+	Read     map[string]bool
+	Modified map[string]bool
+}
+
+func newFileOps() *FileOps {
+	return &FileOps{Read: map[string]bool{}, Modified: map[string]bool{}}
+}
+
+func extractFileOps(msgs []llm.Message) *FileOps {
+	ops := newFileOps()
 	for _, m := range msgs {
-		totalBytes += len(m.Content) + 16
+		// Carry forward previous <read-files> and <modified-files> tags from earlier compactions.
+		if m.Role == "user" && strings.Contains(m.Content, "<summary>") {
+			parseXMLTagLines(m.Content, "read-files", ops.Read)
+			parseXMLTagLines(m.Content, "modified-files", ops.Modified)
+		}
+		if m.Role != "assistant" {
+			continue
+		}
 		for _, tc := range m.ToolCalls {
-			totalBytes += len(tc.Function.Name) + len(tc.Function.Arguments) + 16
+			var args map[string]any
+			if json.Unmarshal([]byte(tc.Function.Arguments), &args) != nil {
+				continue
+			}
+			p, _ := args["path"].(string)
+			if p == "" {
+				continue
+			}
+			switch tc.Function.Name {
+			case "read", "kb_read":
+				ops.Read[p] = true
+			case "write", "edit":
+				ops.Modified[p] = true
+			}
 		}
 	}
-	return totalBytes/3 + 1
+	return ops
 }
 
-// CompactIfNeeded compacts old conversation prefix into a structured <summary> message when
-// estimated tokens exceed 70% of cfg.MaxContextTokens, preserving system prompt and recent turns.
-func CompactIfNeeded(ctx context.Context, provider llm.Provider, profileName string, msgs []llm.Message, cfg CompactionConfig) ([]llm.Message, bool, error) {
+func parseXMLTagLines(text, tag string, dst map[string]bool) {
+	openTag := "<" + tag + ">"
+	closeTag := "</" + tag + ">"
+	start := strings.Index(text, openTag)
+	if start == -1 {
+		return
+	}
+	rest := text[start+len(openTag):]
+	end := strings.Index(rest, closeTag)
+	if end == -1 {
+		return
+	}
+	for _, line := range strings.Split(rest[:end], "\n") {
+		if t := strings.TrimSpace(line); t != "" {
+			dst[t] = true
+		}
+	}
+}
+
+func formatFileOps(ops *FileOps) string {
+	var readOnly, modified []string
+	for p := range ops.Modified {
+		modified = append(modified, p)
+	}
+	for p := range ops.Read {
+		if !ops.Modified[p] {
+			readOnly = append(readOnly, p)
+		}
+	}
+	sort.Strings(readOnly)
+	sort.Strings(modified)
+
+	var sections []string
+	if len(readOnly) > 0 {
+		sections = append(sections, "<read-files>\n"+strings.Join(readOnly, "\n")+"\n</read-files>")
+	}
+	if len(modified) > 0 {
+		sections = append(sections, "<modified-files>\n"+strings.Join(modified, "\n")+"\n</modified-files>")
+	}
+	if len(sections) == 0 {
+		return ""
+	}
+	return "\n\n" + strings.Join(sections, "\n\n")
+}
+
+// EstimateMessageTokens estimates tokens for a single message (~3 bytes/token conservative for mixed CJK/ASCII).
+func EstimateMessageTokens(m llm.Message) int {
+	b := len(m.Content) + 16
+	for _, tc := range m.ToolCalls {
+		b += len(tc.Function.Name) + len(tc.Function.Arguments) + 16
+	}
+	return b/3 + 1
+}
+
+// EstimateContextTokens uses the last real provider usage when available plus estimated trailing messages (pi pattern).
+func EstimateContextTokens(msgs []llm.Message, lastUsageTokens, lastUsageMsgIdx int) int {
+	if lastUsageTokens > 0 && lastUsageMsgIdx >= 0 && lastUsageMsgIdx < len(msgs) {
+		total := lastUsageTokens
+		for i := lastUsageMsgIdx + 1; i < len(msgs); i++ {
+			total += EstimateMessageTokens(msgs[i])
+		}
+		return total
+	}
+	total := 0
+	for _, m := range msgs {
+		total += EstimateMessageTokens(m)
+	}
+	return total
+}
+
+func serializeForSummary(msgs []llm.Message) string {
+	var parts []string
+	for _, m := range msgs {
+		switch m.Role {
+		case "user":
+			if strings.TrimSpace(m.Content) != "" {
+				parts = append(parts, "[User]: "+m.Content)
+			}
+		case "assistant":
+			if strings.TrimSpace(m.Content) != "" {
+				parts = append(parts, "[Assistant]: "+m.Content)
+			}
+			if len(m.ToolCalls) > 0 {
+				var calls []string
+				for _, tc := range m.ToolCalls {
+					calls = append(calls, fmt.Sprintf("%s(%s)", tc.Function.Name, tc.Function.Arguments))
+				}
+				parts = append(parts, "[Assistant tool calls]: "+strings.Join(calls, "; "))
+			}
+		case "tool":
+			content := m.Content
+			if len(content) > 2000 {
+				content = content[:2000] + fmt.Sprintf("\n[... %d more bytes truncated]", len(content)-2000)
+			}
+			parts = append(parts, "[Tool result]: "+content)
+		}
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+// CompactIfNeeded compacts old prefix into a structured <summary> with <read-files>/<modified-files> tracking
+// when estimated context exceeds 70% of MaxContextTokens, keeping KeepRecentTokens verbatim on a safe boundary.
+func CompactIfNeeded(ctx context.Context, provider llm.Provider, profileName string, msgs []llm.Message, lastUsageTokens, lastUsageMsgIdx int, cfg CompactionConfig) ([]llm.Message, bool, error) {
 	if cfg.MaxContextTokens <= 0 || provider == nil {
 		return msgs, false, nil
 	}
 	threshold := int(float64(cfg.MaxContextTokens) * 0.70)
-	if EstimateTokens(msgs) < threshold {
+	if EstimateContextTokens(msgs, lastUsageTokens, lastUsageMsgIdx) < threshold {
 		return msgs, false, nil
 	}
-	keep := cfg.KeepRecentMsgs
-	if keep <= 0 {
-		keep = 6
+	keepBudget := cfg.KeepRecentTokens
+	if keepBudget <= 0 {
+		keepBudget = 20000
 	}
-	// Must keep system prompt (index 0) + at least `keep` trailing messages, and cut on a non-tool boundary.
-	if len(msgs) <= keep+2 {
-		return msgs, false, nil
+
+	// Walk backwards from end accumulating up to keepBudget tokens to find cut point.
+	cut := len(msgs)
+	acc := 0
+	for i := len(msgs) - 1; i > 1; i-- {
+		tok := EstimateMessageTokens(msgs[i])
+		if acc+tok > keepBudget && cut < len(msgs) {
+			break
+		}
+		acc += tok
+		cut = i
 	}
-	cut := len(msgs) - keep
+	// Never start kept suffix on a tool result (must keep its preceding assistant toolCall message).
 	for cut > 1 && msgs[cut].Role == "tool" {
 		cut--
 	}
-	if cut <= 1 {
+	if cut <= 1 || cut >= len(msgs) {
 		return msgs, false, nil
 	}
 
-	var transcript strings.Builder
-	for _, m := range msgs[1:cut] {
-		content := m.Content
-		if len(content) > 2000 {
-			content = content[:2000] + "... [truncated]"
-		}
-		fmt.Fprintf(&transcript, "[%s]: %s\n", m.Role, content)
-	}
+	toCompact := msgs[1:cut]
+	ops := extractFileOps(toCompact)
+	transcript := serializeForSummary(toCompact)
 
 	resp, err := provider.Chat(ctx, llm.ChatRequest{
 		ProfileName: profileName,
 		Messages: []llm.Message{
 			{Role: "system", Content: compactionSystemPrompt},
-			{Role: "user", Content: fmt.Sprintf(compactionUserPromptTemplate, transcript.String())},
+			{Role: "user", Content: fmt.Sprintf(compactionUserPromptTemplate, transcript)},
 		},
 	})
 	if err != nil {
 		return msgs, false, err
 	}
 
+	summaryBody := strings.TrimSpace(resp.Message.Content) + formatFileOps(ops)
 	summaryMsg := llm.Message{
 		Role:    "user",
-		Content: "The investigation history before this point was compacted into the following structured checkpoint:\n\n<summary>\n" + strings.TrimSpace(resp.Message.Content) + "\n</summary>",
+		Content: "The investigation history before this point was compacted into the following structured checkpoint:\n\n<summary>\n" + summaryBody + "\n</summary>",
 	}
 	compacted := make([]llm.Message, 0, 2+len(msgs)-cut)
 	compacted = append(compacted, msgs[0], summaryMsg)
