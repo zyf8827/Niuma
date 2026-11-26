@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -71,6 +70,7 @@ func (s *Server) Router() http.Handler {
 	})
 
 	r.Route("/api/v1", func(r chi.Router) {
+		r.Get("/auth/login-options", s.handleLoginOptions)
 		r.Post("/auth/login", s.handleLogin)
 		r.Post("/auth/logout", s.handleLogout)
 		r.Post("/webhooks/dingtalk/{project_id}", s.handleDingTalkWebhook)
@@ -80,62 +80,61 @@ func (s *Server) Router() http.Handler {
 
 			r.Get("/me", s.handleMe)
 
-			admin, engineer, viewer := domain.RoleProjectAdmin, domain.RoleEngineer, domain.RoleViewer
 			r.With(requireSuperAdmin).Get("/users", s.handleListUsers)
 			r.With(requireSuperAdmin).Post("/users", s.handleCreateUser)
-			r.With(requireSuperAdmin).Get("/projects/{id}/members", s.handleListProjectMembers)
-			r.With(requireSuperAdmin).Put("/projects/{id}/members/{user_id}", s.handleSetProjectMember)
 
 			// Projects & Agent Settings
 			r.Get("/projects", s.handleListProjects)
 			r.With(requireSuperAdmin).Post("/projects", s.handleCreateProject)
-			r.With(s.requireProjectAccess(projectResource, admin, engineer, viewer)).Get("/projects/{id}", s.handleGetProject)
-			r.With(s.requireProjectAccess(projectResource, admin)).Put("/projects/{id}/profile", s.handleUpdateProjectProfile)
-			r.With(s.requireProjectAccess(projectResource, admin)).Put("/projects/{id}/agent-config", s.handleUpdateAgentConfig)
+			r.Get("/projects/{id}", s.handleGetProject)
+			r.With(requireSuperAdmin).Put("/projects/{id}/profile", s.handleUpdateProjectProfile)
+			r.With(requireSuperAdmin).Put("/projects/{id}/agent-config", s.handleUpdateAgentConfig)
 
 			// Agent Private Memory (Role Memory)
-			r.With(s.requireProjectAccess(projectResource, admin, engineer, viewer), requireMemoryRole).Get("/projects/{id}/agent-memory/{role}", s.handleGetAgentMemory)
-			r.With(s.requireProjectAccess(projectResource, admin), requireMemoryRole).Put("/projects/{id}/agent-memory/{role}", s.handlePutAgentMemory)
-			r.With(s.requireProjectAccess(projectResource, admin, engineer, viewer), requireMemoryRole).Get("/projects/{id}/agent-memory/{role}/changes", s.handleListMemoryChanges)
+			r.With(requireMemoryRole).Get("/projects/{id}/agent-memory/{role}", s.handleGetAgentMemory)
+			r.With(requireSuperAdmin, requireMemoryRole).Put("/projects/{id}/agent-memory/{role}", s.handlePutAgentMemory)
+			r.With(requireMemoryRole).Get("/projects/{id}/agent-memory/{role}/changes", s.handleListMemoryChanges)
 			r.With(requireSuperAdmin, requireMemoryRole).Post("/projects/{id}/agent-memory/{role}/reflect", s.handleTriggerMemoryReflect)
-			r.With(s.requireProjectAccess(projectResource, admin), requireMemoryRole).Post("/projects/{id}/agent-memory/{role}/rollback", s.handleRollbackAgentMemory)
+			r.With(requireSuperAdmin, requireMemoryRole).Post("/projects/{id}/agent-memory/{role}/rollback", s.handleRollbackAgentMemory)
 
 			// Builtin Knowledge Base (Markdown + Git)
-			r.With(s.requireProjectAccess(projectResource, admin, engineer, viewer)).Get("/projects/{id}/kb/tree", s.handleKBTree)
-			r.With(s.requireProjectAccess(projectResource, admin, engineer, viewer)).Get("/projects/{id}/kb/file", s.handleKBRead)
-			r.With(s.requireProjectAccess(projectResource, admin, engineer)).Put("/projects/{id}/kb/file", s.handleKBWrite)
-			r.With(s.requireProjectAccess(projectResource, admin, engineer)).Delete("/projects/{id}/kb/file", s.handleKBDelete)
-			r.With(s.requireProjectAccess(projectResource, admin, engineer, viewer)).Post("/projects/{id}/kb/search", s.handleKBSearch)
-			r.With(s.requireProjectAccess(projectResource, admin, engineer, viewer)).Get("/projects/{id}/kb/history", s.handleKBHistory)
-			r.With(s.requireProjectAccess(projectResource, admin, engineer)).Post("/projects/{id}/kb/rollback", s.handleKBRollback)
-			r.With(s.requireProjectAccess(projectResource, admin)).Post("/projects/{id}/kb/import", s.handleKBImport)
-			r.With(s.requireProjectAccess(projectResource, admin, engineer, viewer)).Get("/projects/{id}/kb/imports", s.handleListKBImports)
-			r.With(s.requireProjectAccess(projectResource, admin, engineer, viewer)).Get("/projects/{id}/kb/imports/{job_id}", s.handleGetKBImport)
+			r.Get("/projects/{id}/kb/tree", s.handleKBTree)
+			r.Get("/projects/{id}/kb/file", s.handleKBRead)
+			r.Put("/projects/{id}/kb/file", s.handleKBWrite)
+			r.Delete("/projects/{id}/kb/file", s.handleKBDelete)
+			r.Post("/projects/{id}/kb/search", s.handleKBSearch)
+			r.Get("/projects/{id}/kb/history", s.handleKBHistory)
+			r.Post("/projects/{id}/kb/rollback", s.handleKBRollback)
+			r.Post("/projects/{id}/kb/import", s.handleKBImport)
+			r.Get("/projects/{id}/kb/imports", s.handleListKBImports)
+			r.Get("/projects/{id}/kb/imports/{job_id}", s.handleGetKBImport)
 
 			// Tickets
 			r.Get("/tickets", s.handleListTickets)
-			r.With(s.requireProjectAccess(projectResource, admin, engineer, viewer)).Get("/projects/{id}/tickets", s.handleListProjectTickets)
-			r.With(s.requireProjectAccess(projectResource, admin, engineer)).Post("/projects/{id}/tickets", s.handleCreateTicket)
-			r.With(s.requireProjectAccess(ticketResource, admin, engineer, viewer)).Get("/tickets/{id}", s.handleGetTicket)
-			r.With(s.requireProjectAccess(ticketResource, admin, engineer, viewer)).Get("/tickets/{id}/timeline", s.handleListTicketEvents)
-			r.With(s.requireProjectAccess(ticketResource, admin, engineer)).Post("/tickets/{id}/actions", s.handleTicketAction)
-			r.With(s.requireProjectAccess(ticketResource, admin, engineer)).Post("/tickets/{id}/tech-assist", s.handleTechAssistReply)
-			r.With(s.requireProjectAccess(ticketResource, admin, engineer)).Post("/tickets/{id}/mark-fixed", s.handleMarkFixed)
-			r.With(s.requireProjectAccess(ticketResource, admin, engineer)).Put("/tickets/{id}/human-conclusion", s.handlePutHumanConclusion)
-			r.With(s.requireProjectAccess(ticketResource, admin, engineer, viewer)).Get("/tickets/{id}/export", s.handleExportTicket)
+			r.Get("/projects/{id}/tickets", s.handleListProjectTickets)
+			r.Post("/projects/{id}/tickets", s.handleCreateTicket)
+			r.Get("/tickets/{id}", s.handleGetTicket)
+			r.Get("/tickets/{id}/timeline", s.handleListTicketEvents)
+			r.Post("/tickets/{id}/actions", s.handleTicketAction)
+			r.Post("/tickets/{id}/tech-assist", s.handleTechAssistReply)
+			r.Post("/tickets/{id}/mark-fixed", s.handleMarkFixed)
+			r.Put("/tickets/{id}/human-conclusion", s.handlePutHumanConclusion)
+			r.Get("/tickets/{id}/export", s.handleExportTicket)
 
 			// Agent Runs & SSE
-			r.With(s.requireProjectAccess(ticketResource, admin, engineer, viewer)).Get("/tickets/{id}/agent/runs", s.handleListAgentRuns)
-			r.With(s.requireProjectAccess(runResource, admin, engineer, viewer)).Get("/agent-runs/{id}/events", s.handleListAgentEvents)
-			r.With(s.requireProjectAccess(runResource, admin, engineer, viewer)).Get("/agent-runs/{id}/stream", s.handleStreamAgentEvents)
+			r.Get("/tickets/{id}/agent/runs", s.handleListAgentRuns)
+			r.Get("/agent-runs/{id}/events", s.handleListAgentEvents)
+			r.Get("/agent-runs/{id}/stream", s.handleStreamAgentEvents)
 
 			// System defaults, full config & sandbox check
+			r.With(requireSuperAdmin).Get("/system/ldap", s.handleGetLDAP)
+			r.With(requireSuperAdmin).Put("/system/ldap", s.handleUpdateLDAP)
 			r.Get("/system/defaults", s.handleGetSystemDefaults)
 			r.With(requireSuperAdmin).Put("/system/defaults", s.handleUpdateSystemDefaults)
 			r.Get("/system/config", s.handleGetSystemConfig)
 			r.With(requireSuperAdmin).Put("/system/config", s.handleUpdateSystemConfig)
 			r.With(requireSuperAdmin).Post("/system/config/reset", s.handleResetSystemConfig)
-			r.Post("/system/sandboxes/check", s.handleCheckSandbox)
+			r.With(requireSuperAdmin).Post("/system/sandboxes/check", s.handleCheckSandbox)
 		})
 	})
 
@@ -148,7 +147,7 @@ func (s *Server) Router() http.Handler {
 
 func requireSuperAdmin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if auth.CurrentUser(r.Context()).Role != domain.RoleSuperAdmin {
+		if user := auth.CurrentUser(r.Context()); user.Role != domain.RoleSuperAdmin || user.AuthSource == domain.AuthLDAP {
 			writeErr(w, http.StatusForbidden, "此操作仅限超级管理员")
 			return
 		}
@@ -176,14 +175,38 @@ func (s *Server) handleDingTalkWebhook(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
+		Username string            `json:"username"`
+		Password string            `json:"password"`
+		Source   domain.AuthSource `json:"source"`
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeErr(w, http.StatusBadRequest, "invalid request body")
+		writeErr(w, http.StatusBadRequest, "登录信息格式有误")
 		return
 	}
-	u, tok, err := s.auth.Login(r.Context(), body.Username, body.Password)
+	var u *domain.User
+	var tok string
+	var err error
+	switch body.Source {
+	case "", domain.AuthLocal:
+		u, tok, err = s.auth.Login(r.Context(), body.Username, body.Password)
+	case domain.AuthLDAP:
+		s.cfgMu.RLock()
+		cfg := s.cfg.LDAP
+		s.cfgMu.RUnlock()
+		if !cfg.Enabled {
+			writeErr(w, http.StatusBadRequest, "LDAP 登录未启用")
+			return
+		}
+		u, tok, err = s.auth.LoginLDAP(r.Context(), cfg, strings.TrimSpace(body.Username), body.Password)
+	default:
+		writeErr(w, http.StatusBadRequest, "请选择有效的登录方式")
+		return
+	}
+	if errors.Is(err, auth.ErrLDAPUnavailable) {
+		writeErr(w, http.StatusServiceUnavailable, "LDAP 暂不可用")
+		return
+	}
 	if err != nil {
 		writeErr(w, http.StatusUnauthorized, "用户名或密码错误")
 		return
@@ -204,24 +227,26 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"user": auth.CurrentUser(r.Context())})
 }
 
+func publicProject(p *domain.Project) domain.Project {
+	public := *p
+	policy := &public.AgentConfig.NotifyPolicy
+	policy.EscalationWebhookURL = ""
+	policy.TechAssistWebhookURL = ""
+	policy.IssueConfirmedWebhookURL = ""
+	return public
+}
+
 func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
 	items, err := s.store.ListProjects(r.Context())
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	u := auth.CurrentUser(r.Context())
-	if u.Role != domain.RoleSuperAdmin {
-		projects, err := s.store.ListUserProjectIDs(r.Context(), u.ID)
-		if err != nil {
-			writeErr(w, http.StatusInternalServerError, "无法检查项目权限")
-			return
-		}
-		items = slices.DeleteFunc(items, func(p *domain.Project) bool {
-			return !slices.Contains(projects, p.ID)
-		})
+	public := make([]domain.Project, len(items))
+	for i, project := range items {
+		public[i] = publicProject(project)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	writeJSON(w, http.StatusOK, map[string]any{"items": public})
 }
 
 var projectKeyPattern = regexp.MustCompile(`^[A-Z0-9][A-Z0-9_-]*$`)
@@ -261,7 +286,7 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusCreated, p)
+	writeJSON(w, http.StatusCreated, publicProject(p))
 }
 
 func (s *Server) handleGetProject(w http.ResponseWriter, r *http.Request) {
@@ -280,7 +305,7 @@ func (s *Server) handleGetProject(w http.ResponseWriter, r *http.Request) {
 			resolved[string(role)] = res
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"project": p, "resolved_models": resolved})
+	writeJSON(w, http.StatusOK, map[string]any{"project": publicProject(p), "resolved_models": resolved})
 }
 
 func (s *Server) handleUpdateProjectProfile(w http.ResponseWriter, r *http.Request) {
@@ -302,7 +327,7 @@ func (s *Server) handleUpdateProjectProfile(w http.ResponseWriter, r *http.Reque
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, p)
+	writeJSON(w, http.StatusOK, publicProject(p))
 }
 
 func (s *Server) handleUpdateAgentConfig(w http.ResponseWriter, r *http.Request) {
@@ -311,7 +336,11 @@ func (s *Server) handleUpdateAgentConfig(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusNotFound, "project not found")
 		return
 	}
-	var cfg domain.ProjectAgentConfig
+	policy := p.AgentConfig.NotifyPolicy
+	cfg := domain.ProjectAgentConfig{NotifyPolicy: domain.ProjectNotifyPolicy{
+		EscalationWebhookURL: policy.EscalationWebhookURL, TechAssistWebhookURL: policy.TechAssistWebhookURL,
+		IssueConfirmedWebhookURL: policy.IssueConfirmedWebhookURL,
+	}}
 	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid agent config")
 		return
@@ -344,7 +373,7 @@ func (s *Server) handleUpdateAgentConfig(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, p)
+	writeJSON(w, http.StatusOK, publicProject(p))
 }
 
 func (s *Server) handleGetAgentMemory(w http.ResponseWriter, r *http.Request) {
@@ -507,17 +536,6 @@ func (s *Server) handleListTickets(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
-	}
-	u := auth.CurrentUser(r.Context())
-	if u.Role != domain.RoleSuperAdmin {
-		projects, err := s.store.ListUserProjectIDs(r.Context(), u.ID)
-		if err != nil {
-			writeErr(w, http.StatusInternalServerError, "无法检查项目权限")
-			return
-		}
-		items = slices.DeleteFunc(items, func(p *domain.Ticket) bool {
-			return !slices.Contains(projects, p.ProjectID)
-		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
@@ -909,7 +927,7 @@ func (s *Server) handleStreamAgentEvents(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	runID := chi.URLParam(r, "id")
-	projectID, err := s.store.GetAgentRunProjectID(r.Context(), runID)
+	_, err := s.store.GetAgentRunProjectID(r.Context(), runID)
 	if errors.Is(err, store.ErrNotFound) {
 		writeErr(w, http.StatusNotFound, "运行记录不存在")
 		return
@@ -956,15 +974,8 @@ func (s *Server) handleStreamAgentEvents(w http.ResponseWriter, r *http.Request)
 		case <-r.Context().Done():
 			return
 		case <-heartbeat.C:
-			user, ok := s.auth.Resolve(r.Context(), cookie.Value)
-			if !ok {
+			if _, ok := s.auth.Resolve(r.Context(), cookie.Value); !ok {
 				return
-			}
-			if user.Role != domain.RoleSuperAdmin {
-				projects, err := s.store.ListUserProjectIDs(r.Context(), user.ID)
-				if err != nil || !slices.Contains(projects, projectID) {
-					return
-				}
 			}
 			persisted, err := s.store.ListAgentEvents(r.Context(), runID)
 			if err != nil {

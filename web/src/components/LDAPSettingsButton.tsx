@@ -1,0 +1,75 @@
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Alert, Button, Form, Input, Modal, Switch, message } from 'antd';
+import { useEffect, useState } from 'react';
+import { api } from '../api/client';
+import type { LDAPSettings } from '../types/domain';
+
+type LDAPForm = Omit<LDAPSettings, 'has_bind_password'> & { bind_password?: string };
+
+export function LDAPSettingsButton() {
+  const [open, setOpen] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [form] = Form.useForm<LDAPForm>();
+  const qc = useQueryClient();
+  const { data, isLoading, error } = useQuery({
+    queryKey: ['ldap-settings'],
+    queryFn: api.getLDAPSettings,
+    enabled: open,
+  });
+
+  useEffect(() => {
+    if (open && data) form.setFieldsValue({ ...data, bind_password: '' });
+  }, [open, data, form]);
+
+  async function save(values: LDAPForm) {
+    setSaving(true);
+    try {
+      const updated = await api.updateLDAPSettings(values);
+      qc.setQueryData(['ldap-settings'], updated);
+      qc.invalidateQueries({ queryKey: ['login-options'] });
+      form.resetFields();
+      setOpen(false);
+      message.success('LDAP 设置已应用');
+    } catch (e) {
+      message.error(e instanceof Error ? e.message : 'LDAP 设置保存失败');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <>
+      <Button onClick={() => setOpen(true)}>LDAP 登录</Button>
+      <Modal
+        title="LDAP 登录"
+        open={open}
+        loading={isLoading}
+        okText="保存"
+        okButtonProps={{ disabled: !data }}
+        confirmLoading={saving}
+        onOk={() => form.submit()}
+        onCancel={() => {
+          form.resetFields();
+          setOpen(false);
+        }}
+      >
+        {error && <Alert type="error" message="无法读取 LDAP 设置" />}
+        <Form form={form} layout="vertical" onFinish={save}>
+          <Form.Item name="enabled" label="启用 LDAP" valuePropName="checked"><Switch /></Form.Item>
+          <Form.Item name="url" label="LDAP 地址" extra="ldap:// 使用 StartTLS，ldaps:// 使用 TLS">
+            <Input placeholder="ldaps://ldap.example.internal:636" />
+          </Form.Item>
+          <Form.Item name="base_dn" label="搜索 Base DN"><Input /></Form.Item>
+          <Form.Item name="user_attribute" label="登录属性" extra="OpenLDAP 通常用 uid，Active Directory 通常用 sAMAccountName">
+            <Input />
+          </Form.Item>
+          <Form.Item name="bind_dn" label="绑定账号 DN"><Input /></Form.Item>
+          <Form.Item name="bind_password" label="绑定密码" extra={data?.has_bind_password ? '地址和绑定账号未变时，留空保留原密码' : undefined}>
+            <Input.Password autoComplete="new-password" />
+          </Form.Item>
+          <Alert type="info" message="Web 设置立即生效。重启后的配置由 YAML 和环境变量提供。" />
+        </Form>
+      </Modal>
+    </>
+  );
+}

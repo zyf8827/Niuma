@@ -35,19 +35,8 @@ func checkTicketPersistence(t *testing.T, st Store) {
 	t.Helper()
 	ctx := t.Context()
 	prj := &domain.Project{ID: domain.NewID("prj"), Key: domain.NewID("TEST")}
-	user := &domain.User{ID: domain.NewID("usr"), Username: domain.NewID("test")}
-	if err := st.CreateUser(ctx, user); err != nil {
-		t.Fatal(err)
-	}
 	if err := st.CreateProject(ctx, prj); err != nil {
 		t.Fatal(err)
-	}
-	if err := st.SetProjectMember(ctx, prj.ID, user.ID, true); err != nil {
-		t.Fatal(err)
-	}
-	ids, err := st.ListUserProjectIDs(ctx, user.ID)
-	if err != nil || len(ids) != 1 || ids[0] != prj.ID {
-		t.Fatalf("member project IDs: %v, %v", ids, err)
 	}
 
 	now := time.Now().UTC()

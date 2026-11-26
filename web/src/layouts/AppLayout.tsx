@@ -51,7 +51,7 @@ export function AppLayout({ user, onLogout }: Props) {
             { key: '/tickets', icon: <ProfileOutlined />, label: '工单中心' },
             { key: '/knowledge', icon: <BookOutlined />, label: '知识库管理' },
             { key: '/projects', icon: <AppstoreOutlined />, label: 'Project 与 Agent' },
-            { key: '/system', icon: <SettingOutlined />, label: '系统设置' },
+            ...(user.role === 'super_admin' ? [{ key: '/system', icon: <SettingOutlined />, label: '系统设置' }] : []),
           ]}
         />
       </Sider>
@@ -72,7 +72,7 @@ export function AppLayout({ user, onLogout }: Props) {
           <Space>
             <Avatar size="small" icon={<UserOutlined />} />
             <Typography.Text strong>{user.display_name}</Typography.Text>
-            <Tag>{user.role}</Tag>
+            <Tag>{user.role === 'super_admin' ? '管理员' : '普通账号'}</Tag>
             <Button size="small" icon={<LogoutOutlined />} onClick={onLogout}>
               退出
             </Button>

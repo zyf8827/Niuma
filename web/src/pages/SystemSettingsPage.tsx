@@ -30,6 +30,7 @@ import {
 } from 'antd';
 import { useEffect, useState } from 'react';
 import { api } from '../api/client';
+import { LDAPSettingsButton } from '../components/LDAPSettingsButton';
 import type { SandboxCheckReport, SystemConfigPayload } from '../types/domain';
 
 export function SystemSettingsPage() {
@@ -128,7 +129,7 @@ export function SystemSettingsPage() {
   const resetMut = useMutation({
     mutationFn: api.resetSystemConfig,
     onSuccess: () => {
-      message.success('已恢复全部推荐默认值');
+      message.success('已恢复常规系统配置的推荐默认值');
       qc.invalidateQueries({ queryKey: ['system-config'] });
       qc.invalidateQueries({ queryKey: ['system-defaults'] });
     },
@@ -152,7 +153,8 @@ export function SystemSettingsPage() {
       title="系统配置中心"
       extra={
         <Space>
-          <Popconfirm title="确定将全部系统配置恢复为推荐默认值吗？" onConfirm={() => resetMut.mutate()}>
+          <LDAPSettingsButton />
+          <Popconfirm title="确定将常规系统配置恢复为推荐默认值吗？" onConfirm={() => resetMut.mutate()}>
             <Button icon={<ReloadOutlined />} loading={resetMut.isPending}>
               恢复推荐默认值
             </Button>

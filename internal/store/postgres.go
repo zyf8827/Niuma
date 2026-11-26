@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"mendora/internal/domain"
@@ -59,16 +58,26 @@ func (p *PostgresStore) CreateUser(ctx context.Context, u *domain.User) error {
 	return err
 }
 
+const userColumns = `id, username, display_name, password_hash, role, dingtalk_user_id, active, created_at, updated_at, auth_source`
+
+func (p *PostgresStore) GetOrCreateLDAPUser(ctx context.Context, u *domain.User) (*domain.User, error) {
+	return p.scanUser(p.pool.QueryRow(ctx, `
+		INSERT INTO users (id, username, display_name, password_hash, role, active, created_at, updated_at, auth_source)
+		VALUES ($1,$2,$3,'',$4,TRUE,$5,$5,'ldap')
+		ON CONFLICT (auth_source, username) DO UPDATE SET username=EXCLUDED.username
+		RETURNING `+userColumns, u.ID, u.Username, u.DisplayName, string(domain.RoleEngineer), u.CreatedAt))
+}
+
 func (p *PostgresStore) GetUserByID(ctx context.Context, id string) (*domain.User, error) {
-	return p.scanUser(p.pool.QueryRow(ctx, `SELECT id, username, display_name, password_hash, role, dingtalk_user_id, active, created_at, updated_at FROM users WHERE id=$1`, id))
+	return p.scanUser(p.pool.QueryRow(ctx, `SELECT `+userColumns+` FROM users WHERE id=$1`, id))
 }
 
 func (p *PostgresStore) GetUserByUsername(ctx context.Context, username string) (*domain.User, error) {
-	return p.scanUser(p.pool.QueryRow(ctx, `SELECT id, username, display_name, password_hash, role, dingtalk_user_id, active, created_at, updated_at FROM users WHERE username=$1`, username))
+	return p.scanUser(p.pool.QueryRow(ctx, `SELECT `+userColumns+` FROM users WHERE username=$1 AND auth_source='local'`, username))
 }
 
 func (p *PostgresStore) ListUsers(ctx context.Context) ([]*domain.User, error) {
-	rows, err := p.pool.Query(ctx, `SELECT id, username, display_name, password_hash, role, dingtalk_user_id, active, created_at, updated_at FROM users ORDER BY created_at ASC`)
+	rows, err := p.pool.Query(ctx, `SELECT `+userColumns+` FROM users ORDER BY created_at ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -86,14 +95,15 @@ func (p *PostgresStore) ListUsers(ctx context.Context) ([]*domain.User, error) {
 
 func (p *PostgresStore) scanUser(row pgx.Row) (*domain.User, error) {
 	var u domain.User
-	var role string
-	if err := row.Scan(&u.ID, &u.Username, &u.DisplayName, &u.PasswordHash, &role, &u.DingTalkUserID, &u.Active, &u.CreatedAt, &u.UpdatedAt); err != nil {
+	var role, source string
+	if err := row.Scan(&u.ID, &u.Username, &u.DisplayName, &u.PasswordHash, &role, &u.DingTalkUserID, &u.Active, &u.CreatedAt, &u.UpdatedAt, &source); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
 		}
 		return nil, err
 	}
 	u.Role = domain.UserRole(role)
+	u.AuthSource = domain.AuthSource(source)
 	return &u, nil
 }
 
@@ -543,35 +553,6 @@ func (p *PostgresStore) scanKBImportJob(row pgx.Row) (*domain.KBImportJob, error
 	_ = json.Unmarshal(skippedRaw, &j.SkippedItems)
 	_ = json.Unmarshal(warnRaw, &j.Warnings)
 	return &j, nil
-}
-
-func (p *PostgresStore) ListUserProjectIDs(ctx context.Context, userID string) ([]string, error) {
-	rows, err := p.pool.Query(ctx, `SELECT project_id FROM project_members WHERE user_id=$1 ORDER BY project_id`, userID)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
-}
-
-func (p *PostgresStore) ListProjectMembers(ctx context.Context, projectID string) ([]string, error) {
-	rows, err := p.pool.Query(ctx, `SELECT user_id FROM project_members WHERE project_id=$1 ORDER BY user_id`, projectID)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
-}
-
-func (p *PostgresStore) SetProjectMember(ctx context.Context, projectID, userID string, member bool) error {
-	if !member {
-		_, err := p.pool.Exec(ctx, `DELETE FROM project_members WHERE project_id=$1 AND user_id=$2`, projectID, userID)
-		return err
-	}
-	_, err := p.pool.Exec(ctx, `INSERT INTO project_members (project_id, user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`, projectID, userID)
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "23503" {
-		return ErrNotFound
-	}
-	return err
 }
 
 func (p *PostgresStore) GetAgentRunProjectID(ctx context.Context, runID string) (string, error) {

@@ -25,7 +25,15 @@ const (
 	RoleViewer       UserRole = "viewer"
 )
 
+type AuthSource string
+
+const (
+	AuthLocal AuthSource = "local"
+	AuthLDAP  AuthSource = "ldap"
+)
+
 type User struct {
+	AuthSource AuthSource `json:"auth_source"`
 	ID             string    `json:"id"`
 	Username       string    `json:"username"`
 	DisplayName    string    `json:"display_name"`

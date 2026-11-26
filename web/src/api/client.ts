@@ -4,6 +4,8 @@ import type {
   AgentMemoryPayload,
   AgentRole,
   AgentRun,
+  AuthSource,
+  LDAPSettings,
   KBImportJob,
   NewUserInput,
   Project,
@@ -33,10 +35,11 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   // Auth
-  login: (username: string, password: string) =>
+  loginOptions: () => request<{ ldap_enabled: boolean; dev_seed: boolean }>('/api/v1/auth/login-options'),
+  login: (username: string, password: string, source: AuthSource = 'local') =>
     request<{ user: User }>('/api/v1/auth/login', {
       method: 'POST',
-      body: JSON.stringify({ username, password }),
+      body: JSON.stringify({ username, password, source }),
     }),
   logout: () => request<{ ok: boolean }>('/api/v1/auth/logout', { method: 'POST' }),
   me: () => request<{ user: User }>('/api/v1/me'),
@@ -44,13 +47,9 @@ export const api = {
   listUsers: () => request<{ items: User[] }>('/api/v1/users'),
   createUser: (body: NewUserInput) =>
     request<User>('/api/v1/users', { method: 'POST', body: JSON.stringify(body) }),
-  listProjectMembers: (projectId: string) =>
-    request<{ user_ids: string[] }>(`/api/v1/projects/${projectId}/members`),
-  setProjectMember: (projectId: string, userId: string, member: boolean) =>
-    request<void>(`/api/v1/projects/${projectId}/members/${userId}`, {
-      method: 'PUT',
-      body: JSON.stringify({ member }),
-    }),
+  getLDAPSettings: () => request<LDAPSettings>('/api/v1/system/ldap'),
+  updateLDAPSettings: (body: Omit<LDAPSettings, 'has_bind_password'> & { bind_password?: string }) =>
+    request<LDAPSettings>('/api/v1/system/ldap', { method: 'PUT', body: JSON.stringify(body) }),
 
   // Projects
   listProjects: () => request<{ items: Project[] }>('/api/v1/projects'),

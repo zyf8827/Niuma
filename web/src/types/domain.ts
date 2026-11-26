@@ -1,6 +1,18 @@
 export type UserRole = 'super_admin' | 'project_admin' | 'engineer' | 'viewer';
 
+export type AuthSource = 'local' | 'ldap';
+
+export interface LDAPSettings {
+  enabled: boolean;
+  url: string;
+  base_dn: string;
+  bind_dn: string;
+  user_attribute: string;
+  has_bind_password: boolean;
+}
+
 export interface User {
+  auth_source: AuthSource;
   id: string;
   username: string;
   display_name: string;

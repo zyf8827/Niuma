@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"slices"
 	"strings"
 	"time"
 
@@ -15,58 +14,6 @@ import (
 	"mendora/internal/store"
 )
 
-const (
-	projectResource = "project"
-	ticketResource  = "ticket"
-	runResource     = "run"
-)
-
-func (s *Server) requireProjectAccess(resource string, roles ...domain.UserRole) func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			u := auth.CurrentUser(r.Context())
-			if u.Role == domain.RoleSuperAdmin {
-				next.ServeHTTP(w, r)
-				return
-			}
-			if !slices.Contains(roles, u.Role) {
-				writeErr(w, http.StatusForbidden, "当前角色无权执行此操作")
-				return
-			}
-			ctx := r.Context()
-			projectID := chi.URLParam(r, "id")
-			var err error
-			switch resource {
-			case ticketResource:
-				var tk *domain.Ticket
-				tk, err = s.store.GetTicket(ctx, projectID)
-				if err == nil {
-					projectID = tk.ProjectID
-				}
-			case runResource:
-				projectID, err = s.store.GetAgentRunProjectID(ctx, projectID)
-			}
-			if errors.Is(err, store.ErrNotFound) {
-				writeErr(w, http.StatusNotFound, "资源不存在")
-				return
-			}
-			if err == nil {
-				var projects []string
-				projects, err = s.store.ListUserProjectIDs(ctx, u.ID)
-				if err == nil && !slices.Contains(projects, projectID) {
-					writeErr(w, http.StatusNotFound, "资源不存在")
-					return
-				}
-			}
-			if err != nil {
-				writeErr(w, http.StatusInternalServerError, "无法检查项目权限")
-				return
-			}
-			next.ServeHTTP(w, r)
-		})
-	}
-}
-
 func requireMemoryRole(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch domain.AgentRole(chi.URLParam(r, "role")) {
@@ -76,35 +23,6 @@ func requireMemoryRole(next http.Handler) http.Handler {
 			writeErr(w, http.StatusBadRequest, "不支持该记忆角色")
 		}
 	})
-}
-
-func (s *Server) handleListProjectMembers(w http.ResponseWriter, r *http.Request) {
-	ids, err := s.store.ListProjectMembers(r.Context(), chi.URLParam(r, "id"))
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "无法读取项目成员")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"user_ids": ids})
-}
-
-func (s *Server) handleSetProjectMember(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Member *bool `json:"member"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Member == nil {
-		writeErr(w, http.StatusBadRequest, "请指定是否为项目成员")
-		return
-	}
-	err := s.store.SetProjectMember(r.Context(), chi.URLParam(r, "id"), chi.URLParam(r, "user_id"), *body.Member)
-	if errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, "项目或用户不存在")
-		return
-	}
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "无法更新项目成员")
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request) {
@@ -136,7 +54,9 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch body.Role {
-	case domain.RoleSuperAdmin, domain.RoleProjectAdmin, domain.RoleEngineer, domain.RoleViewer:
+	case domain.RoleSuperAdmin:
+	case "", domain.RoleProjectAdmin, domain.RoleEngineer, domain.RoleViewer:
+		body.Role = domain.RoleEngineer
 	default:
 		writeErr(w, http.StatusBadRequest, "请选择有效的账号角色")
 		return
@@ -148,7 +68,7 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now().UTC()
 	u := &domain.User{
-		ID: domain.NewID("usr"), Username: body.Username, DisplayName: body.DisplayName,
+		ID: domain.NewID("usr"), Username: body.Username, DisplayName: body.DisplayName, AuthSource: domain.AuthLocal,
 		PasswordHash: hash, Role: body.Role, DingTalkUserID: strings.TrimSpace(body.DingTalkUserID),
 		Active: true, CreatedAt: now, UpdatedAt: now,
 	}

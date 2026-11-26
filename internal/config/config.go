@@ -9,6 +9,7 @@ import (
 )
 
 type Config struct {
+	LDAP      LDAPConfig      `yaml:"ldap" json:"-"`
 	Server    ServerConfig    `yaml:"server" json:"server"`
 	Database  DatabaseConfig  `yaml:"database" json:"database"`
 	Storage   StorageConfig   `yaml:"storage" json:"storage"`
@@ -122,6 +123,7 @@ type ModelProfile struct {
 
 func Default() *Config {
 	return &Config{
+		LDAP: LDAPConfig{UserAttribute: "uid"},
 		Server: ServerConfig{
 			Addr:          ":18487",
 			DevSeed:       true,
@@ -248,6 +250,12 @@ func Load(path string) (*Config, error) {
 	if embedding == "" || strings.TrimSpace(profile.Model) == "" || profile.Dims <= 0 ||
 		strings.TrimSpace(cfg.LLM.Providers[profile.Provider].BaseURL) == "" {
 		return nil, fmt.Errorf("llm.role_default_profiles.embedding must reference a model with a provider URL and positive dimensions")
+	}
+	if password := os.Getenv("MENDORA_LDAP_BIND_PASSWORD"); password != "" {
+		cfg.LDAP.BindPassword = password
+	}
+	if err := cfg.LDAP.Validate(); err != nil {
+		return nil, err
 	}
 	return cfg, nil
 }

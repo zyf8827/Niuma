@@ -23,7 +23,6 @@ type MemoryStore struct {
 	mu            sync.RWMutex
 	users         map[string]*domain.User
 	projects      map[string]*domain.Project
-	members       map[[2]string]struct{}
 	agentLeases   map[string]ticketAgentLease
 	tickets       map[string]*domain.Ticket
 	ticketSeq     map[string]int
@@ -38,7 +37,6 @@ func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{
 		users:        make(map[string]*domain.User),
 		projects:     make(map[string]*domain.Project),
-		members:      make(map[[2]string]struct{}),
 		agentLeases:  make(map[string]ticketAgentLease),
 		tickets:      make(map[string]*domain.Ticket),
 		ticketSeq:    make(map[string]int),
@@ -53,13 +51,32 @@ func (m *MemoryStore) CreateUser(_ context.Context, u *domain.User) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, existing := range m.users {
-		if existing.Username == u.Username {
+		if existing.AuthSource == domain.AuthLocal && existing.Username == u.Username {
 			return ErrConflict
 		}
 	}
 	cp := *u
+	cp.AuthSource = domain.AuthLocal
 	m.users[u.ID] = &cp
 	return nil
+}
+
+func (m *MemoryStore) GetOrCreateLDAPUser(_ context.Context, u *domain.User) (*domain.User, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, existing := range m.users {
+		if existing.AuthSource == domain.AuthLDAP && existing.Username == u.Username {
+			cp := *existing
+			return &cp, nil
+		}
+	}
+	cp := *u
+	cp.AuthSource = domain.AuthLDAP
+	cp.Role = domain.RoleEngineer
+	cp.PasswordHash = ""
+	m.users[cp.ID] = &cp
+	result := cp
+	return &result, nil
 }
 
 func (m *MemoryStore) GetUserByID(_ context.Context, id string) (*domain.User, error) {
@@ -77,7 +94,7 @@ func (m *MemoryStore) GetUserByUsername(_ context.Context, username string) (*do
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	for _, u := range m.users {
-		if u.Username == username {
+		if u.AuthSource == domain.AuthLocal && u.Username == username {
 			cp := *u
 			return &cp, nil
 		}
@@ -392,47 +409,6 @@ func (m *MemoryStore) ListKBImportJobs(_ context.Context, projectID string) ([]*
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
 	return out, nil
-}
-
-func (m *MemoryStore) ListUserProjectIDs(_ context.Context, userID string) ([]string, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	ids := []string{}
-	for pair := range m.members {
-		if pair[1] == userID {
-			ids = append(ids, pair[0])
-		}
-	}
-	sort.Strings(ids)
-	return ids, nil
-}
-
-func (m *MemoryStore) ListProjectMembers(_ context.Context, projectID string) ([]string, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	ids := []string{}
-	for pair := range m.members {
-		if pair[0] == projectID {
-			ids = append(ids, pair[1])
-		}
-	}
-	sort.Strings(ids)
-	return ids, nil
-}
-
-func (m *MemoryStore) SetProjectMember(_ context.Context, projectID, userID string, member bool) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	key := [2]string{projectID, userID}
-	if !member {
-		delete(m.members, key)
-		return nil
-	}
-	if m.projects[projectID] == nil || m.users[userID] == nil {
-		return ErrNotFound
-	}
-	m.members[key] = struct{}{}
-	return nil
 }
 
 func (m *MemoryStore) GetAgentRunProjectID(_ context.Context, runID string) (string, error) {

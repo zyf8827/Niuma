@@ -2,6 +2,13 @@ server:
   addr: ":18487"
   dev_seed: true
   session_secret: "change-me-in-production"
+ldap:
+  enabled: false
+  url: "ldaps://ldap.example.internal:636"
+  base_dn: "ou=people,dc=example,dc=internal"
+  bind_dn: "cn=mendora,ou=services,dc=example,dc=internal"
+  user_attribute: "uid"
+  # Set MENDORA_LDAP_BIND_PASSWORD in the environment.
 
 database:
   # 留空时在本地开发模式下自动使用内存存储；生产环境请配置 PostgreSQL 连接串

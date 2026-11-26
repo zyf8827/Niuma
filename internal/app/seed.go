@@ -43,14 +43,6 @@ func SeedDevData(ctx context.Context, st store.Store, mem *memory.Manager, kb *b
 		return nil // already seeded
 	}
 
-	dev, err := st.GetUserByUsername(ctx, "dev1")
-	if err != nil {
-		return err
-	}
-	if err := st.SetProjectMember(ctx, prj.ID, dev.ID, true); err != nil {
-		return err
-	}
-
 	for _, role := range []domain.AgentRole{domain.AgentRoleDispatcher, domain.AgentRoleTicket, domain.AgentRoleCurator} {
 		sha, err := mem.SaveHuman(ctx, prj.Key, role, memory.DefaultTemplate(role), "system", "init default role memory")
 		if err == nil {

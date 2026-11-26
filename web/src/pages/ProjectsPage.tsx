@@ -6,6 +6,7 @@ import {
   Card,
   Col,
   Collapse,
+  ConfigProvider,
   Form,
   Input,
   InputNumber,
@@ -54,20 +55,7 @@ export function ProjectsPage() {
   const activeId = selectedId || projects[0]?.id || '';
 
   const isSuperAdmin = me?.user.role === 'super_admin';
-  const canEditProject = isSuperAdmin || me?.user.role === 'project_admin';
   const { data: users } = useQuery({ queryKey: ['users'], queryFn: api.listUsers, enabled: isSuperAdmin });
-  const { data: members } = useQuery({
-    queryKey: ['project-members', activeId],
-    queryFn: () => api.listProjectMembers(activeId),
-    enabled: isSuperAdmin && !!activeId,
-  });
-  const memberMut = useMutation({
-    mutationFn: ({ projectId, userId, member }: { projectId: string; userId: string; member: boolean }) =>
-      api.setProjectMember(projectId, userId, member),
-    onSuccess: (_, { projectId }) => qc.invalidateQueries({ queryKey: ['project-members', projectId] }),
-    onError: (e: Error) => message.error(e.message),
-  });
-
   const [newUserOpen, setNewUserOpen] = useState(false);
   const [newUserForm] = Form.useForm<NewUserInput>();
   const createUserMut = useMutation({
@@ -77,7 +65,7 @@ export function ProjectsPage() {
       setNewUserOpen(false);
       newUserForm.resetFields();
       qc.invalidateQueries({ queryKey: ['users'] });
-      message.success('账号已创建，可在项目成员列表中授权');
+      message.success('账号已创建，可访问所有项目');
       createUserMut.reset();
     },
     onError: (e: Error) => message.error(e.message),
@@ -254,35 +242,25 @@ export function ProjectsPage() {
         {detail?.project && (
           <Card
             title={`${detail.project.key} · ${detail.project.name}`}
-            extra={canEditProject && (
+            extra={isSuperAdmin && (
               <Button type="primary" icon={<SaveOutlined />} loading={saveCfgMut.isPending} onClick={() => saveCfgMut.mutate()}>
                 保存 Project Agent 配置
               </Button>
             )}
           >
-            <Form form={cfgForm} layout="vertical" disabled={!canEditProject}>
+            <Form form={cfgForm} layout="vertical">
               <Tabs
                 items={[
                   ...(isSuperAdmin ? [{
-                    key: 'members',
-                    label: '项目成员',
+                    key: 'users',
+                    label: '账号管理',
                     children: (
                       <List
                         header={<Button onClick={() => setNewUserOpen(true)}>新建账号</Button>}
-                        dataSource={(users?.items ?? []).filter((user) => user.role !== 'super_admin')}
+                        dataSource={users?.items ?? []}
                         renderItem={(user) => (
-                          <List.Item
-                            actions={[
-                              <Switch
-                                key="membership"
-                                aria-label={`${user.username} 的项目访问权限`}
-                                checked={members?.user_ids.includes(user.id) ?? false}
-                                disabled={!members || memberMut.isPending}
-                                onChange={(member) => memberMut.mutate({ projectId: activeId, userId: user.id, member })}
-                              />,
-                            ]}
-                          >
-                            <List.Item.Meta title={user.display_name || user.username} description={user.username} />
+                          <List.Item>
+                            <List.Item.Meta title={user.display_name || user.username} description={`${user.username} · ${user.auth_source === 'ldap' ? 'LDAP' : '内部账号'} · ${user.role === 'super_admin' ? '管理员' : '普通账号'}`} />
                           </List.Item>
                         )}
                       />
@@ -572,11 +550,12 @@ export function ProjectsPage() {
                           rows={12}
                           style={{ fontFamily: 'monospace' }}
                           value={profileMD}
+                          readOnly={!isSuperAdmin}
                           onChange={(e) => setProfileMD(e.target.value)}
                         />
-                        <Button type="primary" loading={saveProfileMut.isPending} onClick={() => saveProfileMut.mutate()}>
+                        {isSuperAdmin && <Button type="primary" loading={saveProfileMut.isPending} onClick={() => saveProfileMut.mutate()}>
                           保存 Project 档案
-                        </Button>
+                        </Button>}
                       </Space>
                     ),
                   },
@@ -617,10 +596,11 @@ export function ProjectsPage() {
                           rows={12}
                           style={{ fontFamily: 'monospace', fontSize: 13 }}
                           value={memContent}
+                          readOnly={!isSuperAdmin}
                           onChange={(e) => setMemContent(e.target.value)}
                         />
 
-                        <Row gutter={12}>
+                        {isSuperAdmin && <Row gutter={12}>
                           <Col flex="auto">
                             <Input
                               placeholder="本次修改备注（将写入 Git commit）"
@@ -633,7 +613,7 @@ export function ProjectsPage() {
                               保存并提交 Git
                             </Button>
                           </Col>
-                        </Row>
+                        </Row>}
 
                         <Card size="small" title="变更历史（Git 留痕，支持一键回滚）">
                           <List
@@ -642,7 +622,7 @@ export function ProjectsPage() {
                             renderItem={(c) => (
                               <List.Item
                                 actions={
-                                  c.git_commit
+                                  isSuperAdmin && c.git_commit
                                     ? [
                                         <Popconfirm
                                           key="rb"
@@ -865,7 +845,10 @@ export function ProjectsPage() {
                       </Space>
                     ),
                   },
-                ]}
+                ].map((tab) => (isSuperAdmin || ['profile', 'memory', 'kb_import'].includes(tab.key)
+                  ? tab
+                  : { ...tab, children: <ConfigProvider componentDisabled>{tab.children}</ConfigProvider> }
+                ))}
               />
             </Form>
           </Card>
@@ -895,9 +878,8 @@ export function ProjectsPage() {
             </Form.Item>
             <Form.Item name="role" label="角色" rules={[{ required: true }]}>
               <Select options={[
-                { value: 'project_admin', label: '项目管理员' },
-                { value: 'engineer', label: '研发' },
-                { value: 'viewer', label: '只读' },
+                { value: 'engineer', label: '普通账号' },
+                { value: 'super_admin', label: '管理员' },
               ]} />
             </Form.Item>
             <Form.Item name="dingtalk_user_id" label="钉钉用户 ID">

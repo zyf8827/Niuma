@@ -55,11 +55,15 @@ func (s *Service) Login(ctx context.Context, username, password string) (*domain
 	if !CheckPassword(u.PasswordHash, password) {
 		return nil, "", store.ErrNotFound
 	}
+	return u, s.newSession(u), nil
+}
+
+func (s *Service) newSession(u *domain.User) string {
 	tok := randomToken()
 	s.mu.Lock()
 	s.sessions[tok] = sessionEntry{UserID: u.ID, ExpiresAt: time.Now().Add(s.ttl)}
 	s.mu.Unlock()
-	return u, tok, nil
+	return tok
 }
 
 func (s *Service) Logout(token string) {

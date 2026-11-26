@@ -25,6 +25,7 @@ type TicketFilter struct {
 type Store interface {
 	// Users
 	CreateUser(ctx context.Context, u *domain.User) error
+	GetOrCreateLDAPUser(ctx context.Context, u *domain.User) (*domain.User, error)
 	GetUserByID(ctx context.Context, id string) (*domain.User, error)
 	GetUserByUsername(ctx context.Context, username string) (*domain.User, error)
 	ListUsers(ctx context.Context) ([]*domain.User, error)
@@ -34,9 +35,6 @@ type Store interface {
 	GetProject(ctx context.Context, id string) (*domain.Project, error)
 	ListProjects(ctx context.Context) ([]*domain.Project, error)
 	UpdateProject(ctx context.Context, p *domain.Project) error
-	ListUserProjectIDs(ctx context.Context, userID string) ([]string, error)
-	ListProjectMembers(ctx context.Context, projectID string) ([]string, error)
-	SetProjectMember(ctx context.Context, projectID, userID string, member bool) error
 
 	// Tickets & Timeline
 	CreateTicket(ctx context.Context, t *domain.Ticket, events ...*domain.TicketEvent) error

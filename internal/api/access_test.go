@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"mendora/internal/auth"
@@ -14,64 +15,52 @@ import (
 	"mendora/internal/store"
 )
 
-func TestProjectAccess_RestrictsListsAndResources(t *testing.T) {
+func TestRegularAccountsAccessEveryProjectButCannotChangeSettings(t *testing.T) {
 	ctx := context.Background()
 	st := store.NewMemoryStore()
 	hash, err := auth.HashPassword("test")
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Previously persisted roles all have ordinary access.
 	user := &domain.User{ID: "viewer", Username: "viewer", PasswordHash: hash, Role: domain.RoleViewer, Active: true}
 	if err := st.CreateUser(ctx, user); err != nil {
 		t.Fatal(err)
 	}
-	for _, id := range []string{"allowed", "other"} {
-		if err := st.CreateProject(ctx, &domain.Project{ID: id, Key: id}); err != nil {
-			t.Fatal(err)
-		}
-		if err := st.CreateTicket(ctx, &domain.Ticket{ID: id, ProjectID: id}); err != nil {
-			t.Fatal(err)
-		}
-		if err := st.CreateAgentRun(ctx, &domain.AgentRun{ID: id, ProjectID: id}); err != nil {
+	for _, id := range []string{"first", "second"} {
+		cfg := domain.DefaultProjectAgentConfig()
+		cfg.NotifyPolicy.EscalationWebhookURL = "https://example.test/secret-destination"
+		if err := st.CreateProject(ctx, &domain.Project{ID: id, Key: id, AgentConfig: cfg}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := st.SetProjectMember(ctx, "allowed", user.ID, true); err != nil {
-		t.Fatal(err)
-	}
-
 	authSvc := auth.NewService(st)
 	_, token, err := authSvc.Login(ctx, user.Username, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
 	handler := NewServer(config.Default(), st, authSvc, nil, nil, nil, slog.Default()).Router()
-	request := func(method, path string, want int) *httptest.ResponseRecorder {
+	request := func(method, path, body string, want int) *httptest.ResponseRecorder {
 		t.Helper()
-		req := httptest.NewRequest(method, "/api/v1"+path, nil)
+		req := httptest.NewRequest(method, "/api/v1"+path, strings.NewReader(body))
 		req.AddCookie(&http.Cookie{Name: auth.CookieName, Value: token})
 		resp := httptest.NewRecorder()
 		handler.ServeHTTP(resp, req)
 		if resp.Code != want {
-			t.Fatalf("%s %s: status %d, want %d", method, path, resp.Code, want)
+			t.Fatalf("%s %s: status %d, want %d, body %s", method, path, resp.Code, want, resp.Body)
 		}
 		return resp
 	}
-	for _, path := range []string{"/projects", "/tickets"} {
-		resp := request(http.MethodGet, path, http.StatusOK)
-		var body struct{ Items []struct{ ID string } }
-		if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil || len(body.Items) != 1 || body.Items[0].ID != "allowed" {
-			t.Fatalf("%s returned invalid scope: %s", path, resp.Body)
-		}
+	resp := request(http.MethodGet, "/projects", "", http.StatusOK)
+	var payload struct{ Items []domain.Project }
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil || len(payload.Items) != 2 {
+		t.Fatalf("projects: %s", resp.Body)
 	}
-	request(http.MethodGet, "/tickets/allowed", http.StatusOK)
-	request(http.MethodGet, "/agent-runs/allowed/events", http.StatusOK)
-	request(http.MethodPost, "/tickets/allowed/actions", http.StatusForbidden)
-	request(http.MethodGet, "/projects/other/kb/tree", http.StatusNotFound)
-	request(http.MethodGet, "/tickets/other/export", http.StatusNotFound)
-	request(http.MethodGet, "/agent-runs/other/stream", http.StatusNotFound)
-	if err := st.SetProjectMember(ctx, "allowed", user.ID, false); err != nil {
-		t.Fatal(err)
+	detail := request(http.MethodGet, "/projects/first", "", http.StatusOK)
+	if strings.Contains(detail.Body.String(), "secret-destination") || strings.Contains(resp.Body.String(), "secret-destination") {
+		t.Fatal("project response contains a configured webhook URL")
 	}
-	request(http.MethodGet, "/tickets/allowed/timeline", http.StatusNotFound)
+	request(http.MethodPost, "/projects/second/tickets", `{"title":"故障"}`, http.StatusCreated)
+	request(http.MethodPut, "/projects/second/profile", `{"profile_md":"新档案"}`, http.StatusForbidden)
+	request(http.MethodPut, "/system/ldap", `{"enabled":false}`, http.StatusForbidden)
 }
