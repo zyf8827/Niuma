@@ -103,6 +103,7 @@ func (s *Server) Router() http.Handler {
 			r.Post("/tickets/{id}/tech-assist", s.handleTechAssistReply)
 			r.Post("/tickets/{id}/mark-fixed", s.handleMarkFixed)
 			r.Put("/tickets/{id}/human-conclusion", s.handlePutHumanConclusion)
+			r.Get("/tickets/{id}/export", s.handleExportTicket)
 
 			// Agent Runs & SSE
 			r.Get("/tickets/{id}/agent/runs", s.handleListAgentRuns)
@@ -640,6 +641,25 @@ func (s *Server) handlePutHumanConclusion(w http.ResponseWriter, r *http.Request
 	}
 	s.appendEvent(r, tk.ID, "conclusion_set", "human:"+u.Username, map[string]any{"kind": "human"})
 	writeJSON(w, http.StatusOK, tk)
+}
+
+func (s *Server) handleExportTicket(w http.ResponseWriter, r *http.Request) {
+	ticketID := chi.URLParam(r, "id")
+	tk, err := s.store.GetTicket(r.Context(), ticketID)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "ticket not found")
+		return
+	}
+	s.cfgMu.RLock()
+	dataDir := s.cfg.Storage.DataDir
+	s.cfgMu.RUnlock()
+
+	filename := tk.Number + "_" + time.Now().UTC().Format("20060102") + ".zip"
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+filename+`"`)
+	if _, err := ticket.ExportZip(r.Context(), s.store, dataDir, ticketID, w); err != nil {
+		s.logger.Error("export ticket zip failed", "ticket_id", ticketID, "error", err)
+	}
 }
 
 func (s *Server) handleListAgentRuns(w http.ResponseWriter, r *http.Request) {

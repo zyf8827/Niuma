@@ -1,0 +1,348 @@
+package ticketagent
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"mendora/internal/domain"
+	"mendora/internal/harness/llm"
+	"mendora/internal/harness/memory"
+	"mendora/internal/harness/runtime"
+	"mendora/internal/harness/tool"
+	"mendora/internal/knowledge/builtin"
+	"mendora/internal/store"
+	"mendora/internal/ticket"
+)
+
+type Orchestrator struct {
+	store  store.Store
+	kb     *builtin.Service
+	mem    *memory.Manager
+	runner *runtime.Runner
+}
+
+func NewOrchestrator(st store.Store, kb *builtin.Service, mem *memory.Manager, provider llm.Provider) *Orchestrator {
+	return &Orchestrator{
+		store:  st,
+		kb:     kb,
+		mem:    mem,
+		runner: runtime.NewRunner(provider),
+	}
+}
+
+func (o *Orchestrator) BuildSystemPrompt(prj *domain.Project) string {
+	roleMem := ""
+	if o.mem != nil {
+		if m, err := o.mem.Read(prj.Key, domain.AgentRoleTicket); err == nil {
+			roleMem = m
+		}
+	}
+	var b strings.Builder
+	b.WriteString("你是 Mendora 的工单排查 Agent（Ticket Agent）。\n")
+	b.WriteString("铁律：\n")
+	b.WriteString("1. 严禁猜测下结论，所有结论必须提供可核验的客观证据（代码位置@commit、日志、知识库、实测结果或技术协助回复）。\n")
+	b.WriteString("2. 缺少提问人侧信息时调用 request_info；缺少内部环境/日志/配置信息时优先调用 request_tech_assist（HITL，不转人工）；确实无法闭环时调用 request_escalation。\n")
+	b.WriteString("3. 提交结论时严格区分 root_cause（技术根因，仅内部可见）与 user_advice（非技术视角操作建议，给不懂技术的提问人看）。\n\n")
+	if prj.ProfileMD != "" {
+		b.WriteString("## Project 档案\n" + prj.ProfileMD + "\n\n")
+	}
+	if roleMem != "" {
+		b.WriteString("## 工单 Agent 私有记忆（Role Memory）\n" + roleMem + "\n\n")
+	}
+	if prj.AgentConfig.TicketAgent.ExtraPrompt != "" {
+		b.WriteString("## 项目附加指令\n" + prj.AgentConfig.TicketAgent.ExtraPrompt + "\n")
+	}
+	return b.String()
+}
+
+func (o *Orchestrator) BuildToolset(prj *domain.Project, tk *domain.Ticket) *tool.Registry {
+	return tool.NewRegistry(
+		&kbSearchTool{kb: o.kb, projectKey: prj.Key},
+		&kbReadTool{kb: o.kb, projectKey: prj.Key},
+		&ticketNoteTool{store: o.store, ticketID: tk.ID},
+		&requestInfoTool{store: o.store, ticketID: tk.ID},
+		&requestTechAssistTool{store: o.store, ticketID: tk.ID},
+		&submitConclusionTool{store: o.store, ticketID: tk.ID},
+		&requestEscalationTool{store: o.store, ticketID: tk.ID},
+	)
+}
+
+func (o *Orchestrator) RunOnce(ctx context.Context, prj *domain.Project, tk *domain.Ticket, profileName, trigger, userPrompt string, env *tool.Env) (*domain.AgentRun, *runtime.RunResult, error) {
+	if tk.HandlingMode == domain.HandlingModeHuman {
+		return nil, nil, ticket.ErrAlreadyHumanMode
+	}
+	now := time.Now().UTC()
+	run := &domain.AgentRun{
+		ID:        domain.NewID("arun"),
+		ProjectID: prj.ID,
+		TicketID:  tk.ID,
+		Role:      domain.AgentRoleTicket,
+		Model:     profileName,
+		Trigger:   trigger,
+		Status:    "running",
+		StartedAt: now,
+	}
+	_ = o.store.CreateAgentRun(ctx, run)
+
+	if env == nil {
+		env = &tool.Env{}
+	}
+	env.ProjectID = prj.ID
+	env.TicketID = tk.ID
+	env.AgentID = run.ID
+
+	res, err := o.runner.Run(ctx, runtime.RunRequest{
+		RunID:       run.ID,
+		ProfileName: profileName,
+		System:      o.BuildSystemPrompt(prj),
+		InitialUser: userPrompt,
+		Limits: runtime.Limits{
+			MaxSteps:   prj.AgentConfig.TicketAgent.MaxStepsPerRun,
+			MaxTokens:  prj.AgentConfig.TicketAgent.MaxTokensPerRun,
+			MaxElapsed: time.Duration(prj.AgentConfig.TicketAgent.MaxMinutesPerRun) * time.Minute,
+		},
+		Tools: o.BuildToolset(prj, tk),
+		Env:   env,
+		OnEvent: func(ev *domain.AgentEvent) {
+			_ = o.store.AppendAgentEvent(ctx, ev)
+		},
+	})
+
+	ended := time.Now().UTC()
+	run.EndedAt = &ended
+	if res != nil {
+		run.StopReason = res.StopReason
+		run.TokensIn = res.TokensIn
+		run.TokensOut = res.TokensOut
+	}
+	if err != nil {
+		run.Status = "failed"
+	} else {
+		run.Status = "completed"
+	}
+	_ = o.store.UpdateAgentRun(ctx, run)
+	return run, res, err
+}
+
+type kbSearchTool struct {
+	kb         *builtin.Service
+	projectKey string
+}
+
+func (t *kbSearchTool) Name() string            { return "kb_search" }
+func (t *kbSearchTool) Description() string     { return "在当前 Project 公共知识库中检索相关条目" }
+func (t *kbSearchTool) Permission() tool.Permission { return tool.PermReadOnly }
+func (t *kbSearchTool) Yields() bool            { return false }
+func (t *kbSearchTool) Schema() json.RawMessage {
+	return json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"},"top_k":{"type":"integer"}},"required":["query"]}`)
+}
+func (t *kbSearchTool) Run(_ context.Context, args json.RawMessage, _ *tool.Env) (tool.Result, error) {
+	var in struct {
+		Query string `json:"query"`
+		TopK  int    `json:"top_k"`
+	}
+	if err := json.Unmarshal(args, &in); err != nil {
+		return tool.Result{Output: err.Error(), IsError: true}, nil
+	}
+	hits, err := t.kb.Search(t.projectKey, in.Query, in.TopK, false)
+	if err != nil {
+		return tool.Result{Output: err.Error(), IsError: true}, nil
+	}
+	b, _ := json.Marshal(hits)
+	return tool.Result{Output: string(b)}, nil
+}
+
+type kbReadTool struct {
+	kb         *builtin.Service
+	projectKey string
+}
+
+func (t *kbReadTool) Name() string            { return "kb_read" }
+func (t *kbReadTool) Description() string     { return "按路径读取知识库完整 Markdown 条目" }
+func (t *kbReadTool) Permission() tool.Permission { return tool.PermReadOnly }
+func (t *kbReadTool) Yields() bool            { return false }
+func (t *kbReadTool) Schema() json.RawMessage {
+	return json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}`)
+}
+func (t *kbReadTool) Run(_ context.Context, args json.RawMessage, _ *tool.Env) (tool.Result, error) {
+	var in struct{ Path string `json:"path"` }
+	if err := json.Unmarshal(args, &in); err != nil {
+		return tool.Result{Output: err.Error(), IsError: true}, nil
+	}
+	raw, _, err := t.kb.Read(t.projectKey, in.Path)
+	if err != nil {
+		return tool.Result{Output: err.Error(), IsError: true}, nil
+	}
+	return tool.Result{Output: raw}, nil
+}
+
+type ticketNoteTool struct {
+	store    store.Store
+	ticketID string
+}
+
+func (t *ticketNoteTool) Name() string            { return "ticket_note" }
+func (t *ticketNoteTool) Description() string     { return "在工单时间线写入内部排查记录（仅 Web 研发可见）" }
+func (t *ticketNoteTool) Permission() tool.Permission { return tool.PermTicketMutate }
+func (t *ticketNoteTool) Yields() bool            { return false }
+func (t *ticketNoteTool) Schema() json.RawMessage {
+	return json.RawMessage(`{"type":"object","properties":{"markdown":{"type":"string"}},"required":["markdown"]}`)
+}
+func (t *ticketNoteTool) Run(ctx context.Context, args json.RawMessage, _ *tool.Env) (tool.Result, error) {
+	var in struct{ Markdown string `json:"markdown"` }
+	if err := json.Unmarshal(args, &in); err != nil {
+		return tool.Result{Output: err.Error(), IsError: true}, nil
+	}
+	raw, _ := json.Marshal(map[string]string{"markdown": in.Markdown})
+	_ = t.store.AppendTicketEvent(ctx, &domain.TicketEvent{
+		ID: domain.NewID("tevt"), TicketID: t.ticketID, Type: "agent_note", Actor: "agent:ticket", Payload: raw, CreatedAt: time.Now().UTC(),
+	})
+	return tool.Result{Output: "note recorded"}, nil
+}
+
+type requestInfoTool struct {
+	store    store.Store
+	ticketID string
+}
+
+func (t *requestInfoTool) Name() string            { return "request_info" }
+func (t *requestInfoTool) Description() string     { return "证据不足，向提问人请求补充信息（使用非技术语言）并休眠" }
+func (t *requestInfoTool) Permission() tool.Permission { return tool.PermTicketMutate }
+func (t *requestInfoTool) Yields() bool            { return true }
+func (t *requestInfoTool) Schema() json.RawMessage {
+	return json.RawMessage(`{"type":"object","properties":{"questions":{"type":"array","items":{"type":"string"}},"why":{"type":"string"}},"required":["questions"]}`)
+}
+func (t *requestInfoTool) Run(ctx context.Context, args json.RawMessage, _ *tool.Env) (tool.Result, error) {
+	tk, err := t.store.GetTicket(ctx, t.ticketID)
+	if err != nil {
+		return tool.Result{Output: err.Error(), IsError: true}, nil
+	}
+	if err := ticket.Transition(tk, domain.TicketStatusWaitingInfo, time.Now().UTC()); err != nil {
+		return tool.Result{Output: err.Error(), IsError: true}, nil
+	}
+	_ = t.store.UpdateTicket(ctx, tk)
+	_ = t.store.AppendTicketEvent(ctx, &domain.TicketEvent{
+		ID: domain.NewID("tevt"), TicketID: t.ticketID, Type: "agent_report", Actor: "agent:ticket", Payload: args, CreatedAt: time.Now().UTC(),
+	})
+	return tool.Result{Output: "waiting for reporter info", Yields: true}, nil
+}
+
+type requestTechAssistTool struct {
+	store    store.Store
+	ticketID string
+}
+
+func (t *requestTechAssistTool) Name() string { return "request_tech_assist" }
+func (t *requestTechAssistTool) Description() string {
+	return "不转人工，向技术人员请求补充内部信息或文件（HITL），提交后将自动唤醒继续排查"
+}
+func (t *requestTechAssistTool) Permission() tool.Permission { return tool.PermTicketMutate }
+func (t *requestTechAssistTool) Yields() bool                { return true }
+func (t *requestTechAssistTool) Schema() json.RawMessage {
+	return json.RawMessage(`{"type":"object","properties":{"questions":{"type":"array","items":{"type":"string"}},"needed_files":{"type":"array","items":{"type":"string"}},"verified_facts":{"type":"array","items":{"type":"string"}},"prompt":{"type":"string"}},"required":["questions"]}`)
+}
+func (t *requestTechAssistTool) Run(ctx context.Context, args json.RawMessage, _ *tool.Env) (tool.Result, error) {
+	var in struct {
+		Questions     []string `json:"questions"`
+		NeededFiles   []string `json:"needed_files"`
+		VerifiedFacts []string `json:"verified_facts"`
+		Prompt        string   `json:"prompt"`
+	}
+	if err := json.Unmarshal(args, &in); err != nil {
+		return tool.Result{Output: err.Error(), IsError: true}, nil
+	}
+	tk, err := t.store.GetTicket(ctx, t.ticketID)
+	if err != nil {
+		return tool.Result{Output: err.Error(), IsError: true}, nil
+	}
+	if err := ticket.Transition(tk, domain.TicketStatusWaitingTechAssist, time.Now().UTC()); err != nil {
+		return tool.Result{Output: err.Error(), IsError: true}, nil
+	}
+	if in.Prompt != "" {
+		tk.TechAssistPrompt = in.Prompt
+	} else {
+		tk.TechAssistPrompt = strings.Join(in.Questions, "；")
+	}
+	_ = t.store.UpdateTicket(ctx, tk)
+	_ = t.store.AppendTicketEvent(ctx, &domain.TicketEvent{
+		ID: domain.NewID("tevt"), TicketID: t.ticketID, Type: "tech_assist_requested", Actor: "agent:ticket", Payload: args, CreatedAt: time.Now().UTC(),
+	})
+	return tool.Result{Output: "tech assist requested (HITL); sleeping until technician replies", Yields: true}, nil
+}
+
+type submitConclusionTool struct {
+	store    store.Store
+	ticketID string
+}
+
+func (t *submitConclusionTool) Name() string { return "submit_conclusion" }
+func (t *submitConclusionTool) Description() string {
+	return "提交有客观证据支撑的双视角结论（经 EvidenceGuard 强校验）"
+}
+func (t *submitConclusionTool) Permission() tool.Permission { return tool.PermTicketMutate }
+func (t *submitConclusionTool) Yields() bool                { return true }
+func (t *submitConclusionTool) Schema() json.RawMessage {
+	return json.RawMessage(`{"type":"object","properties":{"summary":{"type":"string"},"issue_kind":{"type":"string"},"evidence":{"type":"array"},"root_cause":{"type":"string"},"user_advice":{"type":"string"},"confidence":{"type":"string"}},"required":["summary","evidence","user_advice","confidence"]}`)
+}
+func (t *submitConclusionTool) Run(ctx context.Context, args json.RawMessage, env *tool.Env) (tool.Result, error) {
+	var c domain.Conclusion
+	if err := json.Unmarshal(args, &c); err != nil {
+		return tool.Result{Output: err.Error(), IsError: true}, nil
+	}
+	if err := runtime.ValidateConclusion(&c, env); err != nil {
+		return tool.Result{Output: err.Error(), IsError: true}, nil
+	}
+	tk, err := t.store.GetTicket(ctx, t.ticketID)
+	if err != nil {
+		return tool.Result{Output: err.Error(), IsError: true}, nil
+	}
+	tk.AIConclusion = &c
+	tk.Category = c.Category
+	if c.IssueKind == domain.IssueKindBug || c.IssueKind == domain.IssueKindEnhancement {
+		tk.IssueKind = c.IssueKind
+		if err := ticket.Transition(tk, domain.TicketStatusConfirmedIssue, time.Now().UTC()); err != nil {
+			return tool.Result{Output: err.Error(), IsError: true}, nil
+		}
+	} else {
+		if err := ticket.Transition(tk, domain.TicketStatusAnswered, time.Now().UTC()); err != nil {
+			return tool.Result{Output: err.Error(), IsError: true}, nil
+		}
+	}
+	_ = t.store.UpdateTicket(ctx, tk)
+	_ = t.store.AppendTicketEvent(ctx, &domain.TicketEvent{
+		ID: domain.NewID("tevt"), TicketID: t.ticketID, Type: "conclusion_set", Actor: "agent:ticket", Payload: args, CreatedAt: time.Now().UTC(),
+	})
+	return tool.Result{Output: fmt.Sprintf("conclusion accepted; ticket status=%s", tk.Status), Yields: true}, nil
+}
+
+type requestEscalationTool struct {
+	store    store.Store
+	ticketID string
+}
+
+func (t *requestEscalationTool) Name() string { return "request_escalation" }
+func (t *requestEscalationTool) Description() string {
+	return "无法通过客观证据闭环，申请转人工接管（转人工后 AI 立即彻底停止回复）"
+}
+func (t *requestEscalationTool) Permission() tool.Permission { return tool.PermTicketMutate }
+func (t *requestEscalationTool) Yields() bool                { return true }
+func (t *requestEscalationTool) Schema() json.RawMessage {
+	return json.RawMessage(`{"type":"object","properties":{"reason":{"type":"string"},"verified_facts":{"type":"array","items":{"type":"string"}}},"required":["reason"]}`)
+}
+func (t *requestEscalationTool) Run(ctx context.Context, args json.RawMessage, _ *tool.Env) (tool.Result, error) {
+	tk, err := t.store.GetTicket(ctx, t.ticketID)
+	if err != nil {
+		return tool.Result{Output: err.Error(), IsError: true}, nil
+	}
+	if err := ticket.Transition(tk, domain.TicketStatusEscalated, time.Now().UTC()); err != nil {
+		return tool.Result{Output: err.Error(), IsError: true}, nil
+	}
+	_ = t.store.UpdateTicket(ctx, tk)
+	_ = t.store.AppendTicketEvent(ctx, &domain.TicketEvent{
+		ID: domain.NewID("tevt"), TicketID: t.ticketID, Type: "agent_report", Actor: "agent:ticket", Payload: args, CreatedAt: time.Now().UTC(),
+	})
+	return tool.Result{Output: "escalated to human; AI silenced", Yields: true}, nil
+}

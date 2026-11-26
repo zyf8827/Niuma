@@ -1,5 +1,6 @@
 import {
   CheckCircleOutlined,
+  DownloadOutlined,
   RobotOutlined,
   SendOutlined,
   StopOutlined,
@@ -141,6 +142,9 @@ export function TicketDetailPage() {
               ) : (
                 <Button onClick={() => actionMut.mutate({ action: 'reopen' })}>重开工单</Button>
               )}
+              <Button icon={<DownloadOutlined />} href={`/api/v1/tickets/${ticket.id}/export`}>
+                导出 Zip
+              </Button>
             </Space>
           </Col>
         </Row>
