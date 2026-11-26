@@ -1,0 +1,102 @@
+# API 与 Web 前端
+
+改 `internal/api`、`internal/auth`、`web/**` 前必读。所有 HTTP 入口都在 [`internal/api/server.go`](../../internal/api/server.go) 的 `Router()` 里，新增路由必须登记到本文的路由表。
+
+## 1. 约定
+
+- 前缀 `/api/v1`，请求与响应都是 JSON；SPA 静态资源挂在 NotFound 回退上。
+- 列表接口返回 `{"items": [...]}`；单对象接口直接返回对象；创建返回 `201`。
+- 失败统一返回 `{"error": "<message>"}`（`writeErr`），面向用户时 message 用中文（如"用户名或密码错误"）。
+- 时间一律 UTC，序列化为 RFC 3339；字段名 snake_case。
+
+## 2. 鉴权与会话（`internal/auth`）
+
+- `POST /auth/login` 校验 bcrypt 密码后生成随机 token（32 字节十六进制），存进**进程内存**的会话表，TTL 7 天；重启后所有会话失效。
+- Cookie 名 `mendora_session`，带 `HttpOnly`、`SameSite=Lax`、`Path=/`。
+- `RequireAuth` 中间件只判断"会话是否有效"。**没有角色校验，也没有项目成员的概念**：任何登录用户都能访问全部接口，包括系统配置。`domain.UserRole` 的四个角色目前只是展示字段。
+- handler 里用 `auth.CurrentUser(r.Context())` 取当前用户；事件里的 actor 记为 `human:<用户名>`。
+- CORS 中间件原样回显请求的 `Origin` 并允许携带凭证，任何来源都放行。本地 Vite（5173）到后端（8080）的联调依赖它，对外部署前需要收紧。
+
+## 3. 路由表
+
+路径均省略 `/api/v1` 前缀；除标注外都需要登录。
+
+| 方法与路径 | 说明 |
+| --- | --- |
+| `GET /healthz` | 存活检查，不需要登录 |
+| `POST /auth/login`、`POST /auth/logout` | 登录、登出，不需要登录 |
+| `POST /webhooks/dingtalk/{project_id}` | 钉钉机器人回调，不需要登录；目前只解析并打日志 |
+| `GET /me` | 当前用户 |
+| `GET /projects`、`POST /projects` | 项目列表、创建（key 自动转大写） |
+| `GET /projects/{id}` | 项目详情，附 `resolved_models` |
+| `PUT /projects/{id}/profile` | 更新项目档案 `profile_md` |
+| `PUT /projects/{id}/agent-config` | **整体替换** `agent_config`；模型字段必须是系统已定义的档位名或留空，否则 400 |
+| `GET`、`PUT /projects/{id}/agent-memory/{role}` | 读取、人工编辑私有记忆（写 Git 提交与变更记录） |
+| `GET /projects/{id}/agent-memory/{role}/changes` | 记忆变更记录 |
+| `POST /projects/{id}/agent-memory/{role}/reflect` | 桩：直接返回 `queued` |
+| `POST /projects/{id}/agent-memory/{role}/rollback` | `git revert` 指定提交 |
+| `GET /projects/{id}/kb/tree` | 知识库目录（含 frontmatter） |
+| `GET`、`PUT`、`DELETE /projects/{id}/kb/file` | 读、写、删知识条目；读与删用查询参数 `path`，写带 `path`、`content`、`reason` |
+| `POST /projects/{id}/kb/search` | `{query, top_k, include_deprecated}` |
+| `GET /projects/{id}/kb/history` | 最近 30 条提交 |
+| `POST /projects/{id}/kb/rollback` | `{commit}` |
+| `POST /projects/{id}/kb/import` | `multipart/form-data`（`file` 为 `.zip` 压缩包，可选 `instructions` 迁移说明）；安全解包后异步启动知识库迁移智能体，返回 `202` 与 `KBImportJob` |
+| `GET /projects/{id}/kb/imports` | 项目知识库迁移任务列表 |
+| `GET /projects/{id}/kb/imports/{job_id}` | 单个知识库迁移任务详情（含写入条目、跳过项、警告与关联 `run_id`） |
+| `GET /tickets` | 全部工单；筛选参数 `project_id`、`status`、`mode`、`issue_kind`、`q` |
+| `GET`、`POST /projects/{id}/tickets` | 项目工单列表、创建（`title` 必填，`priority` 默认 P3；不触发 Agent） |
+| `GET /tickets/{id}`、`GET /tickets/{id}/timeline` | 工单详情、时间线 |
+| `POST /tickets/{id}/actions` | `{action, reason}`；`action` 取 `takeover`、`claim`、`close`、`reopen`、`return_to_ai` |
+| `POST /tickets/{id}/tech-assist` | 技术协助回复：`multipart/form-data`（`content_md` 加多个 `files`）或 JSON（`content_md`、`files`）；文件存到 `<data_dir>/attachments/<工单ID>/tech_assist/` |
+| `POST /tickets/{id}/mark-fixed` | `{fixed_version, fix_ref, note_md, notify_reporter}`；`note_md` 会覆盖人工结论 |
+| `PUT /tickets/{id}/human-conclusion` | 写人工结论 |
+| `GET /tickets/{id}/export` | 流式返回 zip（`ticket.json`、`README.md`、`timeline.jsonl`、`agent/`、`attachments/`） |
+| `GET /tickets/{id}/agent/runs` | 工单的 Agent 运行记录 |
+| `GET /agent-runs/{id}/events` | 运行事件 |
+| `GET /agent-runs/{id}/stream` | SSE；回放已有事件后挂起，没有实时推送 |
+| `GET`、`PUT /system/config`、`POST /system/config/reset` | 读写、重置系统配置（仅内存） |
+| `GET`、`PUT /system/defaults` | 模型默认档位与沙箱镜像的简版读写 |
+| `POST /system/sandboxes/check` | `{image}` 可选；沙箱环境自检 |
+
+## 4. 配置接口的语义
+
+- `PUT /system/config` 里 `media / sandbox / channel / harness / notify / retention` 是**整段替换**；`llm` 是逐字段合并，且 provider 的 `api_key` 留空时保留原值。调用方必须回传完整段落。
+- `api_key` 与 `session_secret` 永远不出现在响应里（`json:"-"`），`api_key_env` 可见。
+- `reset` 把 `server`、`database`、`storage` 之外的段落恢复为 `config.Default()`。
+- 修改只影响 `api.Server` 持有的那份配置，不落盘，也不通知其它组件。
+- 多数 handler 把 store 返回的任意错误都当成 404，数据库故障也会表现为 not found。
+
+## 5. SSE（`api/sse.go`）
+
+`SSEBroker` 按 `run_id` 订阅；事件格式是 `id: <事件ID>`、`event: <类型>`、`data: <JSON>`。每个订阅的缓冲是 32 条，满了直接丢弃。`Publish` 没有调用方，接入实时推送时需要在写 `agent_events` 的地方调用它。
+
+## 6. Web 前端（`web/`）
+
+技术栈：React 18、TypeScript（strict）、Vite 6、Ant Design 5、TanStack Query 5、React Router 7，包管理用 pnpm。
+
+```text
+web/src/
+├── api/client.ts          # 唯一的 HTTP 封装：request<T>() 与 api.* 方法
+├── types/domain.ts        # 与 Go 结构体一一对应的类型（snake_case）
+├── App.tsx                # QueryClient、路由表、AuthGate（未登录显示 LoginPage）
+├── layouts/AppLayout.tsx  # 侧边栏加顶栏外壳
+├── components/TicketBadges.tsx
+└── pages/                 # Dashboard、Tickets、TicketDetail、Knowledge、Projects、SystemSettings、Login
+```
+
+路由：`/`、`/tickets`、`/tickets/:id`、`/knowledge`、`/projects`、`/system`。
+
+约定：
+
+- 页面是具名导出的函数组件（`export function XxxPage`），没有默认导出，也没有状态管理库。
+- 服务端状态一律走 TanStack Query 的 `useQuery` / `useMutation`，`queryKey` 以资源名开头；全局配置 `retry: false`、`refetchOnWindowFocus: false`。
+- 所有请求经 `api/client.ts`，带 `credentials: 'include'`（Cookie 会话）；`FormData` 请求不设 `Content-Type`。接口报错时抛出 `Error(data.error)`。
+- **新增或修改后端字段时同步改 `types/domain.ts`**，它是手写维护的，没有代码生成。
+- 样式只用 antd 组件与内联 `style={{}}`，没有 CSS 文件、CSS Modules 或 Tailwind；沿用这种方式，不引入新的样式方案。
+- 界面文案中文，全局 `ConfigProvider locale={zhCN}`。
+- `web/` 没有 ESLint / Prettier 配置，质量门禁只有 `tsc -b`（`noUnusedLocals` 与 `noUnusedParameters` 开启，未使用的变量会让构建失败）。
+- 工单详情页只在最近一次运行的状态是 `running` 时打开 SSE，收不到推送，实际看到的都是已落库的事件。
+
+### 内嵌构建
+
+`web/embed_dist.go`（`//go:build embedweb`）把 `dist/` 嵌进二进制并做 SPA 回退（找不到的路径返回 `index.html`）；`web/embed_stub.go`（`//go:build !embedweb`）让 `SPAHandler()` 返回 nil。开发时前端走 Vite，后端不带标签即可。

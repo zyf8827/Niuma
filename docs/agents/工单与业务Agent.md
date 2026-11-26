@@ -1,0 +1,130 @@
+# 工单与业务 Agent
+
+改 `internal/ticket`、`internal/agents/**`、`internal/conversation`、`internal/notify`、`internal/scheduler` 前必读。运行机理（工具协议、推理循环、证据守卫）见 [Agent Harness](Agent-Harness.md)。三个 Agent 目前的接线状态见[项目现状与边界](项目现状与边界.md)。
+
+## 1. 工单状态机（`ticket/statemachine.go`）
+
+所有状态变更必须经过 `ticket.Transition`，不要在别处直接给 `tk.Status` 赋值。
+
+| 当前状态 | 允许迁往 |
+| --- | --- |
+| `investigating` | `waiting_info`、`waiting_tech_assist`、`confirmed_issue`、`answered`、`escalated`、`human_handling`、`closed` |
+| `waiting_info` | `investigating`、`escalated`、`human_handling`、`closed` |
+| `waiting_tech_assist` | `investigating`、`escalated`、`human_handling`、`closed` |
+| `confirmed_issue` | `closed`、`escalated`、`human_handling` |
+| `answered` | `closed`、`investigating`、`escalated`、`human_handling` |
+| `escalated` | `human_handling`、`closed`、`investigating` |
+| `human_handling` | `closed`、`investigating` |
+| `closed` | `investigating`、`human_handling` |
+
+`Transition` 的副作用：
+
+- 进入 `escalated` 或 `human_handling`：`handling_mode` 立即置为 `human`（转人工即静默）。
+- 进入 `waiting_tech_assist`：`handling_mode` 置为 `ai`（技术协助不算转人工）。
+- 进入 `answered` 记录 `answered_at`；进入 `closed` 记录 `closed_at`。
+- 回到 `investigating`：`handling_mode` 置回 `ai`；从 `closed` 重开时 `reopened_count+1`。
+
+辅助函数：
+
+| 函数 | 用途 |
+| --- | --- |
+| `ApplyTechAssistReply` | 技术协助回复：`waiting_tech_assist → investigating`；已经是 `investigating` 则只刷新活动时间（允许主动补充）；人工模式下拒绝 |
+| `MarkConfirmedIssueFixed` | 填写 `fixed_version` 后关闭已确认缺陷；`fixed_version` 必填 |
+| `ShouldAutoClose` | 只对 `answered` 且超过阈值的工单返回 true；`confirmed_issue` 不会自动关闭 |
+
+与设计意图有出入的现状，改动前先知道：
+
+- 根 `README.md` 的状态图用的是 `open`、`waiting_user` 这类名称，与代码常量不一致，以上表为准。
+- `confirmed_issue` 也能用通用的 `close` 动作直接关闭，状态机层不要求 `fixed_version`；只有 `MarkConfirmedIssueFixed` 强制要求。
+- 从 `closed` 重开到 `human_handling` 时同样 `reopened_count+1`。
+- 等待补充、等待技术协助都没有超时流转，只能靠人工操作或 Agent 工具推进。
+
+## 2. 工单 Agent（`agents/ticketagent`）
+
+`Orchestrator.RunOnce(ctx, prj, tk, profileName, trigger, userPrompt, env)` 一次运行：
+
+1. 工单处于人工模式直接拒绝（`ticket.ErrAlreadyHumanMode`）。
+2. 建 `agent_runs` 记录（`role=ticket`），把 `ProjectID / TicketID / AgentID` 写进 `tool.Env`。
+3. 调 `runtime.Runner.Run`，事件经 `OnEvent` 写入 `agent_events`。
+4. 结束后回填停止原因、token 数与状态（`completed` 或 `failed`）。
+
+系统提示词依次是：角色与三条铁律 → Project 档案（`profile_md`）→ 工单 Agent 的私有记忆 `MEMORY.md` → 项目附加指令（`ticket_agent.extra_prompt`）。
+
+工具集（`BuildToolset`）只有下面 7 个，全部在主机侧执行；文件工具与媒体工具**没有**装进来：
+
+| 工具 | 权限 | 让出 | 行为 |
+| --- | --- | --- | --- |
+| `kb_search` | 只读 | 否 | 检索公共知识库，默认排除 `deprecated` |
+| `kb_read` | 只读 | 否 | 按路径读完整条目 |
+| `ticket_note` | 改工单 | 否 | 写 `agent_note` 事件到时间线 |
+| `request_info` | 改工单 | 是 | 迁往 `waiting_info`，写 `agent_report` 事件 |
+| `request_tech_assist` | 改工单 | 是 | 迁往 `waiting_tech_assist`，把问题写进 `tech_assist_prompt`，写 `tech_assist_requested` 事件 |
+| `submit_conclusion` | 改工单 | 是 | 先过证据守卫；`issue_kind` 为 `bug` / `enhancement` 迁往 `confirmed_issue`，否则迁往 `answered`；写 `conclusion_set` 事件 |
+| `request_escalation` | 改工单 | 是 | 迁往 `escalated`（随即锁定人工模式），写 `agent_report` 事件 |
+
+注意：
+
+- 四个终结工具都只改状态与时间线，**不调用通知服务**，也不会让调度 Agent 发言。
+- 终结工具直接调 `ticket.Transition`，状态机不允许的迁移会以工具错误的形式返回给模型（例如工单还在 `waiting_info` 时直接 `submit_conclusion`）。
+- `submit_conclusion` 会用结论里的 `category` 覆盖工单的 `category`，模型漏填时会被置空。
+- `profileName`（已解析的模型档位）与证据校验钩子由调用方负责传入；目前两者都没有生产调用方。
+
+## 3. 调度 Agent（`agents/dispatcher`）
+
+设计上它是**唯一允许对外发言**的 Agent，每个事件现拼一份有界上下文，不维护长对话。现有构件：
+
+- `BuildWorkbenchContext(prj, mem, activeTickets, windowMessages)`：拼装"角色与硬约束 → Project 档案 → 调度 Agent 私有记忆 → 进行中工单看板 → 回溯窗口消息"。
+- `GuardedReplyTool`（工具名 `reply`，权限 `im_send`，让出）：发送前过 `OutboundGuard`，通过后调 `channel.Sender.SendText`。
+
+`channel.Sender` 接口（`Capabilities / SendText / SendMarkdown`）目前**没有生产实现**；`dingtalk.BotSender` 面向 webhook、方法签名不同，并不实现它。调度 Agent 也还没有运行循环，以及建单、受理线索、发卡片等工具。
+
+### 出站守卫（`channel.OutboundGuard`）
+
+所有 AI 生成的 IM 回复发送前都要过 `Check(ticket, content, isHumanManualRelay)`：
+
+1. 工单处于人工模式，或状态为 `escalated` / `human_handling`：拒绝（`ErrHumanModeSilenced`）。`isHumanManualRelay=true` 表示人工代发，豁免全部检查。
+2. 内容命中技术泄露特征：拒绝（`ErrTechnicalLeakage`）。特征是三类正则：SQL 语句、堆栈与常见异常（`goroutine N`、`NullPointerException`、`Traceback`、`at Foo(Bar.java:12)`）、带行号的源码路径（`(src|internal|pkg|cmd)/.../*.go:123`）。
+
+守卫只做正则匹配，不是语义审查。新增对外发言路径必须复用它，不要另写一套。
+
+## 4. 总结 Agent（`agents/curator`）
+
+- `CurateTicket`：对已关闭工单（跳过 `quick` 与 `invalid`）检索 5 条相似知识，让模型输出 `ADD / UPDATE / DELETE / NOOP` 动作数组，逐条写知识库。每个动作各产生一次 Git 提交，提交信息带来源工单号。
+- `ReflectRoleMemory`：按角色读取 `MEMORY.md`，让模型只重写 Learned 区块，再经 `memory.SaveReflection` 落盘（保护 Pinned 区、校验字数上限），并写一条 `agent_memory_changes`。
+
+两个方法都没有调用方：`ticket.closed` 事件与定时反思任务都不存在。
+
+## 5. 消息归属（`conversation/correlator.go`）
+
+`Evaluate(msg, candidates, cfg)` 是纯函数，给一条入站消息对每个候选工单打分（0–1）：
+
+| 信号 | 条件 | 分值 |
+| --- | --- | --- |
+| S1 显式工单号 | 文本里出现候选工单号 | 直接 1.0 |
+| S2 引用 | 引用的消息已关联到候选 | +0.95 |
+| S3 回答追问 | 候选在 `waiting_info`、发送人就是被追问人、在 `answer_window` 内 | +0.60 |
+| S4 同人时间窗 | 发送人在该候选里最近一条消息距今不超过 `affinity_window`，分值随时间衰减 | 最高 +0.50 |
+| S7 认领人 | 发送人是技术人员、候选处于 `human_handling` 且是其认领人 | +0.60 |
+| N1 多候选惩罚 | 发送人近期同时活跃于多个候选 | −0.20 |
+
+决策：最高分低于 0.40 判 `unattributed`；不低于 0.80 且领先第二名 0.20 以上判 `attach`；其余判 `llm_judge`（留给后续的 LLM 裁决，这部分未实现）。设计里的 S5 文件邻近与 S6 语义相似没有实现。
+
+## 6. 通知服务（`notify/service.go`）
+
+`Service.Send(ctx, level, targets, msg)`：
+
+| 目标类型 | 行为 |
+| --- | --- |
+| `webhook` | POST `{title, message}` JSON；配了 `secret` 时加请求头 `X-Mendora-Signature: sha256=<HMAC-SHA256(body)>` |
+| `dingtalk_group` | 向群机器人 webhook 发 Markdown |
+| `email` | SMTP 明文邮件；没配 SMTP 或收件人则报错 |
+| `dingtalk_user` | 需要企业 access token 的私聊未实现；只有填了 `URL` 才降级为普通 webhook，否则静默跳过 |
+
+- 去重键是 `工单ID::通知类型::级别`，窗口默认 10 分钟，记录在进程内存里。
+- 三类通知：`escalation`、`tech_assist`、`issue_confirmed`，标题格式见 `FormatTitle`。
+- 服务未接线，Project 的 `notify_policy` 也没有代码读取。
+
+## 7. 定时任务（`scheduler`）
+
+- 进程内 ticker 调度器，每个任务一个 goroutine，panic 与错误只打日志。
+- 目前只注册了 `autoclose_answered`：每 10 分钟把 `answered` 超过 **72 小时**的工单关闭（`resolution=auto_closed`）。阈值写死在 `main.go`，不读 Project 的 `lifecycle.answered_autoclose_days`。

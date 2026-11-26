@@ -1,0 +1,144 @@
+# Agent Harness
+
+改 `internal/harness/**` 前必读。本文维护运行机理：工具协议、推理循环、上下文压缩、证据守卫、沙箱与文件工具、LLM 网关。哪些部分已接线见[项目现状与边界](项目现状与边界.md)。
+
+## 1. 工具协议（`harness/tool`）
+
+```go
+type Tool interface {
+    Name() string
+    Description() string
+    Schema() json.RawMessage   // JSON Schema，原样作为 function parameters 发给模型
+    Permission() Permission
+    Yields() bool              // 调用成功后是否结束本次运行
+    Run(ctx context.Context, args json.RawMessage, env *Env) (Result, error)
+}
+```
+
+| 权限 | 含义 | 对运行时的影响 |
+| --- | --- | --- |
+| `read_only` | 只读 | 一批调用全是只读且不让出时并行执行 |
+| `write_workspace` | 写 `/workspace` 或执行命令 | 串行 |
+| `external` | 访问外部系统（SQL、MCP） | 串行 |
+| `ticket_mutate` | 改工单状态或时间线 | 串行 |
+| `im_send` | 向 IM 发消息 | 串行 |
+
+- `Result{Output, IsError, Yields}`：`Run` 返回的 `error` 会被 `Registry.Execute` 转成 `IsError=true` 的结果回给模型，**不会中断运行**；调用未注册的工具同样返回错误结果。
+- `Yields` 只在结果不是错误时生效。被守卫拒绝的终结工具（比如证据不足的 `submit_conclusion`）不会让出，模型必须继续。
+- 工具参数解析失败一律返回 `IsError`，不要 panic。
+- `Env` 由运行时注入：`ProjectID / TicketID / AgentID`，以及可选的两个校验钩子 `CodeSnapshotExists(repo, path)`、`AttachmentExists(fileID)`。没有人设置钩子时，证据守卫会跳过对应校验（见 §4）。
+- `Description()` 是模型判断"何时调用"的唯一依据，写清用途、路径范围与限制。
+
+## 2. 推理循环（`harness/runtime.Runner`）
+
+每一步的顺序：
+
+1. 检查取消与预算（步数、累计 token、运行时长），超出即以 `budget_*` 结束。
+2. 排空收件箱里的 `steer` 消息（`follow_up` 先暂存）。
+3. 需要时做上下文压缩。
+4. 调 LLM，累计 token，记下最近一次真实用量。
+5. 没有工具调用：暂存的 `follow_up` 能排空就继续下一轮，否则以 `end_turn` 结束。
+6. `finish_reason == "length"`：**不执行**任何工具调用，逐个回"参数可能被截断，请重发"。
+7. 执行工具批次，结果写回消息；任一结果让出就以 `yield` 结束。
+
+默认预算（调用方传 0 时）：60 步、150 万 token、20 分钟。Project 默认配置是 40 步、80 万 token、15 分钟（`domain.DefaultProjectAgentConfig`）。
+
+停止原因：`yield`、`end_turn`、`budget_steps`、`budget_tokens`、`budget_time`、`cancelled`、`error`。
+
+每次运行通过 `OnEvent` 回调产出事件（`domain.AgentEvent`，`seq` 递增）：
+
+| 事件类型 | 何时 | payload 字段 |
+| --- | --- | --- |
+| `llm_request` | 调模型前 | `step`、`profile`、`message_count` |
+| `llm_response` | 模型返回 | `model`、`finish_reason`、`tokens_in`、`tokens_out`、`content`、`tool_calls`（数量） |
+| `tool_call` | 执行工具前 | `id`、`name`、`arguments` |
+| `tool_result` | 工具返回 | `id`、`name`、`is_error`、`output` |
+| `inbox_message` | 收件箱消息进入上下文 | `mode`、`content` |
+| `compaction` | 完成一次压缩 | `before_messages`、`after_messages` |
+| `error` | 模型调用失败 | `step`、`error` |
+
+两个可选能力目前没有任何调用方使用，改动时保持其语义：
+
+- **收件箱双模式**（借鉴 pi）：`steer` 在下一步 LLM 调用前插入；`follow_up` 只在 Agent 本要停下时触发新一轮。
+- **`BeforeToolCall` 钩子**：返回非空原因即拒绝执行，结果为 `blocked by hook: ...`。
+
+## 3. 上下文压缩（`runtime/compaction.go`）
+
+- 触发条件：估算上下文超过 `MaxContextTokens` 的 70%。估算优先用最近一次真实用量，加上其后消息的估算值（约 3 字节折 1 token）。
+- 保留尾部 `KeepRecentTokens`（默认 20000）的消息原文，且不让保留段以工具结果开头；其余前缀交给模型生成结构化检查点（`Goal / Verified Facts / Progress / Next Steps`），并附上 `<read-files>`、`<modified-files>` 两份文件清单。
+- 压缩结果是一条 `user` 消息，包在 `<summary>` 里，替换掉原前缀；系统提示词始终保留。
+- **目前没有任何调用方传入 `CompactionConfig`**（`ticketagent.RunOnce` 没传），所以压缩实际不会触发。要启用，需要在构造 `RunRequest` 时按模型档位的 `max_context` 填 `MaxContextTokens`。
+
+## 4. 证据守卫（`runtime.ValidateConclusion`）
+
+对 `domain.Conclusion` 逐条校验，任何一条不过即拒绝：
+
+1. `evidence` 不能为空。
+2. `user_advice` 必填（面向提问人的非技术建议）。
+3. `confidence=high` 时 `unverified_gaps` 必须为空。
+4. `confidence=low` 直接拒绝——低置信结论不能作为答复发出。
+5. 每条证据按类型校验：
+
+| 证据类型 | 必填 | 额外校验 |
+| --- | --- | --- |
+| `code` | `repo`、`path` | 设置了 `CodeSnapshotExists` 时，路径必须存在于工单代码快照 |
+| `log`、`media` | `file_id` | 设置了 `AttachmentExists` 时，附件必须属于本工单 |
+| `kb`、`sql`、`ticket`、`tech_assist` | `path`、`source`、`ticket_number`、`excerpt` 至少一项 | 无 |
+| 其它 | 无 | 拒绝 |
+
+调用方不注入钩子时，`code` 与 `log` / `media` 的"真实性"校验不生效，只剩字段完整性检查。
+
+## 5. 沙箱（`harness/sandbox`）
+
+容器内的固定布局：
+
+```text
+/workspace                 读写   ← 每个 Agent 实例独立的主机目录
+/readonly/repos            只读   ← 工单快照对应的源码工作树
+/readonly/attachments      只读   ← 本工单附件（含 tech_assist/）
+/readonly/kb               只读   ← 本 project 公共知识库
+/readonly/external/<name>  只读   ← 其它外部只读目录
+```
+
+- `BuildRunArgs` 生成的 `docker run` 参数是**唯一**的容器创建入口：`--network=none --read-only --tmpfs /tmp --user <run_as> --cpus --memory --pids-limit 512 -w /workspace`。安全参数不接受来自模型或调用方的输入，新增参数时保持这个原则。
+- 容器名是 `mendora-<PROJECT_KEY>-<AgentID>`。`StartContainer` 发现同名容器已存在就直接 `docker start`，不会应用新的挂载或资源配置。
+- `ValidateWorkspaceWritePath` 是写路径的唯一校验：绝对路径必须在 `/workspace` 下，相对路径按 `/workspace` 解析。
+- `Manager.Exec` 即 `docker exec <容器> bash -lc <命令>`，超时默认 120 秒、上限 600 秒。
+- `TruncateOrSpill`：输出超过 16KB 或 400 行时，把完整输出写到 `<workspace>/.out/out_<id>.txt`，只回传头 4KB、尾 4KB 和落盘路径。截断按完整行与 UTF-8 边界对齐，不会切断中文字符。
+
+## 6. 文件工具（`harness/tools`）
+
+| 工具 | 权限 | 路径范围 | 限制 |
+| --- | --- | --- | --- |
+| `read` | 只读 | `/workspace`、`/readonly/**` | 最多 2000 行 / 50KB；支持 `offset`、`limit`，超出给续读提示 |
+| `grep` | 只读 | 同上，默认 `/readonly/repos` | 主机侧 `rg`；每个文件最多 50 处匹配；20 秒超时 |
+| `write` | 写工作区 | 仅 `/workspace` | 整文件覆盖，自动创建父目录 |
+| `edit` | 写工作区 | 仅 `/workspace` | `edits: [{oldText, newText}]`，要求唯一匹配；保留 BOM 与换行风格；能修复模型把 `edits` 传成字符串或单个对象的常见错误 |
+| `bash` | 写工作区 | 工作目录 `/workspace` | 默认超时 120 秒，上限 600 秒 |
+
+**`FSBridge` 有两种执行模式**，只影响 `bash`：
+
+- 容器模式（`Sandbox` 与 `ContainerName` 都设置）：`bash` 通过 `docker exec` 在容器内运行，输出走 `TruncateOrSpill`（头尾各 4KB 加落盘路径）。
+- 主机回退模式：`bash` 直接在**宿主机**上执行 `bash -lc`，工作目录是工作区目录——没有断网、只读根、资源限制；输出保留尾部 2000 行 / 50KB，完整输出落到 `.out/bash_<时间戳>.txt`。单测依赖这个模式；生产装配必须走容器模式。
+
+无论哪种模式，`read / write / edit / grep` 都由 mendora 进程在**主机侧**直接读写——`FSBridge` 把容器路径映射成主机路径，不进入容器。因此：
+
+- `grep` 依赖宿主机装有 `rg`。
+- 容器路径与主机路径的对应关系只存在于 `FSBridge.ResolveReadPath`，新增挂载点要同步改它。
+
+## 7. LLM 网关（`harness/llm`）
+
+`OpenAICompatGateway` 只支持 OpenAI 兼容协议，全部是手写 HTTP：
+
+| 方法 | 端点（相对 provider 的 `base_url`） | 用途 |
+| --- | --- | --- |
+| `Chat` | `POST /chat/completions` | 对话与工具调用，非流式 |
+| `EmbedMultimodal` | `POST /embeddings` | 文本或图文输入，可传 `dimensions` |
+| `Rerank` | `POST /rerank` | 重排，兼容 `relevance_score` 与 `score` 两种返回字段 |
+| `TranscribeAudio` | `POST /audio/transcriptions` | multipart 上传，请求 `verbose_json` |
+| `OCRImage` | `POST /chat/completions` | 带 `image_url` 的视觉识别 |
+
+- `Chat` 不解析模型的推理内容字段，只取 `content` 与 `tool_calls`；HTTP 超时固定 120 秒；**没有重试、fallback、限流与用量落库**（`ModelProfile.Fallback` 没有被读取）。
+- `Redactor` 是预留的出站脱敏钩子，目前只有空实现。
+- 模型档位解析 `ResolveModel(role, projectModels, systemLLM)` 是四级继承：**Project 角色 > Project 默认 > 系统角色默认 > 系统全局默认**。档位名不存在或一路为空都返回错误。只支持 `dispatcher / ticket / curator / memory_reflect` 四个角色。
+- 档位与 provider 只在系统配置里定义；Project 的 `models` 只能填已有档位名或留空。
