@@ -1,5 +1,5 @@
 # Mendora 默认 Agent 执行沙箱镜像（参考 dt-deploy-platform/docker/ai-agent-runtime）
-# 在可联网构建机上构建（默认国内清华 TUNA PyPI 镜像），内网主机通过 docker save/load 导入；运行时断网不拉取镜像。
+# 在可联网构建机上构建（APT / PyPI / Node.js / npm 均使用国内镜像源），内网主机通过 docker save/load 导入；运行时断网不拉取镜像。
 # 构建：docker build -t mendora-agent-runtime:3.12 deploy/sandbox
 
 ARG PYTHON_IMAGE=python:3.12-slim
@@ -18,7 +18,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     LANG=C.UTF-8 \
     LC_ALL=C.UTF-8
 
-RUN apt-get update \
+# APT 切换清华镜像源（Debian 12 bookworm 基础镜像使用 deb822 格式 sources）
+RUN sed -i 's@deb.debian.org@mirrors.tuna.tsinghua.edu.cn@g' /etc/apt/sources.list.d/debian.sources \
+    && apt-get update \
     && apt-get install -y --no-install-recommends \
         ca-certificates curl wget git jq ripgrep fd-find tree file less \
         unzip zip p7zip-full unrar-free gzip bzip2 xz-utils zstd \
@@ -43,10 +45,10 @@ RUN set -eux; \
       aarch64) node_arch=linux-arm64 ;; \
       *) echo "Unsupported arch: $arch" >&2; exit 1 ;; \
     esac; \
-    curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-${node_arch}.tar.xz" -o /tmp/node.tar.xz; \
+    curl -fsSL "https://mirrors.tuna.tsinghua.edu.cn/nodejs-release/v${NODE_VERSION}/node-v${NODE_VERSION}-${node_arch}.tar.xz" -o /tmp/node.tar.xz; \
     tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1; \
     rm -f /tmp/node.tar.xz; \
-    npm install -g --omit=dev pnpm; \
+    npm install -g --omit=dev --registry=https://registry.npmmirror.com pnpm; \
     ln -sfn /usr/local/lib/node_modules /node_modules; \
     npm cache clean --force && rm -rf /root/.npm /root/.cache /tmp/*
 
