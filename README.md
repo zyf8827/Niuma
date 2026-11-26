@@ -157,11 +157,13 @@ stateDiagram-v2
 默认配置开启了内存存储与开发种子数据（`dev_seed: true`），无需先启动 PostgreSQL 即可体验完整管理台与演示工单：
 
 ```bash
-# 1. 启动后端（监听 :18487）
-make dev-backend
+# 1. 首次安装前端依赖
+cd web && pnpm install && cd ..
 
-# 2. 新终端启动前端开发服务器（Vite 代理 /api 到 :18487）
-cd web && pnpm install && pnpm dev
+# 2. 一条命令同时启动后端（:18487）与前端（:18488，代理 /api），保存代码自动热加载
+make dev
+
+# 或分开在两个终端启动：make dev-backend（后端热加载）、make dev-web（Vite HMR）
 ```
 
 启动后访问前端地址，可使用内置演示账号登录：
@@ -184,7 +186,7 @@ cp deploy/mendora.example.yaml mendora.yaml
 ./bin/mendora -config mendora.yaml
 ```
 
-打开浏览器访问 `http://localhost:18487` 即可进入管理台，健康检查端点为 `GET /healthz`。
+打开浏览器访问 `http://localhost:18487` 即可进入管理台，健康检查端点为 `GET /healthz`。库里还没有超级管理员时，首次启动会创建 `admin` / `admin123`；已经有超级管理员则不会覆盖密码。生产环境请把配置里的 `server.dev_seed` 改为 `false`，否则还会写入演示项目和工单。
 
 ### 方式三：Docker Compose 私有化部署
 
@@ -197,7 +199,7 @@ cd deploy
 PG_PASSWORD=your_strong_password docker compose up -d --build
 ```
 
-部署完成后，可在管理台「系统设置 → 沙箱配置」点击连通性检测，验证容器引擎与离线镜像是否就绪。
+部署完成后用 `admin` / `admin123` 登录（仅当数据库里之前没有超级管理员；已有管理员不会被改密码）。可在管理台「系统设置 → 沙箱配置」点击连通性检测，验证容器引擎与离线镜像是否就绪。示例配置开着 `dev_seed`，生产请关掉，避免写入演示项目和工单。
 
 ---
 

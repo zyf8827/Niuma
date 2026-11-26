@@ -18,8 +18,9 @@
 go build ./... && go vet ./...      # 编译与静态检查
 go test -race ./...                 # 全量测试（自包含，不需要 Docker / PostgreSQL / 外网）
 go test -race -run TestRunner_ ./internal/harness/runtime   # 只跑匹配的测试
-make dev-backend                    # 后端 :18487，默认内存存储 + 演示数据（admin/admin123、dev1/dev123）
-make dev-web                        # 前端 :18488，/api 代理到 :18487
+make dev                            # 前后端一起启动，均支持热加载
+make dev-backend                    # 后端 :18487，源码变化自动重建重启，默认内存存储 + 演示数据（admin/admin123、dev1/dev123）
+make dev-web                        # 前端 :18488，Vite HMR，/api 代理到 :18487
 cd web && pnpm exec tsc -b          # 前端类型检查
 make build                          # 先 pnpm build，再产出内嵌 SPA 的 bin/mendora
 make sandbox-image                  # 构建沙箱镜像 mendora-agent-runtime:3.12

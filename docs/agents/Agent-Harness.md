@@ -67,7 +67,7 @@ type Tool interface {
 - 触发条件：估算上下文超过 `MaxContextTokens` 的 70%。估算优先用最近一次真实用量，加上其后消息的估算值（约 3 字节折 1 token）。
 - 保留尾部 `KeepRecentTokens`（默认 20000）的消息原文，且不让保留段以工具结果开头；其余前缀交给模型生成结构化检查点（`Goal / Verified Facts / Progress / Next Steps`），并附上 `<read-files>`、`<modified-files>` 两份文件清单。
 - 压缩结果是一条 `user` 消息，包在 `<summary>` 里，替换掉原前缀；系统提示词始终保留。
-- **目前没有任何调用方传入 `CompactionConfig`**（`ticketagent.RunOnce` 没传），所以压缩实际不会触发。要启用，需要在构造 `RunRequest` 时按模型档位的 `max_context` 填 `MaxContextTokens`。
+- 迁移和工单 Agent 已按模型档位的 `max_context` 传入 `CompactionConfig`（`ticketagent.RunOnce` 经 `opts.MaxContext`、`kbmigrator` 经 `req.MaxContextTokens`）；未传 `MaxContextTokens` 的调用方不会触发压缩。
 
 ## 4. 证据守卫（`runtime.ValidateConclusion`）
 
@@ -138,7 +138,7 @@ type Tool interface {
 | `TranscribeAudio` | `POST /audio/transcriptions` | multipart 上传，请求 `verbose_json` |
 | `OCRImage` | `POST /chat/completions` | 带 `image_url` 的视觉识别 |
 
-- `Chat` 不解析模型的推理内容字段，只取 `content` 与 `tool_calls`；HTTP 超时固定 120 秒；**没有重试、fallback、限流与用量落库**（`ModelProfile.Fallback` 没有被读取）。
+- `Chat` 不解析模型的推理内容字段，只取 `content` 与 `tool_calls`；HTTP 超时固定 120 秒；对 429 / 5xx 及网络错误最多重试 2 次，主档位失败后按 `ModelProfile.Fallback` 顺序降级；**没有限流与用量落库**。
 - `Redactor` 是预留的出站脱敏钩子，目前只有空实现。
 - 模型档位解析 `ResolveModel(role, projectModels, systemLLM)` 是四级继承：**Project 角色 > Project 默认 > 系统角色默认 > 系统全局默认**。档位名不存在或一路为空都返回错误。只支持 `dispatcher / ticket / curator / memory_reflect` 四个角色。
 - 档位与 provider 只在系统配置里定义；Project 的 `models` 只能填已有档位名或留空。

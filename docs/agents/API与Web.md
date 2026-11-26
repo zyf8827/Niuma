@@ -27,13 +27,17 @@
 | `GET /healthz` | 存活检查，不需要登录 |
 | `GET /auth/login-options` | 无需登录，只返回 LDAP 可用标志和演示账号提示标志 |
 | `POST /auth/login`、`POST /auth/logout` | 登录、登出。登录可传 `source=local\|ldap`，默认 `local` |
-| `POST /webhooks/dingtalk/{project_id}` | 钉钉机器人回调，不需要登录；目前只解析并打日志 |
+| `POST /webhooks/dingtalk/{project_id}` | 钉钉机器人回调，不需要登录；解析后按 `@`/归属分发到调度 Agent 或静默归入工单 |
 | `GET /me` | 当前用户 |
-| `GET /users`、`POST /users` | 超管读取账号列表或创建本地账号，密码只在创建请求中提交 |
+| `GET /users`、`POST /users` | 超管读取账号列表或创建本地账号，密码须 6 至 72 字节 |
+| `PUT /users/{id}`、`DELETE /users/{id}` | 超管编辑账号（姓名、角色、启停、钉钉 ID、重置密码）或删除账号；禁止自删/停用自己或最后一个管理员 |
 | `GET /projects`、`POST /projects` | 项目列表、创建（key 自动转大写） |
 | `GET /projects/{id}` | 项目详情，附 `resolved_models` |
 | `PUT /projects/{id}/profile` | 更新项目档案 `profile_md` |
-| `PUT /projects/{id}/agent-config` | **整体替换** `agent_config`；模型字段必须是系统已定义的档位名或留空，否则 400。Webhook 地址只写不回显，省略原字段时保留已有值 |
+| `PUT /projects/{id}/agent-config` | **整体替换** `agent_config`；模型字段必须是系统已定义且类型匹配的档位名或留空，否则 400。Webhook、外部源 `dsn` / `headers` 只写不回显，省略原字段时保留已有值 |
+| `POST /projects/{id}/external-sources/test` | 仅超管。测试项目外部知识源（MCP / 只读 SQL / 钉钉文档）连通性，返回 `ok` 与耗时 |
+| `GET /projects/{id}/repos` | 已登录可读。列出项目配置的代码仓库（含 `has_secret`，不含 `secret`） |
+| `POST /projects/{id}/repos`、`PUT`、`DELETE /projects/{id}/repos/{repo_id}` | 仅管理员。新增、更新、删除项目代码仓库；更新时 `secret` 留空保留原值，传 `clear_secret=true` 清除 |
 | `GET`、`PUT /projects/{id}/agent-memory/{role}` | 读取、人工编辑私有记忆（写 Git 提交与变更记录） |
 | `GET /projects/{id}/agent-memory/{role}/changes` | 记忆变更记录 |
 | `POST /projects/{id}/agent-memory/{role}/reflect` | 仅超管。同步反思当前项目最近 20 张工单，成功返回 `200`、`status=completed`、`git_commit` 与 `message`。无样本或记忆并发修改返回 `409` |
@@ -54,29 +58,36 @@
 | `GET /tickets/{id}/tech-assist/files` | 已登录即可。列出该工单 `tech_assist/` 下的普通文件，兼容旧文件名与 `file_<唯一ID>_原名`。不含目录、符号链接和其他非普通文件；目录不存在时 `items` 为空 |
 | `GET /tickets/{id}/tech-assist/file?name=` | 已登录即可。按单个文件名读取上述目录中的一个普通文件。txt、text、log、md、markdown、json、yaml、yml、csv、toml、ini、conf、cfg 以 `text/plain` 内联；png、jpeg、gif、webp 以内联光栅图返回。HTML、SVG 及其他类型仅以 `application/octet-stream` 附件下载，并设置 `X-Content-Type-Options: nosniff` 与 `Content-Security-Policy: sandbox`，避免活动内容同源内联。拒绝目录外路径、目录和符号链接。详情页文本预览最多读取前 256 KiB |
 | `POST /tickets/{id}/mark-fixed` | `{fixed_version, fix_ref, note_md, notify_reporter}`；`note_md` 会覆盖人工结论 |
+| `POST /tickets/{id}/relay-reply` | `{content}`；人工代发回复到原钉钉群会话（豁免 `OutboundGuard`）并写时间线 |
 | `PUT /tickets/{id}/human-conclusion` | 写人工结论 |
 | `GET /tickets/{id}/export` | 流式返回 zip（`ticket.json`、`README.md`、`timeline.jsonl`、`agent/`、`attachments/`） |
 | `GET /agent-runtime` | 已登录。按项目返回运行拓扑：钉钉 IM、Web 建单、调度 Agent，以及未关闭工单上的工单 Agent、知识库迁移、知识整理和记忆反思。状态来自工单、最近一次运行记录和迁移任务 |
+| `GET /live` | 已登录。SSE。工单、Agent 运行或知识库迁移写入提交后推送 `event: status`。缓冲满时改推 `kind=refresh`。心跳 15 秒并复查会话 |
 | `GET /tickets/{id}/agent/runs` | 工单的 Agent 运行记录 |
 | `GET /agent-runs/{id}/events` | 运行事件 |
 | `GET /agent-runs/{id}/stream` | SSE，回放已落库事件并订阅实时事件。知识库迁移与工单 Agent 都发布实时事件 |
 | `GET`、`PUT /system/ldap` | 管理员读取或应用 LDAP 设置。绑定密码仅可写，响应只返回是否已设置。保存即时生效，重启后读取启动配置 |
 | `GET`、`PUT /system/config`、`POST /system/config/reset` | 读写、重置系统配置（仅内存） |
+| `POST /system/models/test` | 仅超管。测试指定供应商与模型档位（含自定义 `params`）的连通性，返回耗时与结果 |
 | `GET`、`PUT /system/defaults` | 模型默认档位与沙箱镜像的简版读写 |
 | `POST /system/sandboxes/check` | `{image}` 可选；沙箱环境自检 |
 
 ## 4. 配置接口的语义
 
-- `PUT /system/config` 里 `media / sandbox / channel / harness / notify / retention` 是**整段替换**；`llm` 是逐字段合并，且 provider 的 `api_key` 留空时保留原值。调用方必须回传完整段落。
-- `api_key`、`session_secret` 与 SMTP 密码 永远不出现在响应里（`json:"-"`），`api_key_env` 可见。
-- `reset` 把 `server`、`database`、`storage` 之外的段落恢复为 `config.Default()`，全局 Embedding 档位及所属供应商配置保留。
-- Embedding 从启动配置 `llm.role_default_profiles.embedding` 读取。系统配置写入若改变该档位、模型、维度、供应商或 Base URL，返回 `409`。
+- `PUT /system/config` 里 `media / sandbox / channel / harness / notify / retention` 是**整段替换**；`llm` 是逐字段合并，provider 的 `api_key` 可写但不回显（留空保留原值，响应通过 `has_api_key` 表示是否已配置）。调用方必须回传完整段落。`server` 只接受 `public_base_url`：空字符串清空，省略该段则保留原值。地址须是 `http` 或 `https` 根地址，不能带账号、路径、参数或锚点，末尾斜杠会被去掉。
+- `api_key`、`session_secret` 与 SMTP 密码 永远不出现在响应里（`json:"-"`），`api_key_env` 可见。响应里的 `server` 只有 `public_base_url`。
+- `reset` 把 `server`、`database`、`storage` 之外的段落恢复为 `config.Default()`（默认仅预置对话大模型，其余多模态与向量能力默认留空）。`public_base_url` 属于 `server`，恢复默认时保留。
+- Embedding 允许在系统设置中修改或清空；若发生变更，接口返回 `embedding_changed: true` 与 `warnings` 提醒重建向量索引。
 - 修改只影响 `api.Server` 持有的那份配置，不落盘，也不通知其它组件。
 - 多数 handler 把 store 返回的任意错误都当成 404，数据库故障也会表现为 not found。
 
 ## 5. SSE（`api/sse.go`）
 
-`SSEBroker` 按 `run_id` 订阅；事件格式是 `id: <事件ID>`、`event: <类型>`、`data: <JSON>`。每个订阅的缓冲是 32 条，满了直接丢弃。两类 Agent 落库后调用 `Publish`。SSE 支持 `Last-Event-ID`，缓冲缺口从 Store 补齐，并在心跳时重新检查会话。
+有两条 SSE。
+
+`GET /live` 推送状态变化，不推每一步进度。`store.SetChangeNotifier` 在工单、Agent 运行、知识库迁移写入提交后调用；事件是 `event: status`，`data` 为 `{kind, project_id, ticket_id, run_id}`。`kind` 取 `ticket`、`run`、`kb_import`。订阅缓冲 8 条，满了丢掉一条并改发 `kind=refresh`，让客户端整页重拉。连接先发 `event: ready`。每 15 秒心跳并复查会话。
+
+`SSEBroker` 按 `run_id` 订阅运行步骤；事件格式是 `id: <事件ID>`、`event: <类型>`、`data: <JSON>`。每个订阅的缓冲是 32 条，满了直接丢弃。两类 Agent 落库后调用 `Publish`。SSE 支持 `Last-Event-ID`，缓冲缺口从 Store 补齐，并在心跳时重新检查会话。
 
 ## 6. Web 前端（`web/`）
 
@@ -88,11 +99,11 @@ web/src/
 ├── types/domain.ts        # 与 Go 结构体一一对应的类型（snake_case）
 ├── App.tsx                # QueryClient、路由表、AuthGate（未登录显示 LoginPage）
 ├── layouts/AppLayout.tsx  # 侧边栏加顶栏外壳
-├── components/TicketBadges.tsx
-└── pages/                 # Dashboard、AgentRuntime、Tickets、TicketDetail、Knowledge、Projects、SystemSettings、Login
+├── components/            # CodeEditor（CodeMirror 6）、AccountsPanel、ProjectReposPanel、kb/ProjectKBPanel、TicketBadges、LDAPSettingsButton
+└── pages/                 # Dashboard、AgentRuntime、Tickets、TicketDetail、Projects、ProjectDetail、SystemSettings、Login
 ```
 
-路由：`/`、`/agents`、`/tickets`、`/tickets/:id`、`/knowledge`、`/projects`、`/system`。
+路由：`/`、`/agents`、`/tickets`、`/tickets/:id`、`/projects`、`/projects/:projectId`、`/system`（`/knowledge` 重定向至 `/projects`）。
 
 约定：
 
@@ -103,7 +114,8 @@ web/src/
 - 样式只用 antd 组件与内联 `style={{}}`，没有 CSS 文件、CSS Modules 或 Tailwind；沿用这种方式，不引入新的样式方案。
 - 界面文案中文，全局 `ConfigProvider locale={zhCN}`。
 - `web/` 没有 ESLint / Prettier 配置，质量门禁只有 `tsc -b`（`noUnusedLocals` 与 `noUnusedParameters` 开启，未使用的变量会让构建失败）。
-- 工单详情在排查或运行期间刷新运行列表。最近一次运行进入 `running` 时订阅对应的 SSE。
+- 已登录页面通过 `GET /live` 在状态变化时刷新运行拓扑、工单列表和工单详情，不再定时轮询。工单详情在最近一次运行进入 `running` 时另订阅该运行的步骤 SSE。
+- 登录页的演示账号文案只在 Vite 开发服务器渲染，并且 `GET /auth/login-options` 的 `dev_seed` 为 true。生产构建会把这段文案编译掉。
 
 ### 内嵌构建
 

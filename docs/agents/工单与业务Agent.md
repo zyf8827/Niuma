@@ -52,7 +52,7 @@
 
 Web 建单、重开、交回 AI 和技术协助回复会将工单变化及时间线任务同时持久化。默认调度器每秒认领，单进程串行执行，运行上限 20 分钟。租约 21 分钟，同工单按顺序认领，旧租约不能确认后来重领的任务。重启后使用工单资料和最近 20 条时间线重新组装上下文。人工接管或工单版本变化会取消旧运行，旧版本无权提交状态变更。
 
-工具集（`BuildToolset`）包含下面 8 个，全部在主机侧执行；文件工具与媒体工具**没有**装进来：
+工具集（`BuildToolset`）包含下面 9 个内置工具（Web 工单执行器还会按条件额外装入沙箱文件工具、外部知识源与多模态工具）：
 
 | 工具 | 权限 | 让出 | 行为 |
 | --- | --- | --- | --- |
@@ -60,6 +60,7 @@ Web 建单、重开、交回 AI 和技术协助回复会将工单变化及时间
 | `kb_read` | 只读 | 否 | 按路径读完整条目 |
 | `ticket_search` | 只读 | 否 | 按字面关键词检索本项目其他已关闭工单，排除当前工单。默认 5 条、最多 10 条；编号、标题、摘要、结论和解决版本按字段截断。有人工结论时返回人工结论，否则返回 AI 结论摘要。不返回上报人联系方式、完整运行和私有技术材料。结果只是排查线索，不能当作结论证据 |
 | `ticket_note` | 改工单 | 否 | 写 `agent_note` 事件到时间线 |
+| `update_summary` | 改工单 | 否 | 更新工单摘要并写 `summary_updated` 事件到时间线 |
 | `request_info` | 改工单 | 是 | 迁往 `waiting_info`，写 `agent_report` 事件 |
 | `request_tech_assist` | 改工单 | 是 | 迁往 `waiting_tech_assist`，把问题写进 `tech_assist_prompt`，写 `tech_assist_requested` 事件 |
 | `submit_conclusion` | 改工单 | 是 | 先过证据守卫；`issue_kind` 为 `bug` / `enhancement` 迁往 `confirmed_issue`，否则迁往 `answered`；写 `conclusion_set` 事件 |
