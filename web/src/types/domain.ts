@@ -63,6 +63,11 @@ export interface ProjectAgentConfig {
     lookback_max_messages: number;
     allow_quick_answer: boolean;
     quick_answer_min_score: number;
+    max_steps_per_run: number;
+    max_tokens_per_run: number;
+    max_seconds_per_run: number;
+    debounce_seconds: number;
+    debounce_max_seconds: number;
     extra_prompt?: string;
   };
   ticket_agent: {
@@ -72,6 +77,11 @@ export interface ProjectAgentConfig {
     max_tokens_per_ticket: number;
     max_concurrent: number;
     extra_prompt?: string;
+  };
+  kb_migrator: {
+    max_steps_per_run: number;
+    max_tokens_per_run: number;
+    max_minutes_per_run: number;
   };
   correlation: {
     affinity_window_minutes: number;
@@ -106,6 +116,32 @@ export interface ProjectAgentConfig {
     notify_emails?: string;
   };
   external_sources?: ExternalSourceConfig[];
+  dingtalk_bot?: DingTalkBotConfig;
+  dingtalk_groups?: DingTalkGroupBinding[];
+}
+
+export interface DingTalkGroupBinding {
+  conversation_id: string;
+  name: string;
+  enabled: boolean;
+  trigger_keywords?: string[];
+}
+
+export interface DingTalkBotConfig {
+  enabled: boolean;
+  mode: 'http' | 'stream';
+  app_key: string;
+  app_secret?: string;
+  has_app_secret?: boolean;
+  robot_code?: string;
+}
+
+export interface DwsGroup {
+  conversation_id: string;
+  name: string;
+  owner?: string;
+  member_count?: number;
+  type?: string;
 }
 
 export interface ExternalSourceConfig {
@@ -165,6 +201,7 @@ export interface ModelTestResponse {
 export interface SystemConfigPayload {
   server: {
     public_base_url: string;
+    default_public_base_url?: string;
   };
   llm: {
     default_model_profile: string;
@@ -197,6 +234,11 @@ export interface SystemConfigPayload {
     max_global_concurrent_agents: number;
   };
   channel: {
+    dingtalk_bot_mode?: 'http' | 'stream';
+    dingtalk_app_key?: string;
+    dingtalk_app_secret?: string;
+    has_dingtalk_app_secret?: boolean;
+    dingtalk_robot_code?: string;
     dws_config_dir?: string;
     dingtalk_poll_interval_sec: number;
     mention_immediate_pull_timeout_sec: number;
@@ -334,6 +376,8 @@ export interface Ticket {
   fixed_at?: string;
   fixed_by?: string;
   conversation_id?: string;
+  source_channel?: 'web' | 'dingtalk' | string;
+  conversation_type?: 'group' | 'direct' | '' | string;
   reporter_name: string;
   assignee_name?: string;
   ai_conclusion?: Conclusion;
@@ -388,7 +432,29 @@ export interface AgentRuntimeNode {
   run_id?: string;
   run_status?: string;
   model?: string;
+  tokens_in?: number;
+  tokens_out?: number;
+  calls?: number;
   started_at?: string;
+}
+
+export interface ModelUsageTotals {
+  calls: number;
+  tokens_in: number;
+  tokens_out: number;
+}
+
+export interface ModelUsageRow {
+  key: string;
+  calls: number;
+  tokens_in: number;
+  tokens_out: number;
+}
+
+export interface ModelUsageReport {
+  totals: ModelUsageTotals;
+  models: ModelUsageRow[];
+  roles?: ModelUsageRow[];
 }
 
 export interface ProjectAgentRuntime {
@@ -512,4 +578,54 @@ export interface KBImportJob {
   created_at: string;
   started_at?: string;
   completed_at?: string;
+}
+
+export interface DingTalkStreamStatus {
+  mode: 'http' | 'stream' | string;
+  state: 'stopped' | 'connecting' | 'connected' | 'error' | string;
+  endpoint?: string;
+  connected_at?: string;
+  last_message_at?: string;
+  last_error?: string;
+  messages_received: number;
+}
+
+export interface DingTalkBotStatusResponse {
+  project_scoped?: boolean;
+  mode: 'http' | 'stream' | string;
+  app_key_configured: boolean;
+  secret_configured: boolean;
+  openapi_configured: boolean;
+  stream: DingTalkStreamStatus;
+}
+
+export interface DwsAuthStatus {
+  installed: boolean;
+  binary_path?: string;
+  version?: string;
+  config_dir: string;
+  authenticated: boolean;
+  profile?: string;
+  corp_name?: string;
+  corp_id?: string;
+  user_name?: string;
+  user_id?: string;
+  message?: string;
+  hint?: string;
+}
+
+export interface DwsLoginSession {
+  id: string;
+  status: 'starting' | 'waiting_user' | 'completed' | 'failed' | 'cancelled';
+  verification_url?: string;
+  user_code?: string;
+  output?: string;
+  error?: string;
+  started_at: string;
+  ended_at?: string;
+}
+
+export interface DwsStatusResponse {
+  status: DwsAuthStatus;
+  login_session?: DwsLoginSession | null;
 }

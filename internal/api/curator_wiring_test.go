@@ -20,7 +20,10 @@ import (
 func TestCurateClosedTicket_WritesKBAndSkipsQuickOrTimeout(t *testing.T) {
 	ctx := t.Context()
 	st := store.NewMemoryStore()
-	prj := &domain.Project{ID: "prj_curate", Key: "CUR", Name: "沉淀测试", Status: "active"}
+	prj := &domain.Project{
+		ID: "prj_curate", Key: "CUR", Name: "沉淀测试", Status: "active",
+		AgentConfig: domain.ProjectAgentConfig{Curator: domain.CuratorConfig{Enabled: true, LearnFromAutoClosed: true}},
+	}
 	if err := st.CreateProject(ctx, prj); err != nil {
 		t.Fatal(err)
 	}
@@ -102,5 +105,57 @@ func TestCurateClosedTicket_WritesKBAndSkipsQuickOrTimeout(t *testing.T) {
 	events, err := st.ListTicketEvents(ctx, normal.ID)
 	if err != nil || len(events) != 1 || events[0].Type != "kb_curated" {
 		t.Fatalf("expected kb_curated event, got %+v err=%v", events, err)
+	}
+}
+
+func TestCurateClosedTicket_HonorsEnabledAndAutoClosed(t *testing.T) {
+	ctx := t.Context()
+	st := store.NewMemoryStore()
+	prj := &domain.Project{
+		ID: "prj_off", Key: "OFF", Name: "关闭总结", Status: "active",
+		AgentConfig: domain.ProjectAgentConfig{Curator: domain.CuratorConfig{Enabled: false, LearnFromAutoClosed: false}},
+	}
+	if err := st.CreateProject(ctx, prj); err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	modelSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer modelSrv.Close()
+	sysCfg := config.Default()
+	sysCfg.Storage.DataDir = t.TempDir()
+	sysCfg.LLM.DefaultModelProfile = "test"
+	sysCfg.LLM.ModelProfiles["test"] = config.ModelProfile{Provider: "test", Model: "test"}
+	sysCfg.LLM.Providers["test"] = config.ProviderConfig{BaseURL: modelSrv.URL, APIKey: "secret-key"}
+	s := NewServer(sysCfg, st, auth.NewService(st), nil, builtin.NewService(sysCfg.Storage.DataDir), nil, slog.Default())
+	now := time.Now().UTC()
+	tk := &domain.Ticket{
+		ID: "tkt_off", ProjectID: prj.ID, Number: "OFF-1", Title: "不沉淀",
+		Status: domain.TicketStatusClosed, HandlingMode: domain.HandlingModeHuman,
+		Kind: "normal", Resolution: "manual", ClosedAt: &now, CreatedAt: now, UpdatedAt: now,
+	}
+	if err := st.CreateTicket(ctx, tk); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CurateClosedTicket(ctx, tk.ID); err != nil {
+		t.Fatal(err)
+	}
+	prj.AgentConfig.Curator.Enabled = true
+	if err := st.UpdateProject(ctx, prj); err != nil {
+		t.Fatal(err)
+	}
+	tk.ID = "tkt_auto"
+	tk.Number = "OFF-2"
+	tk.Resolution = "auto_closed"
+	if err := st.CreateTicket(ctx, tk); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CurateClosedTicket(ctx, tk.ID); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("curator ran %d times", calls.Load())
 	}
 }

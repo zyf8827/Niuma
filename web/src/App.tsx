@@ -60,7 +60,43 @@ function AuthGate() {
 
 export default function App() {
   return (
-    <ConfigProvider locale={zhCN}>
+    <ConfigProvider
+      locale={zhCN}
+      theme={{
+        token: {
+          colorPrimary: '#4f46e5',
+          colorInfo: '#4f46e5',
+          colorBgLayout: '#f4f6fa',
+          colorBgContainer: '#ffffff',
+          colorBorderSecondary: '#e5e9f2',
+          colorText: '#0f172a',
+          colorTextSecondary: '#475569',
+          borderRadius: 10,
+          borderRadiusLG: 12,
+          fontFamily:
+            "'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif",
+        },
+        components: {
+          Card: {
+            headerBg: 'transparent',
+            boxShadowTertiary: '0 1px 2px rgba(15, 23, 42, 0.04), 0 4px 12px rgba(15, 23, 42, 0.03)',
+          },
+          Menu: {
+            itemBg: 'transparent',
+            itemColor: '#475569',
+            itemHoverBg: '#f1f5f9',
+            itemHoverColor: '#0f172a',
+            itemSelectedBg: '#eef2ff',
+            itemSelectedColor: '#4338ca',
+            itemBorderRadius: 8,
+          },
+          Table: {
+            headerBg: '#f8fafc',
+            headerColor: '#475569',
+          },
+        },
+      }}
+    >
       <QueryClientProvider client={queryClient}>
         <BrowserRouter>
           <AuthGate />

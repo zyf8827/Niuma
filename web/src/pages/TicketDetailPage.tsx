@@ -20,6 +20,7 @@ import {
   Modal,
   Row,
   Space,
+  Tabs,
   Tag,
   Timeline,
   Typography,
@@ -28,9 +29,10 @@ import {
 } from 'antd';
 import type { UploadFile } from 'antd/es/upload/interface';
 import { useEffect, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
 import { api } from '../api/client';
 import { CodeEditor } from '../components/CodeEditor';
+import { ModelUsagePanel } from '../components/ModelUsagePanel';
 import { HandlingModeTag, IssueKindTag, TicketStatusTag } from '../components/TicketBadges';
 import type { AgentEvent } from '../types/domain';
 
@@ -40,8 +42,31 @@ function formatFileSize(size: number): string {
   return `${(size / 1024 / 1024).toFixed(1)} MB`;
 }
 
+function summarizeTimelinePayload(type: string, raw: unknown): string | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const p = raw as Record<string, unknown>;
+  if (type === 'status_changed' && typeof p.to === 'string') {
+    return `状态变更为 ${p.to}${typeof p.reason === 'string' && p.reason ? ` · ${p.reason}` : ''}`;
+  }
+  if (type === 'im_message' && typeof p.text === 'string') {
+    const sender = typeof p.sender_name === 'string' && p.sender_name ? `${p.sender_name}: ` : '';
+    return `${sender}${p.text}`;
+  }
+  if (type === 'human_relay_sent' && typeof p.content === 'string') {
+    return `代发回复：${p.content}`;
+  }
+  if (type === 'tech_assist_requested' && Array.isArray(p.questions) && p.questions.length > 0) {
+    return String(p.questions[0]);
+  }
+  if (type === 'agent_budget_exhausted' && typeof p.message === 'string') {
+    return p.message;
+  }
+  return null;
+}
+
 export function TicketDetailPage() {
   const { id = '' } = useParams();
+  const navigate = useNavigate();
   const qc = useQueryClient();
   const [assistText, setAssistText] = useState('');
   const [assistFiles, setAssistFiles] = useState<UploadFile[]>([]);
@@ -111,6 +136,7 @@ export function TicketDetailPage() {
     qc.invalidateQueries({ queryKey: ['ticket', id] });
     qc.invalidateQueries({ queryKey: ['ticket-timeline', id] });
     qc.invalidateQueries({ queryKey: ['ticket-runs', id] });
+    qc.invalidateQueries({ queryKey: ['ticket-model-usage', id] });
     qc.invalidateQueries({ queryKey: ['ticket-tech-assist-files', id] });
     qc.invalidateQueries({ queryKey: ['ticket-tech-assist-text', id] });
     qc.invalidateQueries({ queryKey: ['tickets'] });
@@ -154,7 +180,7 @@ export function TicketDetailPage() {
   const relayMut = useMutation({
     mutationFn: (content: string) => api.relayTicketReply(id, content),
     onSuccess: () => {
-      message.success('已代发到钉钉群');
+      message.success(ticket?.conversation_type === 'direct' ? '已代发到钉钉单聊' : '已代发到钉钉群');
       setRelayModalOpen(false);
       relayForm.resetFields();
       refreshAll();
@@ -164,22 +190,47 @@ export function TicketDetailPage() {
 
   if (!ticket) return <Card loading />;
 
+  const sourceTag =
+    ticket.source_channel === 'dingtalk' || (!!ticket.conversation_id && ticket.source_channel !== 'web') ? (
+      ticket.conversation_type === 'direct' ? (
+        <Tag color="purple">钉钉单聊</Tag>
+      ) : (
+        <Tag color="blue">钉钉群聊</Tag>
+      )
+    ) : (
+      <Tag>Web</Tag>
+    );
+
+  const timelineItems = timeline?.items ?? [];
+  const assistFilesItems = assistFileList?.items ?? [];
+  const runItems = runs?.items ?? [];
+  const fileCount = assistFilesItems.length;
+
   return (
     <Space direction="vertical" size={16} style={{ width: '100%' }}>
       <Card>
-        <Row justify="space-between" align="middle">
-          <Col>
-            <Space wrap>
+        <Row justify="space-between" align="middle" gutter={[12, 12]}>
+          <Col xs={24} lg={15}>
+            <Space direction="vertical" size={6} style={{ width: '100%' }}>
+              <Space wrap size={6}>
+                <Button size="small" onClick={() => navigate('/tickets')}>
+                  工单列表
+                </Button>
+                <Typography.Text strong style={{ color: '#4f46e5', fontSize: 15 }}>
+                  {ticket.number}
+                </Typography.Text>
+                <TicketStatusTag status={ticket.status} />
+                <HandlingModeTag mode={ticket.handling_mode} />
+                <IssueKindTag kind={ticket.issue_kind} />
+                {sourceTag}
+              </Space>
               <Typography.Title level={4} style={{ margin: 0 }}>
-                {ticket.number} · {ticket.title}
+                {ticket.title}
               </Typography.Title>
-              <TicketStatusTag status={ticket.status} />
-              <HandlingModeTag mode={ticket.handling_mode} />
-              <IssueKindTag kind={ticket.issue_kind} />
             </Space>
           </Col>
-          <Col>
-            <Space>
+          <Col xs={24} lg={9} style={{ display: 'flex', justifyContent: 'flex-end' }}>
+            <Space wrap>
               {ticket.handling_mode === 'ai' && ticket.status !== 'closed' && (
                 <Button
                   danger
@@ -197,7 +248,7 @@ export function TicketDetailPage() {
               )}
               {ticket.conversation_id && (
                 <Button icon={<SendOutlined />} onClick={() => setRelayModalOpen(true)}>
-                  代发回复到钉钉群
+                  {ticket.conversation_type === 'direct' ? '代发回复到钉钉单聊' : '代发回复到钉钉群'}
                 </Button>
               )}
               {ticket.status !== 'closed' ? (
@@ -214,130 +265,18 @@ export function TicketDetailPage() {
       </Card>
 
       {ticket.handling_mode === 'human' && (
-        <Alert
-          type="warning"
-          showIcon
-          message="当前工单由人工处理，自动回复已停止。之后的消息仍会保存。"
-        />
+        <Alert type="warning" showIcon message="当前工单由人工处理，自动回复已停止。之后的新消息仍会记录在时间线中。" />
       )}
 
-      <Row gutter={16} align="top">
-        {/* 左栏：时间线与技术协助 */}
-        <Col span={9}>
+      <Row gutter={[16, 16]} align="top">
+        <Col xs={24} xl={16}>
           <Space direction="vertical" size={16} style={{ width: '100%' }}>
-            {ticket.handling_mode === 'ai' && ticket.status !== 'closed' && (
-              <Card
-                title="技术协助区"
-                styles={{ header: { background: ticket.status === 'waiting_tech_assist' ? '#f9f0ff' : undefined } }}
-              >
-                {ticket.tech_assist_prompt && (
-                  <Alert
-                    type="info"
-                    showIcon
-                    message="请补充以下信息"
-                    description={ticket.tech_assist_prompt}
-                    style={{ marginBottom: 12 }}
-                  />
-                )}
-                <CodeEditor
-                  value={assistText}
-                  onChange={setAssistText}
-                  placeholder="补充说明、排查结论或配置，仅内部可见"
-                />
-                <div style={{ marginTop: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <Upload
-                    multiple
-                    beforeUpload={() => false}
-                    fileList={assistFiles}
-                    onChange={({ fileList }) => setAssistFiles(fileList)}
-                  >
-                    <Button icon={<UploadOutlined />}>上传日志、配置或截图</Button>
-                  </Upload>
-                  <Button
-                    type="primary"
-                    icon={<SendOutlined />}
-                    loading={assistMut.isPending}
-                    onClick={() => assistMut.mutate()}
-                  >
-                    提交并继续排查
-                  </Button>
-                </div>
-              </Card>
-            )}
-
-            <Card title="技术协助文件">
-              {assistFileError instanceof Error ? (
-                <Typography.Text type="danger">{assistFileError.message}</Typography.Text>
-              ) : assistFilesLoading ? (
-                <Typography.Text type="secondary">正在读取协助文件…</Typography.Text>
-              ) : (assistFileList?.items ?? []).length === 0 ? (
-                <Typography.Text type="secondary">暂无技术协助文件</Typography.Text>
-              ) : (
-                <Space direction="vertical" size={12} style={{ width: '100%' }}>
-                  {assistFileList?.items.map((file) => (
-                    <div key={file.name}>
-                      <Space wrap>
-                        <Typography.Text style={{ wordBreak: 'break-all' }}>{file.name}</Typography.Text>
-                        <Typography.Text type="secondary">{formatFileSize(file.size)}</Typography.Text>
-                        {file.preview === 'text' && (
-                          <Button size="small" onClick={() => setTextPreviewName((current) => (current === file.name ? '' : file.name))}>
-                            {textPreviewName === file.name ? '收起' : '预览'}
-                          </Button>
-                        )}
-                        <Button size="small" icon={<DownloadOutlined />} href={api.techAssistFileURL(id, file.name)} download={file.name}>
-                          下载
-                        </Button>
-                      </Space>
-                      {file.preview === 'image' && (
-                        <img
-                          alt={file.name}
-                          loading="lazy"
-                          src={api.techAssistFileURL(id, file.name)}
-                          style={{ display: 'block', maxWidth: '100%', maxHeight: 360, marginTop: 8, objectFit: 'contain' }}
-                        />
-                      )}
-                      {file.name === textPreviewName && file.preview === 'text' && (
-                        textPreview.isFetching ? (
-                          <Typography.Text type="secondary">正在加载预览…</Typography.Text>
-                        ) : textPreview.error instanceof Error ? (
-                          <Typography.Text type="danger">{textPreview.error.message}</Typography.Text>
-                        ) : (
-                          <pre style={{ fontSize: 12, background: '#fafafa', padding: 8, borderRadius: 6, marginTop: 8, overflowX: 'auto', whiteSpace: 'pre-wrap' }}>
-                            {textPreview.data}
-                          </pre>
-                        )
-                      )}
-                    </div>
-                  ))}
-                </Space>
-              )}
-            </Card>
-
-            <Card title="工单时间线">
-              <Timeline
-                items={(timeline?.items ?? []).map((ev) => ({
-                  children: (
-                    <div>
-                      <Space>
-                        <Tag>{ev.type}</Tag>
-                        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                          {ev.actor}
-                        </Typography.Text>
-                      </Space>
-                      <pre style={{ fontSize: 12, background: '#fafafa', padding: 8, borderRadius: 6, marginTop: 4, overflowX: 'auto' }}>
-                        {JSON.stringify(ev.payload, null, 2)}
-                      </pre>
-                    </div>
-                  ),
-                }))}
+            <Card title="模型消耗">
+              <ModelUsagePanel
+                ticketId={id}
+                footnote="只统计这张工单的工单 Agent。调度 Agent 的消耗记在系统设置的模型用量里，不记在工单上。"
               />
             </Card>
-          </Space>
-        </Col>
-
-        {/* 中栏：结论与执行记录 */}
-        <Col span={9}>
-          <Space direction="vertical" size={16} style={{ width: '100%' }}>
             {ticket.ai_conclusion && (
               <Card title="结论与证据">
                 <Alert
@@ -345,62 +284,242 @@ export function TicketDetailPage() {
                   showIcon
                   message="给提问人的回复"
                   description={ticket.ai_conclusion.user_advice}
-                  style={{ marginBottom: 12 }}
+                  style={{ marginBottom: 14 }}
                 />
-                <Divider style={{ margin: '12px 0' }} />
                 <Typography.Text strong>技术说明</Typography.Text>
                 <Typography.Paragraph style={{ marginTop: 4 }}>{ticket.ai_conclusion.root_cause}</Typography.Paragraph>
-                <Typography.Text strong>证据（{ticket.ai_conclusion.evidence.length} 条）</Typography.Text>
-                <ul style={{ paddingLeft: 18, marginTop: 6 }}>
-                  {ticket.ai_conclusion.evidence.map((e, idx) => (
-                    <li key={idx} style={{ marginBottom: 4 }}>
-                      <Tag>{e.type}</Tag>
-                      {e.repo && <code>{e.repo}/{e.path}:{e.lines}@{e.commit}</code>}
-                      {e.file_id && <code>file:{e.file_id} ({e.lines})</code>}
-                      {e.excerpt && <div style={{ color: '#595959', fontSize: 12 }}>{e.excerpt}</div>}
+                <Typography.Text strong>证据（{ticket.ai_conclusion.evidence?.length ?? 0} 条）</Typography.Text>
+                <ul style={{ paddingLeft: 18, marginTop: 6, marginBottom: 0 }}>
+                  {(ticket.ai_conclusion.evidence ?? []).map((e, idx) => (
+                    <li key={idx} style={{ marginBottom: 6 }}>
+                      <Space wrap size={6}>
+                        <Tag>{e.type}</Tag>
+                        {e.repo && (
+                          <Tag className="mendora-tag-wrap" color="default">
+                            {e.repo}/{e.path}:{e.lines}@{e.commit}
+                          </Tag>
+                        )}
+                        {e.file_id && <Tag className="mendora-tag-wrap">file:{e.file_id} ({e.lines})</Tag>}
+                      </Space>
+                      {e.excerpt && (
+                        <div style={{ color: 'var(--mendora-muted)', fontSize: 12, marginTop: 2 }}>{e.excerpt}</div>
+                      )}
                     </li>
                   ))}
                 </ul>
               </Card>
             )}
 
-            <Card title={<Space><RobotOutlined /><span>执行记录</span></Space>}>
-              {(runs?.items ?? []).length === 0 ? (
-                <Typography.Text type="secondary">暂无执行记录</Typography.Text>
-              ) : (
-                <Space direction="vertical" style={{ width: '100%' }}>
-                  {runs?.items.map((r) => (
-                    <div key={r.id} style={{ padding: 8, background: '#fafafa', borderRadius: 6 }}>
-                      <Space wrap>
-                        <Tag color="blue">{r.role}</Tag>
-                        <Typography.Text code>{r.model}</Typography.Text>
-                        <Tag>{r.status}</Tag>
-                        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                          Tokens: {r.tokens_in} / {r.tokens_out}
-                        </Typography.Text>
+            <Card>
+              <Tabs
+                defaultActiveKey="assist"
+                items={[
+                  {
+                    key: 'assist',
+                    label: `协作与附件${fileCount > 0 ? ` (${fileCount})` : ''}`,
+                    children: (
+                      <Space direction="vertical" size={16} style={{ width: '100%' }}>
+                        {ticket.handling_mode === 'ai' && ticket.status !== 'closed' && (
+                          <div>
+                            {ticket.tech_assist_prompt && (
+                              <Alert
+                                type="info"
+                                showIcon
+                                message="请补充以下信息"
+                                description={ticket.tech_assist_prompt}
+                                style={{ marginBottom: 12 }}
+                              />
+                            )}
+                            <CodeEditor
+                              value={assistText}
+                              onChange={setAssistText}
+                              placeholder="补充说明、排查结论或配置，仅内部可见"
+                            />
+                            <div
+                              style={{
+                                marginTop: 12,
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                                gap: 10,
+                                flexWrap: 'wrap',
+                              }}
+                            >
+                              <Upload
+                                multiple
+                                beforeUpload={() => false}
+                                fileList={assistFiles}
+                                onChange={({ fileList }) => setAssistFiles(fileList)}
+                              >
+                                <Button icon={<UploadOutlined />}>上传日志、配置或截图</Button>
+                              </Upload>
+                              <Button
+                                type="primary"
+                                icon={<SendOutlined />}
+                                loading={assistMut.isPending}
+                                onClick={() => assistMut.mutate()}
+                              >
+                                提交并继续排查
+                              </Button>
+                            </div>
+                          </div>
+                        )}
+
+                        <div>
+                          <Typography.Text strong style={{ display: 'block', marginBottom: 8 }}>
+                            技术协助文件
+                          </Typography.Text>
+                          {assistFileError instanceof Error ? (
+                            <Typography.Text type="danger">{assistFileError.message}</Typography.Text>
+                          ) : assistFilesLoading ? (
+                            <Typography.Text type="secondary">正在读取协助文件…</Typography.Text>
+                          ) : fileCount === 0 ? (
+                            <Typography.Text type="secondary">暂无技术协助文件</Typography.Text>
+                          ) : (
+                            <Space direction="vertical" size={12} style={{ width: '100%' }}>
+                              {assistFilesItems.map((file) => (
+                                <div
+                                  key={file.name}
+                                  style={{
+                                    padding: 10,
+                                    border: '1px solid var(--mendora-border)',
+                                    borderRadius: 8,
+                                    background: 'var(--mendora-surface-subtle)',
+                                  }}
+                                >
+                                  <Space wrap>
+                                    <Typography.Text style={{ wordBreak: 'break-all' }}>{file.name}</Typography.Text>
+                                    <Typography.Text type="secondary">{formatFileSize(file.size)}</Typography.Text>
+                                    {file.preview === 'text' && (
+                                      <Button
+                                        size="small"
+                                        onClick={() =>
+                                          setTextPreviewName((current) => (current === file.name ? '' : file.name))
+                                        }
+                                      >
+                                        {textPreviewName === file.name ? '收起' : '预览'}
+                                      </Button>
+                                    )}
+                                    <Button
+                                      size="small"
+                                      icon={<DownloadOutlined />}
+                                      href={api.techAssistFileURL(id, file.name)}
+                                      download={file.name}
+                                    >
+                                      下载
+                                    </Button>
+                                  </Space>
+                                  {file.preview === 'image' && (
+                                    <img
+                                      alt={file.name}
+                                      loading="lazy"
+                                      src={api.techAssistFileURL(id, file.name)}
+                                      style={{ display: 'block', maxWidth: '100%', maxHeight: 360, marginTop: 8, objectFit: 'contain' }}
+                                    />
+                                  )}
+                                  {file.name === textPreviewName && file.preview === 'text' && (
+                                    textPreview.isFetching ? (
+                                      <Typography.Text type="secondary">正在加载预览…</Typography.Text>
+                                    ) : textPreview.error instanceof Error ? (
+                                      <Typography.Text type="danger">{textPreview.error.message}</Typography.Text>
+                                    ) : (
+                                      <pre className="mendora-json-pre">{textPreview.data}</pre>
+                                    )
+                                  )}
+                                </div>
+                              ))}
+                            </Space>
+                          )}
+                        </div>
                       </Space>
-                    </div>
-                  ))}
-                  {displayedEvents.map((ev) => (
-                    <div key={ev.id} style={{ borderLeft: '3px solid #1677ff', paddingLeft: 10 }}>
-                      <Typography.Text strong style={{ fontSize: 12 }}>
-                        #{ev.seq} {ev.type}
-                      </Typography.Text>
-                      <pre style={{ fontSize: 11, margin: '4px 0', background: '#f5f5f5', padding: 6, overflowX: 'auto' }}>
-                        {JSON.stringify(ev.payload, null, 2)}
-                      </pre>
-                    </div>
-                  ))}
-                </Space>
-              )}
+                    ),
+                  },
+                  {
+                    key: 'timeline',
+                    label: `工单时间线 (${timelineItems.length})`,
+                    children:
+                      timelineItems.length === 0 ? (
+                        <Typography.Text type="secondary">暂无时间线记录</Typography.Text>
+                      ) : (
+                        <Timeline
+                          items={timelineItems.map((ev) => {
+                            const summaryText = summarizeTimelinePayload(ev.type, ev.payload);
+                            return {
+                              children: (
+                                <div>
+                                  <Space wrap size={6}>
+                                    <Tag color="geekblue">{ev.type}</Tag>
+                                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                                      {ev.actor}
+                                    </Typography.Text>
+                                  </Space>
+                                  {summaryText && (
+                                    <Typography.Paragraph style={{ margin: '6px 0 4px', fontSize: 13 }}>
+                                      {summaryText}
+                                    </Typography.Paragraph>
+                                  )}
+                                  <pre className="mendora-json-pre">{JSON.stringify(ev.payload, null, 2)}</pre>
+                                </div>
+                              ),
+                            };
+                          })}
+                        />
+                      ),
+                  },
+                  {
+                    key: 'runs',
+                    label: (
+                      <Space size={4}>
+                        <RobotOutlined />
+                        <span>执行记录 ({runItems.length})</span>
+                      </Space>
+                    ),
+                    children:
+                      runItems.length === 0 ? (
+                        <Typography.Text type="secondary">暂无 Agent 执行记录</Typography.Text>
+                      ) : (
+                        <Space direction="vertical" size={12} style={{ width: '100%' }}>
+                          {runItems.map((r) => (
+                            <div
+                              key={r.id}
+                              style={{
+                                padding: '10px 12px',
+                                background: 'var(--mendora-surface-subtle)',
+                                border: '1px solid var(--mendora-border)',
+                                borderRadius: 8,
+                              }}
+                            >
+                              <Space wrap>
+                                <Tag color="blue">{r.role}</Tag>
+                                <Typography.Text code>{r.model}</Typography.Text>
+                                <Tag>{r.status}</Tag>
+                                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                                  Tokens: {r.tokens_in} / {r.tokens_out}
+                                </Typography.Text>
+                              </Space>
+                            </div>
+                          ))}
+                          {displayedEvents.map((ev) => (
+                            <div key={ev.id} style={{ borderLeft: '3px solid #4f46e5', paddingLeft: 10 }}>
+                              <Typography.Text strong style={{ fontSize: 12 }}>
+                                #{ev.seq} {ev.type}
+                              </Typography.Text>
+                              <pre className="mendora-json-pre">{JSON.stringify(ev.payload, null, 2)}</pre>
+                            </div>
+                          ))}
+                        </Space>
+                      ),
+                  },
+                ]}
+              />
             </Card>
           </Space>
         </Col>
 
-        {/* 右栏：工单属性 */}
-        <Col span={6}>
+        <Col xs={24} xl={8}>
           <Card title="工单属性">
             <Descriptions column={1} size="small">
+              <Descriptions.Item label="来源渠道">{sourceTag}</Descriptions.Item>
               <Descriptions.Item label="上报人">{ticket.reporter_name || '-'}</Descriptions.Item>
               <Descriptions.Item label="优先级">{ticket.priority}</Descriptions.Item>
               <Descriptions.Item label="分类">{ticket.category}</Descriptions.Item>
@@ -412,14 +531,16 @@ export function TicketDetailPage() {
             {ticket.repo_snapshots && ticket.repo_snapshots.length > 0 && (
               <>
                 <Divider style={{ margin: '12px 0' }} />
-                <Typography.Text strong>建单时的代码版本</Typography.Text>
-                <div style={{ marginTop: 6 }}>
+                <Typography.Text strong style={{ display: 'block', marginBottom: 8 }}>
+                  建单时的代码版本
+                </Typography.Text>
+                <Space direction="vertical" size={6} style={{ width: '100%' }}>
                   {ticket.repo_snapshots.map((s, i) => (
-                    <Tag key={i} style={{ marginBottom: 4 }}>
+                    <Tag key={i} className="mendora-tag-wrap" style={{ marginInlineEnd: 0 }}>
                       {s.repo_name} ({s.branch}@{s.commit_sha})
                     </Tag>
                   ))}
-                </div>
+                </Space>
               </>
             )}
           </Card>
@@ -450,15 +571,22 @@ export function TicketDetailPage() {
       </Modal>
 
       <Modal
-        title="代发回复到钉钉群"
+        title={ticket.conversation_type === 'direct' ? '代发回复到钉钉单聊' : '代发回复到钉钉群'}
         open={relayModalOpen}
         onCancel={() => setRelayModalOpen(false)}
         onOk={() => relayForm.submit()}
         confirmLoading={relayMut.isPending}
       >
         <Form form={relayForm} layout="vertical" onFinish={(v: { content: string }) => relayMut.mutate(v.content)}>
-          <Form.Item name="content" label="回复内容" rules={[{ required: true, message: '请输入要代发到钉钉群的内容' }]}>
-            <Input.TextArea rows={4} placeholder="面向群内提问人的说明或处理进展" />
+          <Form.Item
+            name="content"
+            label="回复内容"
+            rules={[{ required: true, message: ticket.conversation_type === 'direct' ? '请输入要代发给提问人单聊的内容' : '请输入要代发到钉钉群的内容' }]}
+          >
+            <Input.TextArea
+              rows={4}
+              placeholder={ticket.conversation_type === 'direct' ? '面向提问人的单聊回复或处理进展' : '面向群内提问人的说明或处理进展'}
+            />
           </Form.Item>
         </Form>
       </Modal>

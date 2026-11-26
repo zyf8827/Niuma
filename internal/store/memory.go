@@ -30,6 +30,7 @@ type MemoryStore struct {
 	ticketEvents  map[string][]*domain.TicketEvent
 	agentRuns     map[string]*domain.AgentRun
 	agentEvents   map[string][]*domain.AgentEvent
+	llmCalls      []*domain.LLMCall
 	memoryChanges []*domain.AgentMemoryChange
 	kbImportJobs  map[string]*domain.KBImportJob
 	changes       changeBus
@@ -438,6 +439,27 @@ func (m *MemoryStore) ListAgentEvents(_ context.Context, runID string) ([]*domai
 	return out, nil
 }
 
+func (m *MemoryStore) AppendLLMCall(_ context.Context, c *domain.LLMCall) error {
+	m.mu.Lock()
+	cp := *c
+	m.llmCalls = append(m.llmCalls, &cp)
+	m.mu.Unlock()
+	m.changes.emit(Change{Kind: "run", ProjectID: c.ProjectID, TicketID: c.TicketID, RunID: c.RunID})
+	return nil
+}
+
+// shortcut: every call is loaded to aggregate; switch to grouped queries when this list gets large.
+func (m *MemoryStore) ListLLMCalls(_ context.Context) ([]*domain.LLMCall, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]*domain.LLMCall, len(m.llmCalls))
+	for i, c := range m.llmCalls {
+		cp := *c
+		out[i] = &cp
+	}
+	return out, nil
+}
+
 func (m *MemoryStore) RecordMemoryChange(_ context.Context, c *domain.AgentMemoryChange) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -556,6 +578,18 @@ func (m *MemoryStore) ClaimTicketAgentEvent(_ context.Context, now, until time.T
 	m.agentLeases[next.ID] = ticketAgentLease{token: token, until: until}
 	cp := *next
 	return &cp, nil
+}
+
+func (m *MemoryStore) RenewTicketAgentLease(_ context.Context, id, token string, until time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	lease := m.agentLeases[id]
+	if lease.token == "" || lease.token != token || lease.done {
+		return ErrConflict
+	}
+	lease.until = until
+	m.agentLeases[id] = lease
+	return nil
 }
 
 func (m *MemoryStore) CompleteTicketAgentEvent(_ context.Context, id, token string) error {

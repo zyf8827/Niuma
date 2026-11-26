@@ -1,4 +1,4 @@
-import { BookOutlined, CodeOutlined, PlusOutlined, ProfileOutlined, SettingOutlined } from '@ant-design/icons';
+import { ApiOutlined, BookOutlined, CodeOutlined, PlusOutlined, ProfileOutlined, SettingOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button, Card, Col, Empty, Form, Input, Modal, Row, Space, Tag, Typography, message } from 'antd';
 import { useState } from 'react';
@@ -53,24 +53,20 @@ export function ProjectsPage() {
   return (
     <Space direction="vertical" size={16} style={{ width: '100%' }}>
       <Card size="small">
-        <Row justify="space-between" align="middle" gutter={[12, 12]}>
-          <Col flex="auto">
-            <Input.Search
-              allowClear
-              style={{ maxWidth: 340 }}
-              placeholder="搜索项目名称、代号或描述"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
-          </Col>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+          <Input.Search
+            allowClear
+            style={{ flex: '1 1 240px', maxWidth: 360 }}
+            placeholder="搜索项目名称、代号或描述"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
           {isSuperAdmin && (
-            <Col>
-              <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
-                新建项目
-              </Button>
-            </Col>
+            <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
+              新建项目
+            </Button>
           )}
-        </Row>
+        </div>
       </Card>
 
       {isLoading ? (
@@ -84,64 +80,94 @@ export function ProjectsPage() {
           {filtered.map((p) => {
             const pTickets = allTickets.filter((t) => t.project_id === p.id);
             const openCount = pTickets.filter((t) => t.status !== 'closed').length;
+            const hasBot = Boolean(p.agent_config?.dingtalk_bot?.enabled);
             return (
               <Col key={p.id} xs={24} md={12} xl={8}>
                 <Card
                   hoverable
+                  className="mendora-card-hover"
+                  style={{ height: '100%', display: 'flex', flexDirection: 'column' }}
+                  styles={{ body: { flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'space-between' } }}
                   onClick={() => navigate(`/projects/${p.id}`)}
                   title={
-                    <Space>
-                      <Tag color="blue">{p.key}</Tag>
+                    <Space size={8} wrap>
+                      <Tag color="geekblue" style={{ marginInlineEnd: 0, fontWeight: 600 }}>
+                        {p.key}
+                      </Tag>
                       <Typography.Text strong>{p.name}</Typography.Text>
                     </Space>
                   }
-                  extra={p.status !== 'active' ? <Tag>已归档</Tag> : <Tag color="green">活跃</Tag>}
-                  actions={[
-                    <span
-                      key="tickets"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        navigate(`/projects/${p.id}?tab=tickets`);
-                      }}
-                    >
-                      <ProfileOutlined /> 工单 ({openCount}/{pTickets.length})
-                    </span>,
-                    <span
-                      key="kb"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        navigate(`/projects/${p.id}?tab=knowledge`);
-                      }}
-                    >
-                      <BookOutlined /> 知识库
-                    </span>,
-                    <span
-                      key="repos"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        navigate(`/projects/${p.id}?tab=repos`);
-                      }}
-                    >
-                      <CodeOutlined /> 代码仓库
-                    </span>,
-                    <span
-                      key="config"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        navigate(`/projects/${p.id}?tab=config`);
-                      }}
-                    >
-                      <SettingOutlined /> 配置
-                    </span>,
-                  ]}
+                  extra={
+                    <Space size={4}>
+                      {hasBot && <Tag color="blue">钉钉机器人</Tag>}
+                      {p.status !== 'active' ? <Tag>已归档</Tag> : <Tag color="green">活跃</Tag>}
+                    </Space>
+                  }
                 >
                   <Typography.Paragraph
                     type="secondary"
                     ellipsis={{ rows: 2 }}
-                    style={{ minHeight: 44, marginBottom: 0 }}
+                    style={{ minHeight: 44, marginBottom: 14, flex: 1 }}
                   >
                     {p.description || '暂无项目描述'}
                   </Typography.Paragraph>
+
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      gap: 6,
+                      paddingTop: 12,
+                      borderTop: '1px solid var(--mendora-border)',
+                    }}
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <Button
+                      size="small"
+                      type="text"
+                      icon={<ProfileOutlined />}
+                      style={{ whiteSpace: 'nowrap' }}
+                      onClick={() => navigate(`/projects/${p.id}?tab=tickets`)}
+                    >
+                      工单 {openCount}/{pTickets.length}
+                    </Button>
+                    <Button
+                      size="small"
+                      type="text"
+                      icon={<BookOutlined />}
+                      style={{ whiteSpace: 'nowrap' }}
+                      onClick={() => navigate(`/projects/${p.id}?tab=knowledge`)}
+                    >
+                      知识库
+                    </Button>
+                    <Button
+                      size="small"
+                      type="text"
+                      icon={<CodeOutlined />}
+                      style={{ whiteSpace: 'nowrap' }}
+                      onClick={() => navigate(`/projects/${p.id}?tab=repos`)}
+                    >
+                      代码库
+                    </Button>
+                    <Button
+                      size="small"
+                      type="text"
+                      icon={<ApiOutlined />}
+                      style={{ whiteSpace: 'nowrap' }}
+                      onClick={() => navigate(`/projects/${p.id}?tab=dingtalk`)}
+                    >
+                      钉钉
+                    </Button>
+                    <Button
+                      size="small"
+                      type="text"
+                      icon={<SettingOutlined />}
+                      style={{ whiteSpace: 'nowrap' }}
+                      onClick={() => navigate(`/projects/${p.id}?tab=config`)}
+                    >
+                      配置
+                    </Button>
+                  </div>
                 </Card>
               </Col>
             );
@@ -149,39 +175,32 @@ export function ProjectsPage() {
         </Row>
       )}
 
-      {isSuperAdmin && (
-        <Modal
-          title="新建项目"
-          open={createOpen}
-          okText="创建"
-          confirmLoading={createMut.isPending}
-          onOk={() => form.submit()}
-          onCancel={() => {
-            setCreateOpen(false);
-            form.resetFields();
-          }}
-        >
-          <Form form={form} layout="vertical" onFinish={(vals) => createMut.mutate(vals)}>
-            <Form.Item
-              name="key"
-              label="项目代号"
-              extra="用于工单编号前缀，例如 ERP、PAY，支持字母、数字、短横线和下划线"
-              rules={[
-                { required: true, message: '请输入项目代号' },
-                { pattern: /^[A-Za-z0-9][A-Za-z0-9_-]*$/, message: '须以字母或数字开头，仅含字母、数字、短横线或下划线' },
-              ]}
-            >
-              <Input placeholder="例如 ERP" />
-            </Form.Item>
-            <Form.Item name="name" label="项目名称" rules={[{ required: true, message: '请输入项目名称' }]}>
-              <Input placeholder="例如 订单与库存平台" />
-            </Form.Item>
-            <Form.Item name="description" label="项目描述">
-              <CodeEditor minHeight={96} placeholder="简要说明该项目的业务范围或系统定位" />
-            </Form.Item>
-          </Form>
-        </Modal>
-      )}
+      <Modal
+        title="新建项目"
+        open={createOpen}
+        onCancel={() => setCreateOpen(false)}
+        onOk={() => form.submit()}
+        confirmLoading={createMut.isPending}
+      >
+        <Form form={form} layout="vertical" onFinish={(v) => createMut.mutate(v)}>
+          <Form.Item
+            name="key"
+            label="项目代号（大写字母数字，用于生成工单号如 ERP-1）"
+            rules={[
+              { required: true, message: '请输入项目代号' },
+              { pattern: /^[A-Za-z][A-Za-z0-9_]{1,15}$/, message: '2-16位字母数字，字母开头' },
+            ]}
+          >
+            <Input placeholder="例如 ERP" />
+          </Form.Item>
+          <Form.Item name="name" label="项目名称" rules={[{ required: true, message: '请输入项目名称' }]}>
+            <Input placeholder="例如 企业 ERP 订单与库存平台" />
+          </Form.Item>
+          <Form.Item name="description" label="项目简介">
+            <CodeEditor minHeight={120} placeholder="简述系统定位、主要服务群体和常见问题域" />
+          </Form.Item>
+        </Form>
+      </Modal>
     </Space>
   );
 }

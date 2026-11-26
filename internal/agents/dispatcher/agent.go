@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"mendora/internal/channel"
+	"mendora/internal/config"
 	"mendora/internal/domain"
 	"mendora/internal/harness/llm"
 	"mendora/internal/harness/memory"
@@ -20,13 +21,15 @@ import (
 
 // BuildWorkbenchContext assembles a bounded per-event context for the Dispatcher Agent (02-architecture §4.2)
 // instead of maintaining an unbounded conversation history.
-func BuildWorkbenchContext(prj *domain.Project, mem *memory.Manager, activeTickets []*domain.Ticket, windowMessages []channel.InboundMessage) string {
+func BuildWorkbenchContext(prj *domain.Project, mem *memory.Manager, activeTickets []*domain.Ticket, windowMessages []channel.InboundMessage, publicBase string) string {
 	var b strings.Builder
 	b.WriteString("你是 Mendora 的调度管理 Agent（Dispatcher），是唯一允许在 IM 中对外发言的 Agent。\n")
 	b.WriteString("硬约束：\n")
 	b.WriteString("1. 对外回复严禁出现代码路径、SQL、堆栈等技术术语，只给清晰易懂的业务建议。\n")
 	b.WriteString("2. 凡 handling_mode=human 的工单（已转人工/人工接管），严禁发送任何回复消息。\n")
-	b.WriteString("3. 收到新问题时先调用 create_ticket 建单，再调用 reply 用非技术语言向群里回复受理结果；补充已有工单先调用 append_to_ticket，再酌情 reply；查询进度用 query_ticket；确认解决用 close_ticket；要求转人工用 escalate_ticket。\n\n")
+	b.WriteString("3. 收到新问题时先调用 create_ticket 建单，再调用 reply 用非技术语言向群里回复受理结果；补充已有工单先调用 append_to_ticket，再酌情 reply；查询进度用 query_ticket；确认解决用 close_ticket；要求转人工用 escalate_ticket。\n")
+	b.WriteString("4. 看板给出了工单链接时，对外回复提到该工单要附上这个链接，不要编造其它网址；没有给出链接时不要写网址。\n")
+	b.WriteString("5. 回溯窗口里紧挨着的连续消息属于同一次来访，同一件事只建一张工单。\n\n")
 	if prj.ProfileMD != "" {
 		b.WriteString("## Project 档案\n" + prj.ProfileMD + "\n\n")
 	}
@@ -43,7 +46,12 @@ func BuildWorkbenchContext(prj *domain.Project, mem *memory.Manager, activeTicke
 		b.WriteString("- 暂无进行中工单\n")
 	} else {
 		for _, t := range activeTickets {
-			fmt.Fprintf(&b, "- %s (ID:%s) | 状态:%s | 模式:%s | 上报人:%s | %s\n", t.Number, t.ID, t.Status, t.HandlingMode, t.ReporterName, t.Title)
+			srcLabel := ticketSourceLabel(t)
+			fmt.Fprintf(&b, "- %s (ID:%s) | 来源:%s | 状态:%s | 模式:%s | 上报人:%s | %s", t.Number, t.ID, srcLabel, t.Status, t.HandlingMode, t.ReporterName, t.Title)
+			if url := config.PublicTicketURL(publicBase, t.ID); url != "" {
+				fmt.Fprintf(&b, " | 链接:%s", url)
+			}
+			b.WriteByte('\n')
 		}
 	}
 	b.WriteString("\n## 近期群聊回溯窗口\n")
@@ -59,6 +67,7 @@ func BuildWorkbenchContext(prj *domain.Project, mem *memory.Manager, activeTicke
 
 type RunOptions struct {
 	MaxContext int
+	Compaction runtime.CompactionConfig
 	Publish    runtime.EventSink
 	OnAction   func(action, ticketID string)
 }
@@ -72,6 +81,8 @@ type Orchestrator struct {
 	OnSnapshotRepos   func(ctx context.Context, prj *domain.Project) []domain.RepoSnapshot
 	OnTicketClosed    func(ticketID string)
 	OnTicketEscalated func(ctx context.Context, prj *domain.Project, tk *domain.Ticket, reason string)
+	// PublicBaseURL is the external origin used for ticket links in outbound replies.
+	PublicBaseURL string
 }
 
 func NewOrchestrator(st store.Store, mem *memory.Manager, sender channel.Sender, guard *channel.OutboundGuard, provider llm.Provider) *Orchestrator {
@@ -125,10 +136,11 @@ func (o *Orchestrator) RunOnce(
 	}
 	if o.sender != nil {
 		toolsList = append(toolsList, &GuardedReplyTool{
-			Store:  o.store,
-			Sender: o.sender,
-			Guard:  o.guard,
-			ConvID: convID,
+			Store:         o.store,
+			Sender:        o.sender,
+			Guard:         o.guard,
+			ConvID:        convID,
+			PublicBaseURL: o.PublicBaseURL,
 		})
 	}
 	reg := tool.NewRegistry(toolsList...)
@@ -137,19 +149,29 @@ func (o *Orchestrator) RunOnce(
 		convID, inbound.SenderName, inbound.SenderID, inbound.PlatformMsgID, inbound.Text)
 
 	var eventErr error
+	ctx = llm.WithCallAttr(ctx, llm.CallAttr{
+		ProjectID: prj.ID,
+		RunID:     run.ID,
+		Role:      string(domain.AgentRoleDispatcher),
+	})
+	limits := prj.AgentConfig.Dispatcher.Resolved()
+	comp := opts.Compaction
+	if comp.MaxContextTokens <= 0 {
+		comp.MaxContextTokens = opts.MaxContext
+	}
 	res, err := o.runner.Run(ctx, runtime.RunRequest{
 		RunID:       run.ID,
 		ProfileName: profileName,
-		System:      BuildWorkbenchContext(prj, o.mem, activeTickets, windowMessages),
+		System:      BuildWorkbenchContext(prj, o.mem, activeTickets, windowMessages, o.PublicBaseURL),
 		InitialUser: userPrompt,
 		Limits: runtime.Limits{
-			MaxSteps:   8,
-			MaxTokens:  64000,
-			MaxElapsed: 60 * time.Second,
+			MaxSteps:   limits.MaxStepsPerRun,
+			MaxTokens:  limits.MaxTokensPerRun,
+			MaxElapsed: time.Duration(limits.MaxSecondsPerRun) * time.Second,
 		},
 		Tools:      reg,
 		Env:        &tool.Env{ProjectID: prj.ID, AgentID: run.ID},
-		Compaction: runtime.CompactionConfig{MaxContextTokens: opts.MaxContext},
+		Compaction: comp,
 		OnEvent: func(ev *domain.AgentEvent) {
 			if err := o.store.AppendAgentEvent(ctx, ev); err != nil {
 				eventErr = err
@@ -223,25 +245,31 @@ func (t *createTicketTool) Run(ctx context.Context, args json.RawMessage, _ *too
 		snapshots = t.orch.OnSnapshotRepos(ctx, t.prj)
 	}
 	now := time.Now().UTC()
+	srcChannel := strings.TrimSpace(t.inbound.Channel)
+	if srcChannel == "" {
+		srcChannel = "dingtalk"
+	}
 	tk := &domain.Ticket{
-		ID:             domain.NewID("tkt"),
-		ProjectID:      t.prj.ID,
-		Number:         num,
-		Title:          strings.TrimSpace(in.Title),
-		Summary:        strings.TrimSpace(in.Summary),
-		Status:         domain.TicketStatusInvestigating,
-		HandlingMode:   domain.HandlingModeAI,
-		Kind:           in.Kind,
-		Priority:       in.Priority,
-		Category:       "unknown",
-		IssueKind:      domain.IssueKindNone,
-		ReporterID:     t.inbound.SenderID,
-		ReporterName:   t.inbound.SenderName,
-		ConversationID: t.convID,
-		RepoSnapshots:  snapshots,
-		LastActivityAt: now,
-		CreatedAt:      now,
-		UpdatedAt:      now,
+		ID:               domain.NewID("tkt"),
+		ProjectID:        t.prj.ID,
+		Number:           num,
+		Title:            strings.TrimSpace(in.Title),
+		Summary:          strings.TrimSpace(in.Summary),
+		Status:           domain.TicketStatusInvestigating,
+		HandlingMode:     domain.HandlingModeAI,
+		Kind:             in.Kind,
+		Priority:         in.Priority,
+		Category:         "unknown",
+		IssueKind:        domain.IssueKindNone,
+		ReporterID:       t.inbound.SenderID,
+		ReporterName:     t.inbound.SenderName,
+		ConversationID:   t.convID,
+		SourceChannel:    srcChannel,
+		ConversationType: string(t.inbound.ConvType),
+		RepoSnapshots:    snapshots,
+		LastActivityAt:   now,
+		CreatedAt:        now,
+		UpdatedAt:        now,
 	}
 	statusPayload, _ := json.Marshal(map[string]any{"to": tk.Status, "reason": "dingtalk_dispatcher_created"})
 	evStatus := &domain.TicketEvent{
@@ -496,12 +524,33 @@ func (t *closeTicketTool) Run(ctx context.Context, args json.RawMessage, _ *tool
 	return tool.Result{Output: "ticket closed"}, nil
 }
 
+func ticketSourceLabel(t *domain.Ticket) string {
+	switch t.SourceChannel {
+	case "web":
+		return "Web"
+	case "dingtalk":
+		if t.ConversationType == string(channel.ConvDirect) {
+			return "钉钉单聊"
+		}
+		return "钉钉群聊"
+	default:
+		if t.ConversationID != "" {
+			if t.ConversationType == string(channel.ConvDirect) {
+				return "钉钉单聊"
+			}
+			return "钉钉群聊"
+		}
+		return "Web"
+	}
+}
+
 // GuardedReplyTool wraps channel.Sender with OutboundGuard to enforce human-mode silence and non-tech replies.
 type GuardedReplyTool struct {
-	Store  store.Store
-	Sender channel.Sender
-	Guard  *channel.OutboundGuard
-	ConvID string
+	Store         store.Store
+	Sender        channel.Sender
+	Guard         *channel.OutboundGuard
+	ConvID        string
+	PublicBaseURL string
 }
 
 func (t *GuardedReplyTool) Name() string { return "reply" }
@@ -527,10 +576,14 @@ func (t *GuardedReplyTool) Run(ctx context.Context, args json.RawMessage, _ *too
 	if in.TicketID != "" && t.Store != nil {
 		tk, _ = t.Store.GetTicket(ctx, in.TicketID)
 	}
-	if err := t.Guard.Check(tk, in.Text, false); err != nil {
+	text := in.Text
+	if url := config.PublicTicketURL(t.PublicBaseURL, in.TicketID); url != "" && !strings.Contains(text, url) {
+		text = strings.TrimRight(text, "\n") + "\n\n工单链接：" + url
+	}
+	if err := t.Guard.Check(tk, text, false); err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
 	}
-	msgID, err := t.Sender.SendText(ctx, t.ConvID, in.Text, in.MentionIDs)
+	msgID, err := t.Sender.SendText(ctx, t.ConvID, text, in.MentionIDs)
 	if err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
 	}

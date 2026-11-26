@@ -28,16 +28,19 @@ export function useLiveUpdates() {
     };
     const refresh = (change: LiveChange) => {
       schedule(['agent-runtime']);
+      schedule(['model-usage']);
       schedule(['tickets']);
       schedule(['project-tickets']);
       if (change.ticket_id && change.kind !== 'refresh') {
         schedule(['ticket', change.ticket_id]);
         schedule(['ticket-timeline', change.ticket_id]);
         schedule(['ticket-runs', change.ticket_id]);
+        schedule(['ticket-model-usage', change.ticket_id]);
       } else {
         schedule(['ticket']);
         schedule(['ticket-timeline']);
         schedule(['ticket-runs']);
+        schedule(['ticket-model-usage']);
       }
       if (change.kind === 'kb_import' || change.kind === 'refresh') {
         schedule(['kb-imports']);

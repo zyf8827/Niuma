@@ -7,17 +7,19 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"mendora/internal/channel"
+	"mendora/internal/domain"
 )
 
 var ErrAuthExpired = errors.New("dws assistant auth expired or unauthenticated")
 
 // DwsClient invokes the official DingTalk Workspace CLI (`dws`) with an isolated assistant config dir
-// to pull full group chat history (D08) and read DingTalk docs.
+// to pull full group chat history (D08), list joined groups, send fallback messages, and read DingTalk docs.
 type DwsClient struct {
 	Binary    string
 	ConfigDir string
@@ -30,6 +32,14 @@ func NewDwsClient(configDir string) *DwsClient {
 		ConfigDir: configDir,
 		Timeout:   20 * time.Second,
 	}
+}
+
+type DwsGroup struct {
+	ConversationID string `json:"conversation_id"`
+	Name           string `json:"name"`
+	Owner          string `json:"owner,omitempty"`
+	MemberCount    int    `json:"member_count,omitempty"`
+	Type           string `json:"type,omitempty"`
 }
 
 type DwsMessage struct {
@@ -50,48 +60,204 @@ func (c *DwsClient) CheckAuthStatus(ctx context.Context) error {
 		}
 		return err
 	}
+	var parsed struct {
+		Authenticated *bool `json:"authenticated"`
+	}
+	if json.Unmarshal(out, &parsed) == nil && parsed.Authenticated != nil {
+		if !*parsed.Authenticated {
+			return ErrAuthExpired
+		}
+		return nil
+	}
 	if strings.Contains(strings.ToLower(string(out)), `"authenticated":false`) {
 		return ErrAuthExpired
 	}
 	return nil
 }
 
+// ListGroups returns DingTalk groups joined by the currently authenticated dws assistant account.
+func (c *DwsClient) ListGroups(ctx context.Context) ([]DwsGroup, error) {
+	out, err := c.run(ctx, "chat", "+my-groups", "--format", "json")
+	if err != nil {
+		return nil, err
+	}
+	rawList := extractJSONObjectList(out, "groups", "items", "conversations", "data")
+	groups := make([]DwsGroup, 0, len(rawList))
+	for _, m := range rawList {
+		convID := firstStringField(m, "openConversationId", "open_conversation_id", "conversationId", "conversation_id", "id")
+		if convID == "" {
+			continue
+		}
+		name := firstStringField(m, "name", "title", "groupName", "group_name")
+		if name == "" {
+			name = convID
+		}
+		groups = append(groups, DwsGroup{
+			ConversationID: convID,
+			Name:           name,
+			Owner:          firstStringField(m, "owner", "ownerName", "owner_name"),
+			MemberCount:    intField(m, "memberCount", "member_count"),
+			Type:           firstStringField(m, "type", "groupType", "group_type", "conversationType"),
+		})
+	}
+	return groups, nil
+}
+
+// SendGroupMessage sends a message into a DingTalk group via `dws chat message send`.
+func (c *DwsClient) SendGroupMessage(ctx context.Context, convID, title, content string) (string, error) {
+	args := []string{"chat", "message", "send", "--conversation-id", convID, "--content", content, "--format", "json"}
+	if strings.TrimSpace(title) != "" {
+		args = append(args, "--title", strings.TrimSpace(title))
+	}
+	out, err := c.run(ctx, args...)
+	if err != nil {
+		return "", err
+	}
+	var parsed map[string]any
+	if json.Unmarshal(out, &parsed) == nil {
+		if id := firstStringField(parsed, "openMessageId", "messageId", "openTaskId", "id"); id != "" {
+			return id, nil
+		}
+	}
+	return domain.NewID("dwsmsg"), nil
+}
+
 func (c *DwsClient) ListGroupMessages(ctx context.Context, groupID string, limit int) ([]channel.InboundMessage, error) {
 	if limit <= 0 {
 		limit = 50
 	}
-	out, err := c.run(ctx, "chat", "message", "list", "--group", groupID, "--limit", fmt.Sprintf("%d", limit), "--format", "json")
+	out, err := c.run(ctx, "chat", "message", "list", "--conversation-id", groupID, "--limit", fmt.Sprintf("%d", limit), "--format", "json")
 	if err != nil {
 		return nil, err
 	}
-	var rawMsgs []DwsMessage
-	if err := json.Unmarshal(out, &rawMsgs); err != nil {
-		// Some dws versions wrap in {"items": [...]}
-		var wrapped struct {
-			Items []DwsMessage `json:"items"`
-		}
-		if err2 := json.Unmarshal(out, &wrapped); err2 != nil {
-			return nil, fmt.Errorf("parse dws messages: %w", err)
-		}
-		rawMsgs = wrapped.Items
+	rawList := extractJSONObjectList(out, "messages", "items", "data")
+	if rawList == nil {
+		return nil, fmt.Errorf("parse dws messages: unexpected payload")
 	}
-	msgs := make([]channel.InboundMessage, 0, len(rawMsgs))
-	for _, m := range rawMsgs {
+
+	msgs := make([]channel.InboundMessage, 0, len(rawList))
+	for _, m := range rawList {
+		msgID := firstStringField(m, "messageId", "openMessageId", "msgId", "msg_id", "id")
+		if msgID == "" {
+			continue
+		}
+		senderID := firstStringField(m, "senderStaffId", "senderId", "senderOpenDingTalkId", "sender_id")
+		senderName := firstStringField(m, "senderNick", "senderName", "sender_name")
+		if sender, ok := m["sender"].(map[string]any); ok {
+			if senderID == "" {
+				senderID = firstStringField(sender, "staffId", "userId", "openDingTalkId", "id")
+			}
+			if senderName == "" {
+				senderName = firstStringField(sender, "nick", "name", "displayName")
+			}
+		}
+
+		replyTo := firstStringField(m, "replyToMsgId", "reply_to_msg_id")
+		if replyTo == "" {
+			if quoted, ok := m["quotedMessage"].(map[string]any); ok {
+				replyTo = firstStringField(quoted, "messageId", "openMessageId", "msgId")
+			}
+		}
+
+		kind := firstStringField(m, "msgType", "msg_type", "type")
+		if kind == "" {
+			kind = "text"
+		}
+		text := firstStringField(m, "text", "content")
+		if text == "" {
+			if contentMap, ok := m["content"].(map[string]any); ok {
+				text = firstStringField(contentMap, "text", "content")
+			}
+		}
+
+		sentAt := parseDwsTimestamp(m, "createTime", "createdAt", "created_at", "sentAt")
+		mentionsBot := boolField(m, "mentionsBot", "isInAtList")
+
 		msgs = append(msgs, channel.InboundMessage{
 			Channel:        "dingtalk",
 			ConvPlatformID: groupID,
 			ConvType:       channel.ConvGroup,
-			PlatformMsgID:  m.MsgID,
-			SenderID:       m.SenderID,
-			SenderName:     m.SenderNick,
-			SentAt:         time.UnixMilli(m.CreatedAtMs).UTC(),
-			Kind:           m.MsgType,
-			Text:           m.Content,
-			ReplyToMsgID:   m.ReplyToMsgID,
+			PlatformMsgID:  msgID,
+			SenderID:       senderID,
+			SenderName:     senderName,
+			SentAt:         sentAt,
+			Kind:           kind,
+			Text:           text,
+			MentionsBot:    mentionsBot,
+			ReplyToMsgID:   replyTo,
 			Source:         channel.SourcePull,
 		})
 	}
 	return msgs, nil
+}
+
+func extractJSONObjectList(raw []byte, wrapperKeys ...string) []map[string]any {
+	var arr []map[string]any
+	if json.Unmarshal(raw, &arr) == nil {
+		return arr
+	}
+	var obj map[string]any
+	if json.Unmarshal(raw, &obj) != nil {
+		return nil
+	}
+	for _, k := range wrapperKeys {
+		if list, ok := obj[k].([]any); ok {
+			out := make([]map[string]any, 0, len(list))
+			for _, item := range list {
+				if m, ok := item.(map[string]any); ok {
+					out = append(out, m)
+				}
+			}
+			return out
+		}
+	}
+	return nil
+}
+
+func intField(m map[string]any, keys ...string) int {
+	for _, k := range keys {
+		switch v := m[k].(type) {
+		case float64:
+			return int(v)
+		case int:
+			return v
+		case string:
+			if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
+				return n
+			}
+		}
+	}
+	return 0
+}
+
+func parseDwsTimestamp(m map[string]any, keys ...string) time.Time {
+	for _, k := range keys {
+		switch v := m[k].(type) {
+		case float64:
+			ms := int64(v)
+			if ms > 0 && ms < 1_000_000_000_000 {
+				ms *= 1000
+			}
+			if ms > 0 {
+				return time.UnixMilli(ms).UTC()
+			}
+		case string:
+			s := strings.TrimSpace(v)
+			if s == "" {
+				continue
+			}
+			if t, err := time.Parse(time.RFC3339, s); err == nil {
+				return t.UTC()
+			}
+			if ms, err := strconv.ParseInt(s, 10, 64); err == nil && ms > 0 {
+				if ms < 1_000_000_000_000 {
+					ms *= 1000
+				}
+				return time.UnixMilli(ms).UTC()
+			}
+		}
+	}
+	return time.Now().UTC()
 }
 
 func (c *DwsClient) run(ctx context.Context, args ...string) ([]byte, error) {

@@ -57,6 +57,7 @@ type ContainerSpec struct {
 	RunAs      string
 	CPUs       int
 	MemoryMB   int
+	PidsLimit  int
 	Mounts     MountSpec
 }
 
@@ -100,6 +101,13 @@ func BuildRunArgs(s ContainerSpec) ([]string, error) {
 	if mem <= 0 {
 		mem = 4096
 	}
+	pids := s.PidsLimit
+	if pids <= 0 {
+		pids = 512
+	}
+	if pids > 4096 {
+		pids = 4096
+	}
 
 	args := []string{
 		"run", "-d",
@@ -110,7 +118,7 @@ func BuildRunArgs(s ContainerSpec) ([]string, error) {
 		"--user", runAs,
 		"--cpus", fmt.Sprintf("%d", cpus),
 		"--memory", fmt.Sprintf("%dm", mem),
-		"--pids-limit", "512",
+		"--pids-limit", fmt.Sprintf("%d", pids),
 		"-w", ContainerWorkspaceDir,
 		"-v", s.Mounts.WorkspaceDir + ":" + ContainerWorkspaceDir + ":rw",
 	}
@@ -176,8 +184,9 @@ func (m *Manager) Exec(ctx context.Context, containerName, hostWorkspaceDir, com
 	if timeout <= 0 {
 		timeout = 120 * time.Second
 	}
-	if timeout > 600*time.Second {
-		timeout = 600 * time.Second
+	// Caller applies the admin bash max. This only stops a runaway above the settings UI cap.
+	if timeout > 30*time.Minute {
+		timeout = 30 * time.Minute
 	}
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()

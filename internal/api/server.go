@@ -37,39 +37,44 @@ import (
 )
 
 type Server struct {
-	cfgMu      sync.RWMutex
-	cfg        *config.Config
-	store      store.Store
-	auth       *auth.Service
-	mem        *memory.Manager
-	kb         *builtin.Service
-	sandbox    *sandbox.Manager
-	repos      *repo.Service
-	notifier   *notify.Service
-	dingtalk   *dingtalkHub
-	mediaIndex *media.MediaVectorIndex
-	sse        *SSEBroker
-	live       *LiveBroker
-	logger     *slog.Logger
+	cfgMu          sync.RWMutex
+	cfg            *config.Config
+	store          store.Store
+	auth           *auth.Service
+	mem            *memory.Manager
+	kb             *builtin.Service
+	sandbox        *sandbox.Manager
+	repos          *repo.Service
+	notifier       *notify.Service
+	dingtalk       *dingtalkHub
+	mediaIndex     *media.MediaVectorIndex
+	sse            *SSEBroker
+	live           *LiveBroker
+	logger         *slog.Logger
+	ticketMu       sync.Mutex
+	ticketRunning  int
+	ticketProjects map[string]int
 }
 
 func NewServer(cfg *config.Config, st store.Store, authSvc *auth.Service, mem *memory.Manager, kb *builtin.Service, sbx *sandbox.Manager, logger *slog.Logger) *Server {
 	srv := &Server{
-		cfg:        cfg,
-		store:      st,
-		auth:       authSvc,
-		mem:        mem,
-		kb:         kb,
-		sandbox:    sbx,
-		repos:      repo.NewService(cfg.Storage.DataDir),
-		notifier:   newNotifyService(cfg.Notify),
-		dingtalk:   newDingTalkHub(cfg.Channel.DwsConfigDir),
-		mediaIndex: media.NewMediaVectorIndex(),
-		sse:        NewSSEBroker(),
-		live:       NewLiveBroker(),
-		logger:     logger,
+		cfg:            cfg,
+		store:          st,
+		auth:           authSvc,
+		mem:            mem,
+		kb:             kb,
+		sandbox:        sbx,
+		repos:          repo.NewService(cfg.Storage.DataDir),
+		notifier:       newNotifyService(cfg.Notify),
+		dingtalk:       newDingTalkHub(cfg.Channel.DwsConfigDir),
+		mediaIndex:     media.NewMediaVectorIndex(),
+		sse:            NewSSEBroker(),
+		live:           NewLiveBroker(),
+		logger:         logger,
+		ticketProjects: map[string]int{},
 	}
 	srv.store.SetChangeNotifier(srv.live.Publish)
+	srv.reconfigureDingTalk()
 	return srv
 }
 
@@ -104,6 +109,7 @@ func (s *Server) Router() http.Handler {
 			r.Get("/projects", s.handleListProjects)
 			r.With(requireSuperAdmin).Post("/projects", s.handleCreateProject)
 			r.Get("/projects/{id}", s.handleGetProject)
+			r.Get("/projects/{id}/dingtalk/status", s.handleGetProjectDingTalkStatus)
 			r.With(requireSuperAdmin).Put("/projects/{id}/profile", s.handleUpdateProjectProfile)
 			r.With(requireSuperAdmin).Put("/projects/{id}/agent-config", s.handleUpdateAgentConfig)
 			r.With(requireSuperAdmin).Post("/projects/{id}/external-sources/test", s.handleTestExternalSource)
@@ -150,6 +156,7 @@ func (s *Server) Router() http.Handler {
 			r.Get("/agent-runtime", s.handleAgentRuntime)
 			r.Get("/live", s.handleLive)
 			r.Get("/tickets/{id}/agent/runs", s.handleListAgentRuns)
+			r.Get("/tickets/{id}/model-usage", s.handleTicketModelUsage)
 			r.Get("/agent-runs/{id}/events", s.handleListAgentEvents)
 			r.Get("/agent-runs/{id}/stream", s.handleStreamAgentEvents)
 
@@ -162,7 +169,15 @@ func (s *Server) Router() http.Handler {
 			r.With(requireSuperAdmin).Put("/system/config", s.handleUpdateSystemConfig)
 			r.With(requireSuperAdmin).Post("/system/config/reset", s.handleResetSystemConfig)
 			r.With(requireSuperAdmin).Post("/system/models/test", s.handleTestModel)
+			r.With(requireSuperAdmin).Get("/system/model-usage", s.handleSystemModelUsage)
 			r.With(requireSuperAdmin).Post("/system/sandboxes/check", s.handleCheckSandbox)
+			r.With(requireSuperAdmin).Get("/system/dingtalk/status", s.handleGetDingTalkStatus)
+			r.With(requireSuperAdmin).Get("/system/dws/status", s.handleGetDwsStatus)
+			r.With(requireSuperAdmin).Get("/system/dws/groups", s.handleListDwsGroups)
+			r.With(requireSuperAdmin).Post("/system/dws/login/device", s.handleStartDwsDeviceLogin)
+			r.With(requireSuperAdmin).Get("/system/dws/login/device", s.handleGetDwsDeviceLogin)
+			r.With(requireSuperAdmin).Post("/system/dws/login/cancel", s.handleCancelDwsDeviceLogin)
+			r.With(requireSuperAdmin).Post("/system/dws/logout", s.handleLogoutDws)
 		})
 	})
 
@@ -185,7 +200,8 @@ func requireSuperAdmin(next http.Handler) http.Handler {
 
 func (s *Server) handleDingTalkWebhook(w http.ResponseWriter, r *http.Request) {
 	projectID := chi.URLParam(r, "project_id")
-	if _, err := s.store.GetProject(r.Context(), projectID); err != nil {
+	prj, err := s.store.GetProject(r.Context(), projectID)
+	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeErr(w, http.StatusNotFound, "project not found")
 			return
@@ -193,31 +209,58 @@ func (s *Server) handleDingTalkWebhook(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "无法读取项目")
 		return
 	}
+	var appSecret string
+	if prj.AgentConfig.DingTalkBot != nil && prj.AgentConfig.DingTalkBot.Enabled {
+		appSecret = strings.TrimSpace(prj.AgentConfig.DingTalkBot.AppSecret)
+	}
+	if appSecret == "" {
+		s.cfgMu.RLock()
+		appSecret = strings.TrimSpace(s.cfg.Channel.DingTalkAppSecret)
+		s.cfgMu.RUnlock()
+	}
+	if appSecret != "" {
+		if err := dingtalk.VerifyCallbackSignature(appSecret, r.Header.Get("timestamp"), r.Header.Get("sign"), time.Now().UTC()); err != nil {
+			s.logger.Warn("dingtalk callback signature invalid", "project_id", projectID, "error", err)
+			writeErr(w, http.StatusUnauthorized, "invalid dingtalk callback signature")
+			return
+		}
+	}
 	raw, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "read body failed")
 		return
 	}
-	msg, sessionWebhook, err := dingtalk.ParseBotCallback(raw)
+	parsed, err := dingtalk.ParseBotCallbackFull(raw)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid dingtalk callback: "+err.Error())
 		return
 	}
-	action, ticketID, procErr := s.ProcessDingTalkMessage(r.Context(), projectID, msg, sessionWebhook)
-	if procErr != nil {
-		s.logger.Warn("dingtalk callback processing failed",
-			"project_id", projectID, "conv", msg.ConvPlatformID, "msg_id", msg.PlatformMsgID, "error", procErr)
-		writeErr(w, http.StatusInternalServerError, "处理钉钉消息失败")
+	if strings.TrimSpace(parsed.Message.ConvPlatformID) == "" || strings.TrimSpace(parsed.Message.PlatformMsgID) == "" {
+		writeErr(w, http.StatusBadRequest, "conversationId and msgId are required")
 		return
 	}
-	s.logger.Info("dingtalk callback processed",
-		"project_id", projectID, "conv", msg.ConvPlatformID, "msg_id", msg.PlatformMsgID,
-		"action", action, "ticket_id", ticketID, "mentions_bot", msg.MentionsBot)
+
+	s.dingtalk.callbackWG.Add(1)
+	go func(pid string, p dingtalk.ParsedCallback) {
+		defer s.dingtalk.callbackWG.Done()
+		// Covers a configured dispatcher run (up to 10 minutes) when debounce is off and the call stays inline.
+		bgCtx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+		defer cancel()
+		action, ticketID, procErr := s.ProcessDingTalkMessageWithExpiry(bgCtx, pid, p.Message, p.SessionWebhook, p.SessionWebhookExpiresAt)
+		if procErr != nil {
+			s.logger.Warn("dingtalk callback processing failed",
+				"project_id", pid, "conv", p.Message.ConvPlatformID, "msg_id", p.Message.PlatformMsgID, "error", procErr)
+			return
+		}
+		s.logger.Info("dingtalk callback processed",
+			"project_id", pid, "conv", p.Message.ConvPlatformID, "msg_id", p.Message.PlatformMsgID,
+			"action", action, "ticket_id", ticketID, "mentions_bot", p.Message.MentionsBot)
+	}(projectID, parsed)
+
 	writeJSON(w, http.StatusOK, map[string]any{
-		"accepted":  true,
-		"msg_id":    msg.PlatformMsgID,
-		"action":    action,
-		"ticket_id": ticketID,
+		"accepted": true,
+		"async":    true,
+		"msg_id":   parsed.Message.PlatformMsgID,
 	})
 }
 
@@ -291,6 +334,12 @@ func publicProject(p *domain.Project) domain.Project {
 			clean[i] = src
 		}
 		public.AgentConfig.ExternalSources = clean
+	}
+	if p.AgentConfig.DingTalkBot != nil {
+		botCopy := *p.AgentConfig.DingTalkBot
+		botCopy.HasAppSecret = strings.TrimSpace(botCopy.AppSecret) != ""
+		botCopy.AppSecret = ""
+		public.AgentConfig.DingTalkBot = &botCopy
 	}
 	return public
 }
@@ -386,6 +435,7 @@ func (s *Server) handleUpdateProjectProfile(w http.ResponseWriter, r *http.Reque
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.reconfigureDingTalk()
 	writeJSON(w, http.StatusOK, publicProject(p))
 }
 
@@ -436,6 +486,39 @@ func (s *Server) handleUpdateAgentConfig(w http.ResponseWriter, r *http.Request)
 			src.HasHeaders = len(src.Headers) > 0
 		}
 	}
+	if cfg.DingTalkBot != nil {
+		bot := *cfg.DingTalkBot
+		bot.Mode = strings.ToLower(strings.TrimSpace(bot.Mode))
+		if bot.Mode == "" {
+			bot.Mode = "http"
+		}
+		if bot.Mode != "http" && bot.Mode != "stream" {
+			writeErr(w, http.StatusBadRequest, "dingtalk_bot.mode 仅支持 http 或 stream")
+			return
+		}
+		bot.AppKey = strings.TrimSpace(bot.AppKey)
+		bot.RobotCode = strings.TrimSpace(bot.RobotCode)
+		bot.AppSecret = strings.TrimSpace(bot.AppSecret)
+		if bot.AppSecret == "" && p.AgentConfig.DingTalkBot != nil {
+			bot.AppSecret = p.AgentConfig.DingTalkBot.AppSecret
+		}
+		bot.HasAppSecret = strings.TrimSpace(bot.AppSecret) != ""
+		cfg.DingTalkBot = &bot
+	}
+	if len(cfg.DingTalkGroups) > 0 {
+		var normalized []domain.DingTalkGroupBinding
+		seen := map[string]bool{}
+		for _, g := range cfg.DingTalkGroups {
+			g.ConversationID = strings.TrimSpace(g.ConversationID)
+			g.Name = strings.TrimSpace(g.Name)
+			if g.ConversationID == "" || seen[g.ConversationID] {
+				continue
+			}
+			seen[g.ConversationID] = true
+			normalized = append(normalized, g)
+		}
+		cfg.DingTalkGroups = normalized
+	}
 	// Enforce: all models are defined centrally in System Settings; projects may only select existing system model profiles.
 	s.cfgMu.RLock()
 	validProfiles := s.cfg.LLM.ModelProfiles
@@ -476,6 +559,7 @@ func (s *Server) handleUpdateAgentConfig(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.reconfigureDingTalk()
 	writeJSON(w, http.StatusOK, publicProject(p))
 }
 
@@ -579,7 +663,7 @@ func (s *Server) handleTriggerMemoryReflect(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	const maxSamples = 20
-	commit, err := curator.New(s.store, s.kb, s.mem, llm.NewGateway(llmCfg, nil)).
+	commit, err := curator.New(s.store, s.kb, s.mem, s.llmGateway(llmCfg)).
 		ReflectRoleMemory(r.Context(), p, role, samples[:min(len(samples), maxSamples)], resolved.ProfileName)
 	if errors.Is(err, memory.ErrMemoryChanged) {
 		writeErr(w, http.StatusConflict, "反思期间记忆已被修改，请重试")
@@ -698,6 +782,7 @@ func (s *Server) handleCreateTicket(w http.ResponseWriter, r *http.Request) {
 		Category:       "unknown",
 		IssueKind:      domain.IssueKindNone,
 		ReporterName:   body.ReporterName,
+		SourceChannel:  "web",
 		RepoSnapshots:  snapshots,
 		LastActivityAt: now,
 		CreatedAt:      now,
@@ -1250,16 +1335,21 @@ func (s *Server) handleGetSystemConfig(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, s.systemConfigBody(false))
 }
 
+type channelConfigUpdateInput struct {
+	config.ChannelConfig
+	NewDingTalkAppSecret string `json:"dingtalk_app_secret"`
+}
+
 func (s *Server) handleUpdateSystemConfig(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Server    *publicServerConfig     `json:"server"`
-		LLM       *llmConfigUpdateInput   `json:"llm"`
-		Media     *config.MediaConfig     `json:"media"`
-		Sandbox   *config.SandboxConfig   `json:"sandbox"`
-		Channel   *config.ChannelConfig   `json:"channel"`
-		Harness   *config.HarnessConfig   `json:"harness"`
-		Notify    *config.NotifyConfig    `json:"notify"`
-		Retention *config.RetentionConfig `json:"retention"`
+		Server    *publicServerConfig       `json:"server"`
+		LLM       *llmConfigUpdateInput     `json:"llm"`
+		Media     *config.MediaConfig       `json:"media"`
+		Sandbox   *config.SandboxConfig     `json:"sandbox"`
+		Channel   *channelConfigUpdateInput `json:"channel"`
+		Harness   *config.HarnessConfig     `json:"harness"`
+		Notify    *config.NotifyConfig      `json:"notify"`
+		Retention *config.RetentionConfig   `json:"retention"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid config payload: "+err.Error())
@@ -1332,7 +1422,27 @@ func (s *Server) handleUpdateSystemConfig(w http.ResponseWriter, r *http.Request
 		s.cfg.Sandbox = *body.Sandbox
 	}
 	if body.Channel != nil {
-		s.cfg.Channel = *body.Channel
+		mode := strings.ToLower(strings.TrimSpace(body.Channel.DingTalkBotMode))
+		if mode == "" {
+			mode = "http"
+		}
+		if mode != "http" && mode != "stream" {
+			s.cfgMu.Unlock()
+			writeErr(w, http.StatusBadRequest, "dingtalk_bot_mode 仅支持 http 或 stream")
+			return
+		}
+		ch := body.Channel.ChannelConfig
+		ch.DingTalkBotMode = mode
+		ch.DingTalkAppKey = strings.TrimSpace(ch.DingTalkAppKey)
+		ch.DingTalkRobotCode = strings.TrimSpace(ch.DingTalkRobotCode)
+		if sec := strings.TrimSpace(body.Channel.NewDingTalkAppSecret); sec != "" {
+			ch.DingTalkAppSecret = sec
+		} else {
+			ch.DingTalkAppSecret = s.cfg.Channel.DingTalkAppSecret
+		}
+		ch.DingTalkOpenAPIBase = s.cfg.Channel.DingTalkOpenAPIBase
+		ch.HasDingTalkAppSecret = strings.TrimSpace(ch.DingTalkAppSecret) != ""
+		s.cfg.Channel = ch
 	}
 	if body.Harness != nil {
 		s.cfg.Harness = *body.Harness
@@ -1347,6 +1457,9 @@ func (s *Server) handleUpdateSystemConfig(w http.ResponseWriter, r *http.Request
 	}
 	resp := s.systemConfigBody(embeddingChanged)
 	s.cfgMu.Unlock()
+	if body.Channel != nil {
+		s.reconfigureDingTalk()
+	}
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -1357,6 +1470,7 @@ func (s *Server) handleResetSystemConfig(w http.ResponseWriter, _ *http.Request)
 	s.cfg.LLM = def.LLM
 	s.cfg.Media = def.Media
 	s.cfg.Sandbox = def.Sandbox
+	def.Channel.DingTalkOpenAPIBase = s.cfg.Channel.DingTalkOpenAPIBase
 	s.cfg.Channel = def.Channel
 	s.cfg.Harness = def.Harness
 	def.Notify.SMTPPassword = s.cfg.Notify.SMTPPassword
@@ -1365,22 +1479,29 @@ func (s *Server) handleResetSystemConfig(w http.ResponseWriter, _ *http.Request)
 	s.cfg.Retention = def.Retention
 	resp := s.systemConfigBody(embeddingChanged)
 	s.cfgMu.Unlock()
+	s.reconfigureDingTalk()
 	writeJSON(w, http.StatusOK, resp)
 }
 
 type publicServerConfig struct {
-	PublicBaseURL string `json:"public_base_url"`
+	PublicBaseURL        string `json:"public_base_url"`
+	DefaultPublicBaseURL string `json:"default_public_base_url,omitempty"`
 }
 
 // systemConfigBody copies the in-memory settings for JSON. Caller holds cfgMu.
 // Session secret, database URL, and provider keys stay out of the payload.
 func (s *Server) systemConfigBody(embeddingChanged bool) map[string]any {
+	ch := s.cfg.Channel
+	ch.HasDingTalkAppSecret = strings.TrimSpace(ch.DingTalkAppSecret) != ""
 	resp := map[string]any{
-		"server":            publicServerConfig{PublicBaseURL: s.cfg.Server.PublicBaseURL},
+		"server": publicServerConfig{
+			PublicBaseURL:        s.cfg.Server.PublicBaseURL,
+			DefaultPublicBaseURL: config.DefaultPublicBaseURL(s.cfg.Server.Addr),
+		},
 		"llm":               s.cfg.LLM.Sanitized(),
 		"media":             s.cfg.Media,
 		"sandbox":           s.cfg.Sandbox,
-		"channel":           s.cfg.Channel,
+		"channel":           ch,
 		"harness":           s.cfg.Harness,
 		"notify":            s.cfg.Notify,
 		"retention":         s.cfg.Retention,
@@ -1543,6 +1664,7 @@ func (s *Server) handleKBImport(w http.ResponseWriter, r *http.Request) {
 	llmCfg := s.cfg.LLM
 	chCfg := s.cfg.Channel
 	dataDir := s.cfg.Storage.DataDir
+	harness := s.cfg.Harness
 	s.cfgMu.RUnlock()
 
 	resolved, err := llm.ResolveModel(domain.AgentRoleCurator, p.AgentConfig.Models, llmCfg)
@@ -1633,11 +1755,12 @@ func (s *Server) handleKBImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	gateway := llm.NewGateway(llmCfg, nil)
+	gateway := s.llmGateway(llmCfg)
 	migrator := kbmigrator.New(s.store, s.kb, gateway, s.sse.Publish)
+	kbLimits := p.AgentConfig.KBMigrator.Resolved()
 	go func() {
 		defer func() { _ = os.RemoveAll(importDir) }()
-		runCtx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+		runCtx, cancel := context.WithTimeout(context.Background(), time.Duration(kbLimits.MaxMinutesPerRun)*time.Minute)
 		defer cancel()
 		s.logger.Info("kb migration agent started", "job_id", job.ID, "project_id", p.ID, "files", len(srcFiles), "model", resolved.Profile.Model)
 		doneJob, runErr := migrator.Run(runCtx, kbmigrator.MigrateRequest{
@@ -1647,6 +1770,8 @@ func (s *Server) handleKBImport(w http.ResponseWriter, r *http.Request) {
 			ProfileName:      resolved.ProfileName,
 			ModelName:        resolved.Profile.Model,
 			MaxContextTokens: resolved.Profile.MaxContext,
+			KeepRecentTokens: harness.CompactionKeepRecentTokens,
+			TriggerRatio:     harness.CompactionTriggerRatio,
 		})
 		if runErr != nil {
 			s.logger.Error("kb migration agent failed", "job_id", job.ID, "project_id", p.ID, "error", runErr)

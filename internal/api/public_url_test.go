@@ -52,4 +52,18 @@ func TestSystemSettings_PublicBaseURL(t *testing.T) {
 	if cfg.Server.PublicBaseURL != "https://mendora.example.com" {
 		t.Fatalf("reset cleared public base: %q", cfg.Server.PublicBaseURL)
 	}
+
+	cfg.Server.PublicBaseURL = ""
+	cfg.Server.Addr = ":18487"
+	got := httptest.NewRecorder()
+	s.handleGetSystemConfig(got, httptest.NewRequest(http.MethodGet, "/system/config", nil))
+	if got.Code != http.StatusOK {
+		t.Fatalf("get status %d: %s", got.Code, got.Body.String())
+	}
+	if !strings.Contains(got.Body.String(), `"public_base_url":""`) || !strings.Contains(got.Body.String(), `"default_public_base_url":"http://127.0.0.1:18487"`) {
+		t.Fatalf("empty setting should keep stored empty and expose loopback default: %s", got.Body.String())
+	}
+	if s.publicBaseURL() != "http://127.0.0.1:18487" {
+		t.Fatalf("effective url: %q", s.publicBaseURL())
+	}
 }

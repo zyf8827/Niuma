@@ -233,6 +233,16 @@ updated_at: 2026-11-26
 	appendAgentEvt(ctx, st, runID, 2, "tool_result", map[string]any{"name": "grep", "output": "internal/export/excel.go:58: func ExportOrders(...)"}, now.Add(-33*time.Minute))
 	appendAgentEvt(ctx, st, runID, 3, "tool_call", map[string]any{"name": "submit_conclusion", "arguments": `{"issue_kind":"bug","confidence":"high","evidence_count":2}`}, now.Add(-32*time.Minute))
 	appendAgentEvt(ctx, st, runID, 4, "tool_result", map[string]any{"name": "submit_conclusion", "output": "EvidenceGuard passed; marked confirmed_issue and notified engineering"}, now.Add(-31*time.Minute))
+	_ = st.AppendLLMCall(ctx, &domain.LLMCall{
+		ID: domain.NewID("lcall"), ProjectID: prj.ID, TicketID: t2.ID, RunID: runID,
+		Role: domain.AgentRoleTicket, Profile: "strong", Model: "deepseek-chat",
+		TokensIn: 14200, TokensOut: 1850, CreatedAt: ended,
+	})
+	_ = st.AppendLLMCall(ctx, &domain.LLMCall{
+		ID: domain.NewID("lcall"), ProjectID: prj.ID, Role: domain.AgentRoleDispatcher,
+		Profile: "fast", Model: "qwen-plus", TokensIn: 800, TokensOut: 120,
+		CreatedAt: now.Add(-time.Hour),
+	})
 
 	// Ticket 3: human_handling (AI completely silenced)
 	t3Num, _ := st.NextTicketNumber(ctx, prj.ID, prj.Key)

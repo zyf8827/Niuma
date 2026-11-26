@@ -1,0 +1,156 @@
+:root {
+  --mendora-bg: #f4f6fa;
+  --mendora-surface: #ffffff;
+  --mendora-surface-subtle: #f8fafc;
+  --mendora-border: #e5e9f2;
+  --mendora-primary: #4f46e5;
+  --mendora-primary-soft: #eef2ff;
+  --mendora-text: #0f172a;
+  --mendora-muted: #64748b;
+  --mendora-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 4px 12px rgba(15, 23, 42, 0.03);
+  --mendora-shadow-hover: 0 6px 20px rgba(79, 70, 229, 0.08), 0 2px 6px rgba(15, 23, 42, 0.04);
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+  margin: 0;
+  background-color: var(--mendora-bg);
+  color: var(--mendora-text);
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+}
+
+.ant-statistic-content-value {
+  font-variant-numeric: tabular-nums;
+}
+
+.mendora-page-container {
+  max-width: 1440px;
+  margin: 0 auto;
+  width: 100%;
+}
+
+.mendora-card-hover {
+  transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
+}
+
+.mendora-card-hover:hover {
+  transform: translateY(-1px);
+  box-shadow: var(--mendora-shadow-hover);
+  border-color: #c7d2fe;
+}
+
+.mendora-list-item {
+  border-radius: 8px;
+  padding-inline: 10px !important;
+  transition: background-color 0.15s ease;
+}
+
+.mendora-list-item:hover {
+  background-color: var(--mendora-surface-subtle);
+}
+
+.mendora-json-pre {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  background: #f8fafc;
+  border: 1px solid var(--mendora-border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin: 6px 0 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+
+.mendora-tag-wrap {
+  white-space: normal !important;
+  height: auto !important;
+  line-height: 1.45 !important;
+  padding-block: 3px !important;
+  word-break: break-all;
+  max-width: 100%;
+}
+
+.mendora-hero-bg {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background:
+    radial-gradient(at 15% 20%, rgba(79, 70, 229, 0.12) 0px, transparent 52%),
+    radial-gradient(at 85% 80%, rgba(14, 165, 233, 0.1) 0px, transparent 50%),
+    var(--mendora-bg);
+}
+
+.mendora-flow-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #4338ca;
+  background: #eef2ff;
+  border: 1px solid #c7d2fe;
+}
+
+.mendora-kpi-accent {
+  position: relative;
+  overflow: hidden;
+}
+
+.mendora-kpi-accent::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: var(--kpi-accent, var(--mendora-primary));
+}
+
+.mendora-kb-tree .ant-tree-treenode {
+  width: 100%;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.mendora-kb-tree .ant-tree-node-content-wrapper {
+  display: flex !important;
+  align-items: center;
+  flex: 1 1 0%;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.mendora-kb-tree .ant-tree-iconEle {
+  flex-shrink: 0;
+}
+
+.mendora-kb-tree .ant-tree-title {
+  flex: 1 1 0%;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.mendora-kb-tree-label {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 767px) {
+  .ant-card-head {
+    padding-inline: 14px !important;
+  }
+  .ant-card-body {
+    padding: 14px !important;
+  }
+}

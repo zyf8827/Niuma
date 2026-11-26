@@ -5,6 +5,7 @@ import (
 	"sort"
 	"time"
 
+	"mendora/internal/channel/dingtalk"
 	"mendora/internal/domain"
 	"mendora/internal/store"
 )
@@ -50,6 +51,9 @@ type RuntimeNode struct {
 	RunID        string     `json:"run_id,omitempty"`
 	RunStatus    string     `json:"run_status,omitempty"`
 	Model        string     `json:"model,omitempty"`
+	TokensIn     int        `json:"tokens_in,omitempty"`
+	TokensOut    int        `json:"tokens_out,omitempty"`
+	Calls        int        `json:"calls,omitempty"`
 	StartedAt    *time.Time `json:"started_at,omitempty"`
 }
 
@@ -75,15 +79,39 @@ func (s *Server) handleAgentRuntime(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "无法读取知识库迁移任务")
 		return
 	}
-	snap := buildAgentRuntime(projects, tickets, runs, jobs)
+	calls, err := s.store.ListLLMCalls(ctx)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "无法读取模型用量")
+		return
+	}
+	snap := buildAgentRuntime(projects, tickets, runs, jobs, calls)
 	if s.dingtalk != nil {
-		if authErr := s.dingtalk.dwsAuthError(); authErr != "" {
-			for i := range snap.Projects {
-				for j := range snap.Projects[i].Channels {
-					if snap.Projects[i].Channels[j].Kind == "dingtalk" {
+		authErr := s.dingtalk.dwsAuthError()
+		for i := range snap.Projects {
+			prjSnap := s.projectDingTalkStatusSnapshot(orderedProjectForRuntime(projects, snap.Projects[i].ProjectID))
+			mode, _ := prjSnap["mode"].(string)
+			streamSt, _ := prjSnap["stream"].(dingtalk.StreamStatus)
+			for j := range snap.Projects[i].Channels {
+				if snap.Projects[i].Channels[j].Kind != "dingtalk" {
+					continue
+				}
+				if mode == "stream" {
+					switch streamSt.State {
+					case "connected":
+						snap.Projects[i].Channels[j].Detail = "企业内部应用 Stream 长连接已就绪（支持单聊与群聊，无需公网 IP）。"
+					case "error":
 						snap.Projects[i].Channels[j].Status = "failed"
-						snap.Projects[i].Channels[j].Detail = authErr
+						snap.Projects[i].Channels[j].Detail = "Stream 连接失败: " + streamSt.LastError
+					default:
+						snap.Projects[i].Channels[j].Detail = "企业内部应用 Stream 模式连接中。"
+						if streamSt.LastError != "" {
+							snap.Projects[i].Channels[j].Detail += "（" + streamSt.LastError + "）"
+						}
 					}
+				}
+				if authErr != "" {
+					snap.Projects[i].Channels[j].Status = "failed"
+					snap.Projects[i].Channels[j].Detail = authErr
 				}
 			}
 		}
@@ -91,9 +119,18 @@ func (s *Server) handleAgentRuntime(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, snap)
 }
 
+func orderedProjectForRuntime(projects []*domain.Project, id string) *domain.Project {
+	for _, p := range projects {
+		if p != nil && p.ID == id {
+			return p
+		}
+	}
+	return nil
+}
+
 // buildAgentRuntime joins the live records into one topology per project.
 // Closed tickets are omitted. DingTalk and Dispatcher reflect active webhook/dws wiring.
-func buildAgentRuntime(projects []*domain.Project, tickets []*domain.Ticket, runs []*domain.AgentRun, jobs []*domain.KBImportJob) AgentRuntimeSnapshot {
+func buildAgentRuntime(projects []*domain.Project, tickets []*domain.Ticket, runs []*domain.AgentRun, jobs []*domain.KBImportJob, calls []*domain.LLMCall) AgentRuntimeSnapshot {
 	ordered := make([]*domain.Project, 0, len(projects))
 	for _, prj := range projects {
 		if prj != nil {
@@ -112,6 +149,7 @@ func buildAgentRuntime(projects []*domain.Project, tickets []*domain.Ticket, run
 	}
 
 	snap := AgentRuntimeSnapshot{Projects: []ProjectAgentRuntime{}}
+	usageByTicket := ticketAgentUsageByTicket(calls, runs)
 	for _, prj := range projects {
 		name := prj.Name
 		if name == "" {
@@ -157,7 +195,13 @@ func buildAgentRuntime(projects []*domain.Project, tickets []*domain.Ticket, run
 			return activeTickets[i].LastActivityAt.After(activeTickets[j].LastActivityAt)
 		})
 		for _, tk := range activeTickets {
-			view.Agents = append(view.Agents, ticketNode(tk, latestTicketRun(runs, tk.ID)))
+			node := ticketNode(tk, latestTicketRun(runs, tk.ID))
+			if usage, ok := usageByTicket[tk.ID]; ok {
+				node.TokensIn = usage.TokensIn
+				node.TokensOut = usage.TokensOut
+				node.Calls = usage.Calls
+			}
+			view.Agents = append(view.Agents, node)
 		}
 		view.Agents = append(view.Agents,
 			kbNode(prj.ID, jobs),

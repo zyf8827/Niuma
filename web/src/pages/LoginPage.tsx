@@ -25,16 +25,24 @@ export function LoginPage({ onSuccess }: { onSuccess: (u: User) => void }) {
   };
 
   return (
-    <div style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', background: '#f0f2f5' }}>
-      <Card style={{ width: 380, boxShadow: '0 8px 24px rgba(0,0,0,0.08)' }}>
-        <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 12 }}>
-          <MendoraLogo size={44} />
+    <div className="mendora-hero-bg">
+      <Card
+        style={{
+          width: '100%',
+          maxWidth: 400,
+          borderRadius: 16,
+          border: '1px solid var(--mendora-border)',
+          boxShadow: '0 12px 32px rgba(15, 23, 42, 0.08)',
+        }}
+      >
+        <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 14 }}>
+          <MendoraLogo size={46} />
         </div>
-        <Typography.Title level={3} style={{ marginTop: 0, marginBottom: 4, textAlign: 'center' }}>
+        <Typography.Title level={3} style={{ marginTop: 0, marginBottom: 4, textAlign: 'center', letterSpacing: '-0.02em' }}>
           Mendora 控制台
         </Typography.Title>
-        <Typography.Paragraph type="secondary" style={{ textAlign: 'center', marginBottom: 24 }}>
-          智能技术支持工作台
+        <Typography.Paragraph type="secondary" style={{ textAlign: 'center', marginBottom: 24, fontSize: 13 }}>
+          多智能体研发支持与工单排查工作台
         </Typography.Paragraph>
         {error && <Alert type="error" message={error} showIcon style={{ marginBottom: 16 }} />}
         <Form layout="vertical" onFinish={onFinish} initialValues={{ source: 'local' }}>

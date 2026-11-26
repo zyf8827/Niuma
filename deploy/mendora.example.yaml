@@ -1,7 +1,7 @@
 server:
   addr: ":18487"
-  # 反向代理后的对外根地址。留空则管理台不生成钉钉回调地址。
-  # 也可用环境变量 MENDORA_PUBLIC_BASE_URL 覆盖。
+  # 反向代理后的对外根地址，不能带路径。留空时按监听端口使用 http://127.0.0.1。
+  # 正式部署必须填写外部能访问的地址。也可用环境变量 MENDORA_PUBLIC_BASE_URL 覆盖。
   public_base_url: ""
   # 生产环境改为 false，不再灌入演示项目和工单。没有超级管理员时仍会创建 admin / admin123。
   dev_seed: true

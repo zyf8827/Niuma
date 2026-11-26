@@ -112,6 +112,7 @@ export function AccountsPanel() {
       <Table<User>
         rowKey="id"
         size="small"
+        scroll={{ x: 'max-content' }}
         loading={isLoading}
         dataSource={data?.items ?? []}
         pagination={false}

@@ -9,6 +9,28 @@ import (
 	"time"
 )
 
+func TestNotify_OmitsEmptyWebLink(t *testing.T) {
+	msg := Message{TicketNumber: "ERP-1", Title: "导出失败", Priority: "P2", Summary: "请缩短时间范围", Reason: "技术协助"}
+	md := dingTalkMarkdown(msg)
+	if strings.Contains(md, "点击前往") || strings.Contains(md, "](") {
+		t.Fatalf("empty web url should omit the link: %s", md)
+	}
+	mail := emailBody("mendora@corp.com", []string{"a@corp.com"}, msg)
+	if strings.Contains(mail, "链接:") {
+		t.Fatalf("empty web url should omit the email link: %s", mail)
+	}
+
+	msg.WebURL = "https://mendora.example.com/tickets/tkt_1"
+	md = dingTalkMarkdown(msg)
+	if !strings.Contains(md, "[点击前往 Web 处理](https://mendora.example.com/tickets/tkt_1)") {
+		t.Fatalf("expected ticket link, got %s", md)
+	}
+	mail = emailBody("mendora@corp.com", []string{"a@corp.com"}, msg)
+	if !strings.Contains(mail, "链接: https://mendora.example.com/tickets/tkt_1\n") {
+		t.Fatalf("expected email link, got %s", mail)
+	}
+}
+
 func TestNotify_WebhookSignatureAndDedupe(t *testing.T) {
 	var gotSig string
 	var hits int

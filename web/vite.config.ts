@@ -20,6 +20,7 @@ function backendProxy(): ProxyOptions {
 export default defineConfig({
   plugins: [react()],
   server: {
+    host: true,
     port: 18488,
     strictPort: true,
     proxy: {

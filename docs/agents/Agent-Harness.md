@@ -138,7 +138,7 @@ type Tool interface {
 | `TranscribeAudio` | `POST /audio/transcriptions` | multipart 上传，请求 `verbose_json` |
 | `OCRImage` | `POST /chat/completions` | 带 `image_url` 的视觉识别 |
 
-- `Chat` 不解析模型的推理内容字段，只取 `content` 与 `tool_calls`；HTTP 超时固定 120 秒；对 429 / 5xx 及网络错误最多重试 2 次，主档位失败后按 `ModelProfile.Fallback` 顺序降级；**没有限流与用量落库**。
+- `Chat` 不解析模型的推理内容字段，只取 `content` 与 `tool_calls`；HTTP 超时固定 120 秒；对 429 / 5xx 及网络错误最多重试 2 次，主档位失败后按 `ModelProfile.Fallback` 顺序降级。调用方用 `WithCallAttr` 带上项目、运行和角色后，成功的那一次写入 `llm_calls`（含降级后的实际模型）。没有限流，也不算金额。向量、语音转写和 OCR 不记用量。连通性测试不带归属，因此不记。
 - `Redactor` 是预留的出站脱敏钩子，目前只有空实现。
 - 模型档位解析 `ResolveModel(role, projectModels, systemLLM)` 是四级继承：**Project 角色 > Project 默认 > 系统角色默认 > 系统全局默认**。档位名不存在或一路为空都返回错误。只支持 `dispatcher / ticket / curator / memory_reflect` 四个角色。
 - 档位与 provider 只在系统配置里定义；Project 的 `models` 只能填已有档位名或留空。

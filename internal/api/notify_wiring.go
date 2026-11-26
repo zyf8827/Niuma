@@ -71,8 +71,8 @@ func (s *Server) NotifyTicket(ctx context.Context, prj *domain.Project, tk *doma
 
 	s.cfgMu.RLock()
 	notifier := s.notifier
-	publicBaseURL := strings.TrimRight(s.cfg.Server.PublicBaseURL, "/")
 	s.cfgMu.RUnlock()
+	publicBaseURL := s.publicBaseURL()
 	if notifier == nil {
 		return
 	}
@@ -92,10 +92,7 @@ func (s *Server) NotifyTicket(ctx context.Context, prj *domain.Project, tk *doma
 		summary = tk.Title
 	}
 
-	webURL := ""
-	if publicBaseURL != "" {
-		webURL = publicBaseURL + "/tickets/" + tk.ID
-	}
+	webURL := config.PublicTicketURL(publicBaseURL, tk.ID)
 
 	msg := notify.Message{
 		Kind:         kind,

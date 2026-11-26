@@ -103,6 +103,10 @@ func (c *Curator) ReflectRoleMemory(ctx context.Context, prj *domain.Project, ro
 	sys := fmt.Sprintf("你是 Mendora 的行为记忆反思器。请根据近期工单样本，更新 %s Agent 的「自动沉淀经验（Learned）」区块。只输出更新后的 Learned 区块纯 Markdown 列表，不要修改或输出 Pinned 区块，总字数控制在 %d 字以内。", role, maxChars/2)
 	user := fmt.Sprintf("当前 Learned 区块：\n%s\n\n近期样本工单：\n%s", sec.Learned, summaryBuf.String())
 
+	ctx = llm.WithCallAttr(ctx, llm.CallAttr{
+		ProjectID: prj.ID,
+		Role:      string(domain.AgentRoleMemoryReflect),
+	})
 	resp, err := c.provider.Chat(ctx, llm.ChatRequest{
 		ProfileName: profileName,
 		Messages: []llm.Message{

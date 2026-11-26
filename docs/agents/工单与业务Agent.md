@@ -50,7 +50,7 @@
 
 系统提示词依次是：角色与三条铁律 → Project 档案（`profile_md`）→ 工单 Agent 的私有记忆 `MEMORY.md` → 项目附加指令（`ticket_agent.extra_prompt`）。
 
-Web 建单、重开、交回 AI 和技术协助回复会将工单变化及时间线任务同时持久化。默认调度器每秒认领，单进程串行执行，运行上限 20 分钟。租约 21 分钟，同工单按顺序认领，旧租约不能确认后来重领的任务。重启后使用工单资料和最近 20 条时间线重新组装上下文。人工接管或工单版本变化会取消旧运行，旧版本无权提交状态变更。
+Web 建单、重开、交回 AI 和技术协助回复会将工单变化及时间线任务同时持久化。调度器每秒按系统 `sandbox.max_global_concurrent_agents`（缺省 5）补位启动工单 Agent，同一项目同时不超过 `ticket_agent.max_concurrent`（缺省 3）。单轮时长、步数和 token 用 `TicketAgentConfig.Resolved`：缺省 15 分钟、40 步、80 万 token；单工单累计缺省 300 万 token，达到后写 `agent_budget_exhausted` 并不再自动排查。认领后的租约比这一轮时长多 1 分钟。同工单按顺序认领，旧租约不能确认后来重领的任务。重启后使用工单资料和最近 20 条时间线重新组装上下文。人工接管或工单版本变化会取消旧运行，旧版本无权提交状态变更。
 
 工具集（`BuildToolset`）包含下面 9 个内置工具（Web 工单执行器还会按条件额外装入沙箱文件工具、外部知识源与多模态工具）：
 
@@ -76,12 +76,21 @@ Web 建单、重开、交回 AI 和技术协助回复会将工单变化及时间
 
 ## 3. 调度 Agent（`agents/dispatcher`）
 
-设计上它是**唯一允许对外发言**的 Agent，每个事件现拼一份有界上下文，不维护长对话。现有构件：
+每个项目一份配置，没有常驻长会话。`@` 或单聊进来时现拼一轮：角色约束、Project 档案、本角色私有记忆、本会话未关闭工单、回溯窗口。钉钉出站走 `dingtalkOutboundSender`，`reply` 发送前过 `OutboundGuard`。
 
-- `BuildWorkbenchContext(prj, mem, activeTickets, windowMessages)`：拼装"角色与硬约束 → Project 档案 → 调度 Agent 私有记忆 → 进行中工单看板 → 回溯窗口消息"。
-- `GuardedReplyTool`（工具名 `reply`，权限 `im_send`，让出）：发送前过 `OutboundGuard`，通过后调 `channel.Sender.SendText`。
+项目详情「Agent 设置 → 调度 Agent」写入 `agent_config.dispatcher`，缺省由 `DispatcherConfig.Resolved` 补上：
 
-`channel.Sender` 接口（`Capabilities / SendText / SendMarkdown`）目前**没有生产实现**；`dingtalk.BotSender` 面向 webhook、方法签名不同，并不实现它。调度 Agent 也还没有运行循环，以及建单、受理线索、发卡片等工具。
+| 字段 | 默认 | 作用 |
+| --- | --- | --- |
+| `lookback_minutes` / `lookback_max_messages` | 120 分钟 / 200 条 | 回溯窗口，先按时间丢掉更早的消息，再保留最新若干条 |
+| `max_steps_per_run` / `max_tokens_per_run` / `max_seconds_per_run` | 16 步 / 20 万 token / 180 秒 | 单次运行预算 |
+| `debounce_seconds` / `debounce_max_seconds` | 8 秒 / 45 秒 | 同一会话连续发言合并成一轮。安静达到静默秒数，或从第一句起超过最长等待，才调用模型。0 表示立即跑 |
+
+工具：`create_ticket`、`append_to_ticket`、`query_ticket`、`escalate_ticket`、`close_ticket`、`reply`。未配置模型密钥时按归属结果直接建单或归入。
+
+同一会话用 `convMu` 串行更新窗口，模型调用不占这把锁。运行中又收到 `@` 时不取消本轮（取消可能把同一件事建成两张工单），本轮结束后再按静默时间合并一轮。未 `@` 的群消息仍立即做规则归属；若此时已在等待调度，这些插话会把静默计时往后推，但不超过最长等待。
+
+受理线索、快速答复和重复问题合并仍未做。`allow_quick_answer` 与 `quick_answer_min_score` 不生效。
 
 ### 出站守卫（`channel.OutboundGuard`）
 
@@ -97,7 +106,7 @@ Web 建单、重开、交回 AI 和技术协助回复会将工单变化及时间
 - `CurateTicket`：对已关闭工单（跳过 `quick` 与 `invalid`）检索 5 条相似知识，让模型输出 `ADD / UPDATE / DELETE / NOOP` 动作数组，逐条写知识库。每个动作各产生一次 Git 提交，提交信息带来源工单号。
 - `ReflectRoleMemory`：按角色读取 `MEMORY.md`，让模型只重写 Learned 区块，再经 `memory.SaveReflection` 落盘（保护 Pinned 区、校验字数上限），并写一条 `agent_memory_changes`。
 
-手动反思已通过 Web 接线。关闭工单后的提炼和定时反思尚未接线。
+关闭工单后会提炼。`curator.enabled` 为 false 时跳过；`learn_from_auto_closed` 为 false 时跳过 `resolution=auto_closed` 的工单。`nightly_cron` 不生效。记忆反思在 `memory.auto_reflect_enabled` 打开时每 24 小时跑一次，不读 `reflect_cron`。手动反思在项目页「角色记忆」里。知识库迁移的步数、token 和时长在「Agent 设置 → 知识库迁移」，缺省 60 步 / 120 万 token / 20 分钟，模型档位用总结 Agent。
 
 ## 5. 消息归属（`conversation/correlator.go`）
 
@@ -112,7 +121,7 @@ Web 建单、重开、交回 AI 和技术协助回复会将工单变化及时间
 | S7 认领人 | 发送人是技术人员、候选处于 `human_handling` 且是其认领人 | +0.60 |
 | N1 多候选惩罚 | 发送人近期同时活跃于多个候选 | −0.20 |
 
-决策：最高分低于 0.40 判 `unattributed`；不低于 0.80 且领先第二名 0.20 以上判 `attach`；其余判 `llm_judge`（留给后续的 LLM 裁决，这部分未实现）。设计里的 S5 文件邻近与 S6 语义相似没有实现。
+决策：最高分低于 0.40 判 `unattributed`；不低于项目的 `correlation.auto_attach_min_score`（默认 0.80）且领先第二名 0.20 以上判 `attach`；其余判 `llm_judge`（留给后续的 LLM 裁决，这部分未实现）。设计里的 S5 文件邻近与 S6 语义相似没有实现。
 
 ## 6. 通知服务（`notify/service.go`）
 

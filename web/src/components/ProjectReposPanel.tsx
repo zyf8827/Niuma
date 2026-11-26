@@ -202,6 +202,7 @@ export function ProjectReposPanel({ projectId, readonly = false }: ProjectReposP
       <Table<ProjectRepo>
         rowKey="id"
         size="small"
+        scroll={{ x: 'max-content' }}
         loading={repos.isLoading}
         dataSource={repos.data?.items ?? []}
         columns={columns}

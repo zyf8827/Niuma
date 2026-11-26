@@ -24,13 +24,70 @@ import (
 	"mendora/internal/store"
 )
 
-const ticketRunTimeout = 20 * time.Minute
+// DispatchTicketAgents starts ticket-agent runs up to the system-wide cap.
+// Each run still finishes before its goroutine returns; the scheduler does not wait.
+func (s *Server) DispatchTicketAgents(ctx context.Context) error {
+	s.cfgMu.RLock()
+	capN := s.cfg.Sandbox.MaxGlobalConcurrentAgents
+	s.cfgMu.RUnlock()
+	if capN <= 0 {
+		capN = 5
+	}
+	if capN > 50 {
+		capN = 50
+	}
+	s.ticketMu.Lock()
+	room := capN - s.ticketRunning
+	if room <= 0 {
+		s.ticketMu.Unlock()
+		return nil
+	}
+	s.ticketRunning += room
+	s.ticketMu.Unlock()
+	for i := 0; i < room; i++ {
+		go func() {
+			defer func() {
+				s.ticketMu.Lock()
+				s.ticketRunning--
+				s.ticketMu.Unlock()
+			}()
+			if err := s.ProcessTicketAgentEvent(ctx); err != nil && s.logger != nil {
+				s.logger.Warn("ticket agent", "error", err)
+			}
+		}()
+	}
+	return nil
+}
+
+func (s *Server) tryAcquireTicketSlot(projectID string, maxConcurrent int) bool {
+	if maxConcurrent <= 0 {
+		maxConcurrent = 3
+	}
+	s.ticketMu.Lock()
+	defer s.ticketMu.Unlock()
+	if s.ticketProjects[projectID] >= maxConcurrent {
+		return false
+	}
+	s.ticketProjects[projectID]++
+	return true
+}
+
+func (s *Server) releaseTicketSlot(projectID string) {
+	s.ticketMu.Lock()
+	defer s.ticketMu.Unlock()
+	if n := s.ticketProjects[projectID]; n > 1 {
+		s.ticketProjects[projectID] = n - 1
+		return
+	}
+	delete(s.ticketProjects, projectID)
+}
 
 // ProcessTicketAgentEvent processes one pending ticket event. The lease outlasts the run deadline.
 func (s *Server) ProcessTicketAgentEvent(ctx context.Context) error {
 	now := time.Now().UTC()
 	token := domain.NewID("lease")
-	ev, err := s.store.ClaimTicketAgentEvent(ctx, now, now.Add(ticketRunTimeout+time.Minute), token)
+	// Short lease until the project budget is known. RenewTicketAgentLease extends it.
+	ev, err := s.store.ClaimTicketAgentEvent(ctx, now, now.Add(2*time.Minute), token)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil
 	}
@@ -63,6 +120,32 @@ func (s *Server) ProcessTicketAgentEvent(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	limits := prj.AgentConfig.TicketAgent.Resolved()
+	runFor := time.Duration(limits.MaxMinutesPerRun) * time.Minute
+	deadline := time.Now().UTC().Add(runFor)
+	if err := s.store.RenewTicketAgentLease(ctx, ev.ID, token, deadline.Add(time.Minute)); err != nil {
+		return err
+	}
+	usedTokens := 0
+	for _, run := range runs {
+		if run.Role == domain.AgentRoleTicket {
+			usedTokens += run.TokensIn + run.TokensOut
+		}
+	}
+	if usedTokens >= limits.MaxTokensPerTicket {
+		if err := s.store.AppendTicketEvent(ctx, newTicketEvent(tk.ID, "agent_budget_exhausted", "system", map[string]any{
+			"message":     "本工单累计 token 已达上限，不再自动排查",
+			"used_tokens": usedTokens,
+			"max_tokens":  limits.MaxTokensPerTicket,
+		})); err != nil {
+			return err
+		}
+		return s.store.CompleteTicketAgentEvent(ctx, ev.ID, token)
+	}
+	if !s.tryAcquireTicketSlot(prj.ID, limits.MaxConcurrent) {
+		return s.store.RenewTicketAgentLease(ctx, ev.ID, token, time.Now().UTC().Add(5*time.Second))
+	}
+	defer s.releaseTicketSlot(prj.ID)
 
 	s.cfgMu.RLock()
 	cfg := s.cfg.LLM
@@ -84,7 +167,7 @@ func (s *Server) ProcessTicketAgentEvent(ctx context.Context) error {
 	}
 
 	expectedRev := tk.Revision
-	runCtx, cancel := context.WithDeadline(ctx, now.Add(ticketRunTimeout))
+	runCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	// Cancel a pending model request when a human takes over or closes the ticket.
 	go func() {
@@ -110,7 +193,7 @@ func (s *Server) ProcessTicketAgentEvent(ctx context.Context) error {
 		defer stopSandbox()
 	}
 	extraTools = append(extraTools, s.buildExternalSourceTools(prj)...)
-	gw := llm.NewGateway(cfg, nil)
+	gw := s.llmGateway(cfg)
 	if mounts.AttachDir != "" {
 		ocrProfile := ""
 		if capOCR, capErr := llm.ResolveCapability(config.ModelKindOCR, prj.AgentConfig.Models, cfg); capErr == nil && capOCR.Mode == llm.CapabilityModeProfile {
@@ -168,9 +251,11 @@ func (s *Server) ProcessTicketAgentEvent(ctx context.Context) error {
 	}
 
 	opts := ticketagent.RunOptions{
-		MaxContext: resolved.Profile.MaxContext,
-		Publish:    s.sse.Publish,
-		ExtraTools: extraTools,
+		MaxContext:  resolved.Profile.MaxContext,
+		SpentTokens: usedTokens,
+		Compaction:  s.harnessCompaction(resolved.Profile.MaxContext),
+		Publish:     s.sse.Publish,
+		ExtraTools:  extraTools,
 		BeforeToolCall: func(ctx context.Context, call llm.ToolCall, _ *tool.Env) string {
 			current, err := s.store.GetTicket(ctx, tk.ID)
 			if err != nil || current.HandlingMode != domain.HandlingModeAI || current.Status != domain.TicketStatusInvestigating || current.Revision != atomic.LoadInt64(&expectedRev) {
@@ -214,7 +299,7 @@ func (s *Server) ProcessTicketAgentEvent(ctx context.Context) error {
 			}
 			s.NotifyTicket(ctx, prj, updated, notify.KindIssueConfirmed, "initial", reason)
 		}
-		s.dispatchTicketOutboundToDingTalk(ctx, updated, tk.Status)
+		s.dispatchTicketOutboundToDingTalk(ctx, prj, updated, tk.Status)
 	}
 	return s.store.CompleteTicketAgentEvent(ctx, ev.ID, token)
 }
@@ -262,11 +347,13 @@ func (s *Server) prepareTicketSandboxAndTools(
 			RunAs:      sbxCfg.RunAs,
 			CPUs:       sbxCfg.DefaultCPU,
 			MemoryMB:   sbxCfg.DefaultMemoryMB,
+			PidsLimit:  sbxCfg.DefaultPidsLimit,
 			Mounts:     *mounts,
 		}
 		if err := s.sandbox.StartContainer(ctx, spec); err == nil {
 			containerName := spec.Name()
 			bridge := tools.NewFSBridge(*mounts, containerName, s.sandbox)
+			applyBashLimits(bridge, sbxCfg)
 			stopFn := func() {
 				stopCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 				defer cancel()
@@ -281,9 +368,20 @@ func (s *Server) prepareTicketSandboxAndTools(
 		}
 	}
 	if mounts.ReposDir != "" || mounts.AttachDir != "" || mounts.KBDir != "" {
-		return tools.ReadOnlyToolset(tools.NewFSBridge(*mounts, "", nil)), nil
+		bridge := tools.NewFSBridge(*mounts, "", nil)
+		applyBashLimits(bridge, sbxCfg)
+		return tools.ReadOnlyToolset(bridge), nil
 	}
 	return nil, nil
+}
+
+func applyBashLimits(bridge *tools.FSBridge, cfg config.SandboxConfig) {
+	if cfg.BashDefaultTimeoutSec > 0 {
+		bridge.BashDefaultTimeout = time.Duration(cfg.BashDefaultTimeoutSec) * time.Second
+	}
+	if cfg.BashMaxTimeoutSec > 0 {
+		bridge.BashMaxTimeout = time.Duration(cfg.BashMaxTimeoutSec) * time.Second
+	}
 }
 
 func isExistingDir(p string) bool {

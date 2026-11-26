@@ -7,7 +7,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"mendora/internal/auth"
 	"mendora/internal/config"
@@ -143,4 +146,145 @@ func TestTicketWorker_CreatesRunsAndResumesAfterTechAssist(t *testing.T) {
 		t.Fatalf("human ticket started an AI run: %v, %v", humanRuns, err)
 	}
 
+}
+
+func TestTicketWorker_StopsAtTicketTokenCapAndProjectConcurrency(t *testing.T) {
+	ctx := t.Context()
+	st := store.NewMemoryStore()
+	project := &domain.Project{ID: "project", Key: "ERP"}
+	project.AgentConfig.TicketAgent.MaxConcurrent = 1
+	project.AgentConfig.TicketAgent.MaxTokensPerTicket = 50
+	if err := st.CreateProject(ctx, project); err != nil {
+		t.Fatal(err)
+	}
+	hash, err := auth.HashPassword("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	user := &domain.User{ID: "admin", Username: "admin", PasswordHash: hash, Role: domain.RoleSuperAdmin, Active: true}
+	if err := st.CreateUser(ctx, user); err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	stopModel := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(stopModel)
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		<-release
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{map[string]any{
+				"finish_reason": "tool_calls",
+				"message": map[string]any{
+					"role": "assistant",
+					"tool_calls": []any{map[string]any{
+						"id": "call_1", "type": "function",
+						"function": map[string]string{"name": "request_tech_assist", "arguments": `{"questions":["等一下"]}`},
+					}},
+				},
+			}},
+		})
+	}))
+	defer model.Close()
+	cfg := config.Default()
+	cfg.LLM.DefaultModelProfile = "test"
+	cfg.LLM.ModelProfiles["test"] = config.ModelProfile{Provider: "test", Model: "test"}
+	cfg.LLM.Providers["test"] = config.ProviderConfig{BaseURL: model.URL, APIKey: "test"}
+	cfg.Sandbox.MaxGlobalConcurrentAgents = 4
+	authSvc := auth.NewService(st)
+	_, token, err := authSvc.Login(ctx, user.Username, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := NewServer(cfg, st, authSvc, nil, nil, nil, slog.Default())
+	router := s.Router()
+	post := func(path, body string) domain.Ticket {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		r.AddCookie(&http.Cookie{Name: auth.CookieName, Value: token})
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, r)
+		if w.Code != http.StatusCreated {
+			t.Fatalf("%s returned %d: %s", path, w.Code, w.Body)
+		}
+		var tk domain.Ticket
+		if err := json.Unmarshal(w.Body.Bytes(), &tk); err != nil {
+			t.Fatal(err)
+		}
+		return tk
+	}
+	capped := post("/api/v1/projects/project/tickets", `{"title":"已花完"}`)
+	if err := st.CreateAgentRun(ctx, &domain.AgentRun{
+		ID: "arun_spent", ProjectID: project.ID, TicketID: capped.ID, Role: domain.AgentRoleTicket,
+		Status: "completed", TokensIn: 40, TokensOut: 20,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ProcessTicketAgentEvent(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("token cap still called the model %d times", calls.Load())
+	}
+	events, err := st.ListTicketEvents(ctx, capped.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seenBudget := false
+	for _, ev := range events {
+		if ev.Type == "agent_budget_exhausted" {
+			seenBudget = true
+		}
+	}
+	if !seenBudget {
+		t.Fatal("missing agent_budget_exhausted event")
+	}
+
+	project.AgentConfig.TicketAgent.MaxTokensPerTicket = 3000000
+	if err := st.UpdateProject(ctx, project); err != nil {
+		t.Fatal(err)
+	}
+	first := post("/api/v1/projects/project/tickets", `{"title":"先跑"}`)
+	second := post("/api/v1/projects/project/tickets", `{"title":"后跑"}`)
+	errCh := make(chan error, 1)
+	go func() { errCh <- s.ProcessTicketAgentEvent(context.Background()) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for calls.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if calls.Load() == 0 {
+		t.Fatal("first ticket never called the model")
+	}
+	done := make(chan error, 1)
+	go func() { done <- s.ProcessTicketAgentEvent(context.Background()) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("second ticket was not deferred by max_concurrent")
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("model calls = %d, want 1 while the first run holds the slot", calls.Load())
+	}
+	stopModel()
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("first run did not finish")
+	}
+	runs, err := st.ListAgentRuns(ctx, first.ID)
+	if err != nil || len(runs) == 0 {
+		t.Fatalf("first ticket runs = %+v, %v", runs, err)
+	}
+	secondRuns, err := st.ListAgentRuns(ctx, second.ID)
+	if err != nil || len(secondRuns) != 0 {
+		t.Fatalf("second ticket started: %+v, %v", secondRuns, err)
+	}
 }

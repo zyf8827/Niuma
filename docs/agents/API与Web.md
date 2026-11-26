@@ -27,14 +27,15 @@
 | `GET /healthz` | 存活检查，不需要登录 |
 | `GET /auth/login-options` | 无需登录，只返回 LDAP 可用标志和演示账号提示标志 |
 | `POST /auth/login`、`POST /auth/logout` | 登录、登出。登录可传 `source=local\|ldap`，默认 `local` |
-| `POST /webhooks/dingtalk/{project_id}` | 钉钉机器人回调，不需要登录；解析后按 `@`/归属分发到调度 Agent 或静默归入工单 |
+| `POST /webhooks/dingtalk/{project_id}` | 钉钉企业内部应用机器人 HTTP 回调（不需登录）；配置 `dingtalk_app_secret` 时校验 `timestamp`/`sign`，验签与解析后立即返回 200 并后台异步分发到调度 Agent 或静默归入工单 |
 | `GET /me` | 当前用户 |
 | `GET /users`、`POST /users` | 超管读取账号列表或创建本地账号，密码须 6 至 72 字节 |
 | `PUT /users/{id}`、`DELETE /users/{id}` | 超管编辑账号（姓名、角色、启停、钉钉 ID、重置密码）或删除账号；禁止自删/停用自己或最后一个管理员 |
 | `GET /projects`、`POST /projects` | 项目列表、创建（key 自动转大写） |
 | `GET /projects/{id}` | 项目详情，附 `resolved_models` |
+| `GET /projects/{id}/dingtalk/status` | 已登录。查看项目专属钉钉机器人（`dingtalk_bot`）或系统继承模式的运行态与 Stream 连接状态 |
 | `PUT /projects/{id}/profile` | 更新项目档案 `profile_md` |
-| `PUT /projects/{id}/agent-config` | **整体替换** `agent_config`；模型字段必须是系统已定义且类型匹配的档位名或留空，否则 400。Webhook、外部源 `dsn` / `headers` 只写不回显，省略原字段时保留已有值 |
+| `PUT /projects/{id}/agent-config` | **整体替换** `agent_config`；模型字段必须是系统已定义且类型匹配的档位名或留空，否则 400。`dingtalk_bot.app_secret`、通知 Webhook、外部源 `dsn` / `headers` 只写不回显，省略原字段时保留已有值；保存后即时热更新项目机器人与 Stream 连接 |
 | `POST /projects/{id}/external-sources/test` | 仅超管。测试项目外部知识源（MCP / 只读 SQL / 钉钉文档）连通性，返回 `ok` 与耗时 |
 | `GET /projects/{id}/repos` | 已登录可读。列出项目配置的代码仓库（含 `has_secret`，不含 `secret`） |
 | `POST /projects/{id}/repos`、`PUT`、`DELETE /projects/{id}/repos/{repo_id}` | 仅管理员。新增、更新、删除项目代码仓库；更新时 `secret` 留空保留原值，传 `clear_secret=true` 清除 |
@@ -61,9 +62,11 @@
 | `POST /tickets/{id}/relay-reply` | `{content}`；人工代发回复到原钉钉群会话（豁免 `OutboundGuard`）并写时间线 |
 | `PUT /tickets/{id}/human-conclusion` | 写人工结论 |
 | `GET /tickets/{id}/export` | 流式返回 zip（`ticket.json`、`README.md`、`timeline.jsonl`、`agent/`、`attachments/`） |
-| `GET /agent-runtime` | 已登录。按项目返回运行拓扑：钉钉 IM、Web 建单、调度 Agent，以及未关闭工单上的工单 Agent、知识库迁移、知识整理和记忆反思。状态来自工单、最近一次运行记录和迁移任务 |
+| `GET /agent-runtime` | 已登录。按项目返回运行拓扑：钉钉 IM、Web 建单、调度 Agent，以及未关闭工单上的工单 Agent、知识库迁移、知识整理和记忆反思。状态来自工单、最近一次运行记录和迁移任务。工单卡片另带该工单工单 Agent 的输入、输出和调用次数 |
 | `GET /live` | 已登录。SSE。工单、Agent 运行或知识库迁移写入提交后推送 `event: status`。缓冲满时改推 `kind=refresh`。心跳 15 秒并复查会话 |
 | `GET /tickets/{id}/agent/runs` | 工单的 Agent 运行记录 |
+| `GET /tickets/{id}/model-usage` | 已登录。该工单工单 Agent 的模型用量（输入、输出、调用次数，按模型汇总）。调度 Agent 不计入 |
+| `GET /system/model-usage` | 仅超管。全部 Agent 的模型用量，按模型和角色汇总 |
 | `GET /agent-runs/{id}/events` | 运行事件 |
 | `GET /agent-runs/{id}/stream` | SSE，回放已落库事件并订阅实时事件。知识库迁移与工单 Agent 都发布实时事件 |
 | `GET`、`PUT /system/ldap` | 管理员读取或应用 LDAP 设置。绑定密码仅可写，响应只返回是否已设置。保存即时生效，重启后读取启动配置 |
@@ -71,10 +74,17 @@
 | `POST /system/models/test` | 仅超管。测试指定供应商与模型档位（含自定义 `params`）的连通性，返回耗时与结果 |
 | `GET`、`PUT /system/defaults` | 模型默认档位与沙箱镜像的简版读写 |
 | `POST /system/sandboxes/check` | `{image}` 可选；沙箱环境自检 |
+| `GET /system/dingtalk/status` | 仅超管。查看企业内部应用机器人接入模式（`http`/`stream`）、OpenAPI 兜底配置及 Stream 长连接实时状态 |
+| `GET /system/dws/status` | 仅超管。查看 `dws` CLI 安装与登录态以及进行中的设备流登录会话 |
+| `GET /system/dws/groups` | 仅超管。通过已登录的 `dws` CLI 读取助理账号已加入的钉钉群列表，供项目绑定 |
+| `POST /system/dws/login/device` | 仅超管。启动 `dws auth login --device` 设备流登录，返回验证 URL 与设备码 |
+| `GET /system/dws/login/device` | 仅超管。轮询设备流登录状态与实时输出 |
+| `POST /system/dws/login/cancel` | 仅超管。取消进行中的 `dws` 设备流登录 |
+| `POST /system/dws/logout` | 仅超管。清除当前 `dws` 配置目录的钉钉登录态 |
 
 ## 4. 配置接口的语义
 
-- `PUT /system/config` 里 `media / sandbox / channel / harness / notify / retention` 是**整段替换**；`llm` 是逐字段合并，provider 的 `api_key` 可写但不回显（留空保留原值，响应通过 `has_api_key` 表示是否已配置）。调用方必须回传完整段落。`server` 只接受 `public_base_url`：空字符串清空，省略该段则保留原值。地址须是 `http` 或 `https` 根地址，不能带账号、路径、参数或锚点，末尾斜杠会被去掉。
+- `PUT /system/config` 里 `media / sandbox / channel / harness / notify / retention` 是**整段替换**；`channel.dingtalk_app_secret` 只写不回显（留空保留原值，响应通过 `has_dingtalk_app_secret` 标识）；`llm` 是逐字段合并，provider 的 `api_key` 可写但不回显（留空保留原值，响应通过 `has_api_key` 表示是否已配置）。调用方必须回传完整段落。`server` 只接受 `public_base_url`：空字符串清空，省略该段则保留原值。地址须是 `http` 或 `https` 根地址，不能带账号、路径、参数或锚点，末尾斜杠会被去掉。管理台在「系统设置 → 基础设置」编辑。该地址用于钉钉回调、机器人消息和结论卡片中的工单链接，以及邮件和群通知里的处理链接。响应另有 `default_public_base_url`：配置为空时链接使用这个本机地址（`http://127.0.0.1` 加监听端口）。正式部署必须填写外部地址。
 - `api_key`、`session_secret` 与 SMTP 密码 永远不出现在响应里（`json:"-"`），`api_key_env` 可见。响应里的 `server` 只有 `public_base_url`。
 - `reset` 把 `server`、`database`、`storage` 之外的段落恢复为 `config.Default()`（默认仅预置对话大模型，其余多模态与向量能力默认留空）。`public_base_url` 属于 `server`，恢复默认时保留。
 - Embedding 允许在系统设置中修改或清空；若发生变更，接口返回 `embedding_changed: true` 与 `warnings` 提醒重建向量索引。

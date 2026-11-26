@@ -25,6 +25,7 @@ import {
   Space,
   Spin,
   Tag,
+  Tooltip,
   Tree,
   Typography,
   Upload,
@@ -654,11 +655,17 @@ export function ProjectKBPanel({ projectId }: { projectId: string }) {
                 />
               ) : (
                 <DirectoryTree
+                  className="mendora-kb-tree"
                   virtual={false}
                   blockNode
                   treeData={treeData}
                   selectedKeys={selectedPath ? [selectedPath] : []}
                   expandedKeys={expandedKeys}
+                  titleRender={(node) => (
+                    <Tooltip title={String(node.title)} placement="right" mouseEnterDelay={0.2}>
+                      <span className="mendora-kb-tree-label">{String(node.title)}</span>
+                    </Tooltip>
+                  )}
                   onExpand={(keys) => setExpandedKeys(keys.map(String))}
                   onSelect={(keys, info) => {
                     if (!info.node.isLeaf) return;

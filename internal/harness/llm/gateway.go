@@ -205,6 +205,7 @@ type OpenAICompatGateway struct {
 	cfg      config.LLMConfig
 	http     *http.Client
 	redactor Redactor
+	usage    UsageRecorder
 }
 
 func NewGateway(cfg config.LLMConfig, redactor Redactor) *OpenAICompatGateway {
@@ -216,6 +217,18 @@ func NewGateway(cfg config.LLMConfig, redactor Redactor) *OpenAICompatGateway {
 		http:     &http.Client{Timeout: 120 * time.Second},
 		redactor: redactor,
 	}
+}
+
+// SetHTTPTimeout replaces the per-request HTTP deadline. Zero keeps the 120s default.
+func (g *OpenAICompatGateway) SetHTTPTimeout(d time.Duration) {
+	if d > 0 {
+		g.http.Timeout = d
+	}
+}
+
+// SetUsageRecorder attaches metering. A nil recorder disables it.
+func (g *OpenAICompatGateway) SetUsageRecorder(rec UsageRecorder) {
+	g.usage = rec
 }
 
 func (g *OpenAICompatGateway) Chat(ctx context.Context, req ChatRequest) (*ChatResponse, error) {
@@ -241,6 +254,7 @@ func (g *OpenAICompatGateway) Chat(ctx context.Context, req ChatRequest) (*ChatR
 		}
 		resp, err := g.chatWithRetry(ctx, cand, prov, req)
 		if err == nil {
+			g.recordUsage(ctx, req.ProfileName, cand, resp)
 			return resp, nil
 		}
 		lastErr = err
@@ -362,4 +376,26 @@ func (g *OpenAICompatGateway) chatSingle(ctx context.Context, prof config.ModelP
 		TokensOut:    parsed.Usage.CompletionTokens,
 		Model:        parsed.Model,
 	}, false, nil
+}
+
+// shortcut: embeddings, ASR and OCR are not metered; record them when those responses include token counts.
+func (g *OpenAICompatGateway) recordUsage(ctx context.Context, requestedProfile string, used config.ModelProfile, resp *ChatResponse) {
+	if g.usage == nil || resp == nil {
+		return
+	}
+	attr, ok := callAttrFrom(ctx)
+	if !ok {
+		return
+	}
+	model := strings.TrimSpace(resp.Model)
+	if model == "" {
+		model = used.Model
+	}
+	g.usage.RecordLLMCall(ctx, CallUsage{
+		CallAttr:  attr,
+		Profile:   requestedProfile,
+		Model:     model,
+		TokensIn:  resp.TokensIn,
+		TokensOut: resp.TokensOut,
+	})
 }

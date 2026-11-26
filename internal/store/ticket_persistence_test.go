@@ -101,6 +101,22 @@ func checkTicketPersistence(t *testing.T, st Store) {
 	if err := st.CompleteTicketAgentEvent(ctx, second.ID, "second"); err != nil {
 		t.Fatal(err)
 	}
+	third := pendingEvent(tk.ID, now.Add(2*time.Second))
+	if err := st.AppendTicketEvent(ctx, third); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ClaimTicketAgentEvent(ctx, now.Add(2*time.Second), now.Add(3*time.Second), "hold"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RenewTicketAgentLease(ctx, third.ID, "other", now.Add(time.Hour)); !errors.Is(err, ErrConflict) {
+		t.Fatalf("renew with the wrong token = %v", err)
+	}
+	if err := st.RenewTicketAgentLease(ctx, third.ID, "hold", now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ClaimTicketAgentEvent(ctx, now.Add(time.Minute), now.Add(2*time.Hour), "early"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("renewed lease was claimed early: %v", err)
+	}
 }
 
 func pendingEvent(ticketID string, at time.Time) *domain.TicketEvent {

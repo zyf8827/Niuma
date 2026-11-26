@@ -3,10 +3,19 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
+	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -167,7 +176,7 @@ func TestDingTalkWiring_CallbackDispatcherCorrelationSilenceAndRelay(t *testing.
 	}
 	rawCB, _ := json.Marshal(cbBody)
 
-	// 1. First @ callback creates ticket via Dispatcher and sends ack text back to sessionWebhook.
+	// 1. First @ callback creates ticket asynchronously via Dispatcher and sends ack text back to sessionWebhook.
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/dingtalk/"+prj.ID, bytes.NewReader(rawCB))
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
@@ -176,14 +185,18 @@ func TestDingTalkWiring_CallbackDispatcherCorrelationSilenceAndRelay(t *testing.
 	}
 	var cbResp struct {
 		Accepted bool   `json:"accepted"`
-		Action   string `json:"action"`
-		TicketID string `json:"ticket_id"`
+		Async    bool   `json:"async"`
+		MsgID    string `json:"msg_id"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &cbResp); err != nil {
 		t.Fatal(err)
 	}
-	if !cbResp.Accepted || cbResp.Action != "created" || cbResp.TicketID == "" || cbResp.TicketID != createdTicketID {
+	if !cbResp.Accepted || !cbResp.Async || cbResp.MsgID != "msg_1" {
 		t.Fatalf("unexpected callback response: %+v", cbResp)
+	}
+	s.WaitDingTalkCallbacks()
+	if createdTicketID == "" {
+		t.Fatal("expected async callback to create ticket")
 	}
 
 	// 2. Duplicate push/pull of the same msg_1 is deduplicated and creates no second ticket.
@@ -203,7 +216,7 @@ func TestDingTalkWiring_CallbackDispatcherCorrelationSilenceAndRelay(t *testing.
 		SentAt: time.Now().UTC(), Kind: "text", Text: "补充一下截图报错 500",
 		ReplyToMsgID: "msg_1", Source: channel.SourcePull,
 	}, "")
-	if err != nil || actionFollow != "attached_silent" || attachedID != cbResp.TicketID {
+	if err != nil || actionFollow != "attached_silent" || attachedID != createdTicketID {
 		t.Fatalf("expected silent attach, got action=%q id=%q err=%v", actionFollow, attachedID, err)
 	}
 
@@ -213,7 +226,7 @@ func TestDingTalkWiring_CallbackDispatcherCorrelationSilenceAndRelay(t *testing.
 	}
 
 	// 5. Takeover to human mode -> AI outbound is silenced, but manual relay succeeds.
-	takeoverReq := httptest.NewRequest(http.MethodPost, "/api/v1/tickets/"+cbResp.TicketID+"/actions", strings.NewReader(`{"action":"takeover"}`))
+	takeoverReq := httptest.NewRequest(http.MethodPost, "/api/v1/tickets/"+createdTicketID+"/actions", strings.NewReader(`{"action":"takeover"}`))
 	takeoverReq.Header.Set("Content-Type", "application/json")
 	takeoverReq.AddCookie(&http.Cookie{Name: auth.CookieName, Value: token})
 	takeoverResp := httptest.NewRecorder()
@@ -222,7 +235,7 @@ func TestDingTalkWiring_CallbackDispatcherCorrelationSilenceAndRelay(t *testing.
 		t.Fatalf("takeover failed: %d %s", takeoverResp.Code, takeoverResp.Body)
 	}
 
-	tkHuman, err := st.GetTicket(ctx, cbResp.TicketID)
+	tkHuman, err := st.GetTicket(ctx, createdTicketID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +243,7 @@ func TestDingTalkWiring_CallbackDispatcherCorrelationSilenceAndRelay(t *testing.
 		t.Fatal("expected AI outbound to be blocked in human mode")
 	}
 
-	relayReq := httptest.NewRequest(http.MethodPost, "/api/v1/tickets/"+cbResp.TicketID+"/relay-reply", strings.NewReader(`{"content":"工程师已介入，请稍候 5 分钟重试。"}`))
+	relayReq := httptest.NewRequest(http.MethodPost, "/api/v1/tickets/"+createdTicketID+"/relay-reply", strings.NewReader(`{"content":"工程师已介入，请稍候 5 分钟重试。"}`))
 	relayReq.Header.Set("Content-Type", "application/json")
 	relayReq.AddCookie(&http.Cookie{Name: auth.CookieName, Value: token})
 	relayResp := httptest.NewRecorder()
@@ -247,5 +260,625 @@ func TestDingTalkWiring_CallbackDispatcherCorrelationSilenceAndRelay(t *testing.
 	}
 	if outbound[0]["msgtype"] != "text" || outbound[1]["msgtype"] != "actionCard" || outbound[2]["msgtype"] != "markdown" {
 		t.Fatalf("unexpected outbound msgtypes: %v, %v, %v", outbound[0]["msgtype"], outbound[1]["msgtype"], outbound[2]["msgtype"])
+	}
+}
+
+func TestDingTalkWiring_GroupBindingColdStartAntiLoopAndFallback(t *testing.T) {
+	ctx := t.Context()
+	st := store.NewMemoryStore()
+	prj := &domain.Project{ID: "prj_dt_bind", Key: "DT", Name: "群绑定测试", Status: "active"}
+	if err := st.CreateProject(ctx, prj); err != nil {
+		t.Fatal(err)
+	}
+	hash, err := auth.HashPassword("testpass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	user := &domain.User{ID: "admin", Username: "admin", DisplayName: "Admin", PasswordHash: hash, Role: domain.RoleSuperAdmin, Active: true}
+	if err := st.CreateUser(ctx, user); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var openAPISent []map[string]string
+	openAPISrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1.0/oauth2/accessToken":
+			_ = json.NewEncoder(w).Encode(map[string]any{"accessToken": "tok_api_1", "expireIn": 7200})
+		case "/v1.0/robot/groupMessages/send":
+			var p map[string]string
+			if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+				t.Error(err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			openAPISent = append(openAPISent, p)
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"processQueryKey": "pq_bind_1"})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer openAPISrv.Close()
+
+	tmp := t.TempDir()
+	phaseFile := filepath.Join(tmp, "phase.txt")
+	sendLog := filepath.Join(tmp, "send.log")
+	if err := os.WriteFile(phaseFile, []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fakeDws := filepath.Join(tmp, "dws")
+	script := `#!/bin/sh
+PHASE=$(cat ` + phaseFile + `)
+case "$*" in
+  "auth status --format json")
+    echo '{"authenticated":true,"user_id":"bot_staff_1","user_name":"Mendora助手"}'
+    ;;
+  "chat +my-groups --format json")
+    echo '{"groups":[{"openConversationId":"cid_bind_1","name":"客户反馈群1","memberCount":10,"type":"group"},{"openConversationId":"cid_bind_dws","name":"客户反馈群2","memberCount":5,"type":"group"}]}'
+    ;;
+  "chat message list --conversation-id cid_bind_dws"*)
+    echo '{"messages":[]}'
+    ;;
+  "chat message list --conversation-id cid_bind_1"*)
+    if [ "$PHASE" = "1" ]; then
+      echo '{"messages":[{"messageId":"m_hist_1","text":"@Mendora助手 历史旧报错","senderStaffId":"u_old","senderNick":"王五","createTime":"2026-04-10T09:00:00Z","isInAtList":true}]}'
+    elif [ "$PHASE" = "2" ]; then
+      echo '{"messages":[{"messageId":"m_hist_1","text":"@Mendora助手 历史旧报错","senderStaffId":"u_old","senderNick":"王五","createTime":"2026-04-10T09:00:00Z","isInAtList":true},{"messageId":"m_new_1","text":"登录页紧急报错 502","senderStaffId":"u_cust","senderNick":"赵六","createTime":"2026-04-12T10:00:00Z"}]}'
+    else
+      echo '{"messages":[{"messageId":"m_hist_1","text":"@Mendora助手 历史旧报错","senderStaffId":"u_old","senderNick":"王五","createTime":"2026-04-10T09:00:00Z","isInAtList":true},{"messageId":"m_new_1","text":"登录页紧急报错 502","senderStaffId":"u_cust","senderNick":"赵六","createTime":"2026-04-12T10:00:00Z"},{"messageId":"m_echo_bot","text":"机器人自己的消息","senderStaffId":"bot_staff_1","senderNick":"Mendora助手","createTime":"2026-04-12T10:01:00Z"},{"messageId":"m_echo_fp","text":"已受理您的反馈，工单编号：**DT-1**，正在为您排查处理。","senderStaffId":"u_mirror","senderNick":"机器人镜像","createTime":"2026-04-12T10:02:00Z"}]}'
+    fi
+    ;;
+  "chat message send "*)
+    echo "$@" >> ` + sendLog + `
+    echo '{"openMessageId":"msg_dws_sent_1"}'
+    ;;
+  *)
+    echo "unexpected args: $@" >&2
+    exit 1
+    ;;
+esac
+`
+	if err := os.WriteFile(fakeDws, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	sysCfg := config.Default()
+	sysCfg.Storage.DataDir = tmp
+	sysCfg.Channel.DwsConfigDir = filepath.Join(tmp, "dws_cfg")
+	sysCfg.Channel.DingTalkAppKey = "app_key_bind"
+	sysCfg.Channel.DingTalkAppSecret = "app_secret_bind"
+	sysCfg.Channel.DingTalkOpenAPIBase = openAPISrv.URL
+	authSvc := auth.NewService(st)
+	_, token, err := authSvc.Login(ctx, user.Username, "testpass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mem := memory.NewManager(tmp)
+	kb := builtin.NewService(tmp)
+	s := NewServer(sysCfg, st, authSvc, mem, kb, nil, slog.Default())
+	s.dingtalk.dwsBinary = fakeDws
+	if s.dingtalk.dwsClient != nil {
+		s.dingtalk.dwsClient.Binary = fakeDws
+	}
+	router := s.Router()
+
+	// 1. Fetch dws groups for admin binding UI.
+	grpReq := httptest.NewRequest(http.MethodGet, "/api/v1/system/dws/groups", nil)
+	grpReq.AddCookie(&http.Cookie{Name: auth.CookieName, Value: token})
+	grpResp := httptest.NewRecorder()
+	router.ServeHTTP(grpResp, grpReq)
+	if grpResp.Code != http.StatusOK || !strings.Contains(grpResp.Body.String(), "cid_bind_1") {
+		t.Fatalf("GET /system/dws/groups failed: %d %s", grpResp.Code, grpResp.Body)
+	}
+
+	// 2. Bind groups to Project AgentConfig (Enterprise Internal App Bot model, no custom webhook fields).
+	cfgPayload := `{
+		"dingtalk_groups": [
+			{"conversation_id":"cid_bind_1","name":"客户反馈群1","enabled":true,"trigger_keywords":["紧急"]},
+			{"conversation_id":"cid_bind_dws","name":"客户反馈群2","enabled":true}
+		]
+	}`
+	putReq := httptest.NewRequest(http.MethodPut, "/api/v1/projects/"+prj.ID+"/agent-config", strings.NewReader(cfgPayload))
+	putReq.Header.Set("Content-Type", "application/json")
+	putReq.AddCookie(&http.Cookie{Name: auth.CookieName, Value: token})
+	putResp := httptest.NewRecorder()
+	router.ServeHTTP(putResp, putReq)
+	if putResp.Code != http.StatusOK {
+		t.Fatalf("PUT agent-config failed: %d %s", putResp.Code, putResp.Body)
+	}
+	var updatedPrj domain.Project
+	if err := json.Unmarshal(putResp.Body.Bytes(), &updatedPrj); err != nil {
+		t.Fatal(err)
+	}
+	if len(updatedPrj.AgentConfig.DingTalkGroups) != 2 || updatedPrj.AgentConfig.DingTalkGroups[0].ConversationID != "cid_bind_1" {
+		t.Fatalf("expected saved dingtalk_groups, got %+v", updatedPrj.AgentConfig.DingTalkGroups)
+	}
+
+	// 3. Initial poll (Phase 1): seeds cold-start watermark without creating tickets from old history.
+	if err := s.PollDingTalkGroups(ctx); err != nil {
+		t.Fatalf("initial PollDingTalkGroups failed: %v", err)
+	}
+	tks, err := st.ListTickets(ctx, store.TicketFilter{ProjectID: prj.ID})
+	if err != nil || len(tks) != 0 {
+		t.Fatalf("expected 0 tickets on cold-start poll, got %d err=%v", len(tks), err)
+	}
+
+	// 4. Second poll (Phase 2): new message matching trigger_keywords creates ticket & sends via Tier-2 Enterprise OpenAPI.
+	if err := os.WriteFile(phaseFile, []byte("2"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PollDingTalkGroups(ctx); err != nil {
+		t.Fatalf("second PollDingTalkGroups failed: %v", err)
+	}
+	tks, err = st.ListTickets(ctx, store.TicketFilter{ProjectID: prj.ID})
+	if err != nil || len(tks) != 1 || tks[0].ConversationID != "cid_bind_1" {
+		t.Fatalf("expected 1 ticket for cid_bind_1, got %+v err=%v", tks, err)
+	}
+	mu.Lock()
+	outCountAfterPhase2 := len(openAPISent)
+	mu.Unlock()
+	if outCountAfterPhase2 != 1 {
+		t.Fatalf("expected 1 outbound reply via OpenAPI groupMessages/send, got %d", outCountAfterPhase2)
+	}
+
+	// 5. Third poll (Phase 3): bot's own sender_id & self outbound fingerprint messages are ignored cleanly.
+	if err := os.WriteFile(phaseFile, []byte("3"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PollDingTalkGroups(ctx); err != nil {
+		t.Fatalf("third PollDingTalkGroups failed: %v", err)
+	}
+	tks, err = st.ListTickets(ctx, store.TicketFilter{ProjectID: prj.ID})
+	if err != nil || len(tks) != 1 {
+		t.Fatalf("expected anti-loop filter to prevent extra tickets, got %d err=%v", len(tks), err)
+	}
+	mu.Lock()
+	outCountAfterPhase3 := len(openAPISent)
+	mu.Unlock()
+	if outCountAfterPhase3 != 1 {
+		t.Fatalf("expected no extra outbound on anti-loop poll, got %d", outCountAfterPhase3)
+	}
+
+	// 6. Tier-3 fallback: clear OpenAPI credentials -> group without sessionWebhook falls back to dws chat message send.
+	s.cfgMu.Lock()
+	s.cfg.Channel.DingTalkAppKey = ""
+	s.cfg.Channel.DingTalkAppSecret = ""
+	s.cfgMu.Unlock()
+	s.reconfigureDingTalk()
+
+	prjStored, err := st.GetProject(ctx, prj.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sentID, err := s.sendToDingTalkConversation(ctx, prjStored, nil, "cid_bind_dws", "进度通知", "请查收处理进度", nil, false, false, channel.ConvGroup, "")
+	if err != nil || sentID != "msg_dws_sent_1" {
+		t.Fatalf("expected dws fallback send msg_dws_sent_1, got %q err=%v", sentID, err)
+	}
+	logged, err := os.ReadFile(sendLog)
+	if err != nil || !strings.Contains(string(logged), "--conversation-id cid_bind_dws") {
+		t.Fatalf("expected dws chat message send log for cid_bind_dws, got %q err=%v", string(logged), err)
+	}
+}
+
+func TestDingTalkWiring_SignatureVerificationExpiryFallbackAndStreamMode(t *testing.T) {
+	ctx := t.Context()
+	st := store.NewMemoryStore()
+	prj := &domain.Project{
+		ID: "prj_stream", Key: "STR", Name: "Stream 测试项目", Status: "active",
+		AgentConfig: domain.ProjectAgentConfig{
+			DingTalkGroups: []domain.DingTalkGroupBinding{
+				{ConversationID: "cid_stream_grp", Name: "Stream测试群", Enabled: true},
+			},
+		},
+	}
+	if err := st.CreateProject(ctx, prj); err != nil {
+		t.Fatal(err)
+	}
+	hash, err := auth.HashPassword("testpass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	user := &domain.User{ID: "admin", Username: "admin", DisplayName: "Admin", PasswordHash: hash, Role: domain.RoleSuperAdmin, Active: true}
+	if err := st.CreateUser(ctx, user); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var openAPISent []map[string]string
+	streamAckCh := make(chan map[string]any, 1)
+
+	var gwSrv *httptest.Server
+	gwSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1.0/oauth2/accessToken":
+			_ = json.NewEncoder(w).Encode(map[string]any{"accessToken": "tok_stream", "expireIn": 7200})
+		case "/v1.0/robot/groupMessages/send":
+			var p map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&p)
+			mu.Lock()
+			openAPISent = append(openAPISent, p)
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"processQueryKey": "pq_stream_1"})
+		case "/v1.0/gateway/connections/open":
+			wsURL := "ws" + strings.TrimPrefix(gwSrv.URL, "http") + "/ws"
+			_ = json.NewEncoder(w).Encode(map[string]string{"endpoint": wsURL, "ticket": "tkt_s1"})
+		case "/ws":
+			key := r.Header.Get("Sec-WebSocket-Key")
+			h := sha1.Sum([]byte(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+			accept := base64.StdEncoding.EncodeToString(h[:])
+			hj, ok := w.(http.Hijacker)
+			if !ok {
+				return
+			}
+			conn, brw, err := hj.Hijack()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			_, _ = brw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\n\r\n")
+			_ = brw.Flush()
+
+			cbPayload := `{"conversationId":"cid_stream_grp","conversationType":"2","msgId":"msg_ws_1","msgtype":"text","senderStaffId":"u_ws","senderNick":"流式用户","createAt":1700000000000,"isInAtList":true,"sessionWebhook":"https://expired.invalid/hook","sessionWebhookExpiredTime":1,"text":{"content":"Stream 通道报 500"}}`
+			frameBytes, _ := json.Marshal(map[string]any{
+				"type":    "CALLBACK",
+				"headers": map[string]string{"messageId": "ws_msg_1", "topic": "/v1.0/im/bot/messages/get"},
+				"data":    cbPayload,
+			})
+			var fh [10]byte
+			fh[0] = 0x81
+			n := len(frameBytes)
+			idx := 2
+			if n < 126 {
+				fh[1] = byte(n)
+			} else {
+				fh[1] = 126
+				binary.BigEndian.PutUint16(fh[2:4], uint16(n))
+				idx = 4
+			}
+			_, _ = conn.Write(append(fh[:idx], frameBytes...))
+
+			// Read masked client ACK frame.
+			var rh [2]byte
+			if _, err := io.ReadFull(brw.Reader, rh[:]); err == nil {
+				ln := int(rh[1] & 0x7F)
+				var mask [4]byte
+				_, _ = io.ReadFull(brw.Reader, mask[:])
+				buf := make([]byte, ln)
+				_, _ = io.ReadFull(brw.Reader, buf)
+				for i := range buf {
+					buf[i] ^= mask[i%4]
+				}
+				var ackObj map[string]any
+				_ = json.Unmarshal(buf, &ackObj)
+				streamAckCh <- ackObj
+			}
+			<-ctx.Done()
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer gwSrv.Close()
+
+	sysCfg := config.Default()
+	sysCfg.Storage.DataDir = t.TempDir()
+	sysCfg.Channel.DingTalkBotMode = "http"
+	sysCfg.Channel.DingTalkAppKey = "app_key_s"
+	sysCfg.Channel.DingTalkAppSecret = "app_secret_s"
+	sysCfg.Channel.DingTalkOpenAPIBase = gwSrv.URL
+
+	authSvc := auth.NewService(st)
+	_, token, err := authSvc.Login(ctx, user.Username, "testpass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := NewServer(sysCfg, st, authSvc, memory.NewManager(sysCfg.Storage.DataDir), builtin.NewService(sysCfg.Storage.DataDir), nil, slog.Default())
+	router := s.Router()
+
+	// 1. Invalid callback signature returns 401.
+	badReq := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/dingtalk/"+prj.ID, strings.NewReader(`{}`))
+	badReq.Header.Set("timestamp", fmt.Sprintf("%d", time.Now().UnixMilli()))
+	badReq.Header.Set("sign", "bad-sign")
+	badResp := httptest.NewRecorder()
+	router.ServeHTTP(badResp, badReq)
+	if badResp.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for invalid callback signature, got %d", badResp.Code)
+	}
+
+	// 2. Valid signed callback with ALREADY-EXPIRED sessionWebhook falls back to OpenAPI send.
+	tsHeader := fmt.Sprintf("%d", time.Now().UnixMilli())
+	mac := hmac.New(sha256.New, []byte(sysCfg.Channel.DingTalkAppSecret))
+	mac.Write([]byte(tsHeader + "\n" + sysCfg.Channel.DingTalkAppSecret))
+	validSign := base64.StdEncoding.EncodeToString(mac.Sum(nil))
+
+	expiredCB := `{"conversationId":"cid_stream_grp","conversationType":"2","msgId":"msg_http_1","msgtype":"text","senderStaffId":"u_h","senderNick":"王五","createAt":` + tsHeader + `,"isInAtList":true,"sessionWebhook":"http://127.0.0.1:1/never-called","sessionWebhookExpiredTime":1,"text":{"content":"HTTP 验签测试"}}`
+	okReq := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/dingtalk/"+prj.ID, strings.NewReader(expiredCB))
+	okReq.Header.Set("timestamp", tsHeader)
+	okReq.Header.Set("sign", validSign)
+	okResp := httptest.NewRecorder()
+	router.ServeHTTP(okResp, okReq)
+	if okResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for signed callback, got %d %s", okResp.Code, okResp.Body)
+	}
+	s.WaitDingTalkCallbacks()
+	mu.Lock()
+	httpOutCount := len(openAPISent)
+	mu.Unlock()
+	if httpOutCount != 1 {
+		t.Fatalf("expected expired sessionWebhook to fall back to OpenAPI send, got %d", httpOutCount)
+	}
+
+	// 3. Switch to Stream mode via System Config PUT and start Stream client.
+	runCtx, cancelStream := context.WithCancel(ctx)
+	defer cancelStream()
+	s.StartDingTalkStream(runCtx)
+	defer s.StopDingTalkStream()
+
+	cfgUpdate := `{"channel":{"dingtalk_bot_mode":"stream","dingtalk_app_key":"app_key_s","dingtalk_poll_interval_sec":30}}`
+	cfgReq := httptest.NewRequest(http.MethodPut, "/api/v1/system/config", strings.NewReader(cfgUpdate))
+	cfgReq.Header.Set("Content-Type", "application/json")
+	cfgReq.AddCookie(&http.Cookie{Name: auth.CookieName, Value: token})
+	cfgResp := httptest.NewRecorder()
+	router.ServeHTTP(cfgResp, cfgReq)
+	if cfgResp.Code != http.StatusOK || !strings.Contains(cfgResp.Body.String(), `"has_dingtalk_app_secret":true`) {
+		t.Fatalf("expected app secret preserved in system config, got %d %s", cfgResp.Code, cfgResp.Body)
+	}
+
+	select {
+	case ack := <-streamAckCh:
+		if hdr := ack["headers"].(map[string]any); hdr["messageId"] != "ws_msg_1" {
+			t.Fatalf("unexpected stream ACK: %+v", ack)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for stream callback ACK")
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		tks, _ := st.ListTickets(ctx, store.TicketFilter{ProjectID: prj.ID})
+		if len(tks) >= 2 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	tks, err := st.ListTickets(ctx, store.TicketFilter{ProjectID: prj.ID})
+	if err != nil || len(tks) != 2 {
+		t.Fatalf("expected 2 tickets (1 HTTP + 1 Stream), got %d err=%v", len(tks), err)
+	}
+
+	// Verify /api/v1/system/dingtalk/status reflects stream mode.
+	stReq := httptest.NewRequest(http.MethodGet, "/api/v1/system/dingtalk/status", nil)
+	stReq.AddCookie(&http.Cookie{Name: auth.CookieName, Value: token})
+	stResp := httptest.NewRecorder()
+	router.ServeHTTP(stResp, stReq)
+	if stResp.Code != http.StatusOK || !strings.Contains(stResp.Body.String(), `"mode":"stream"`) {
+		t.Fatalf("unexpected /system/dingtalk/status: %d %s", stResp.Code, stResp.Body)
+	}
+}
+
+func TestDingTalkWiring_ProjectBotDirectAndGroupChannelIsolation(t *testing.T) {
+	ctx := t.Context()
+	st := store.NewMemoryStore()
+	prjA := &domain.Project{ID: "prj_iso_a", Key: "ISOA", Name: "项目A", Status: "active"}
+	prjB := &domain.Project{ID: "prj_iso_b", Key: "ISOB", Name: "项目B", Status: "active"}
+	if err := st.CreateProject(ctx, prjA); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateProject(ctx, prjB); err != nil {
+		t.Fatal(err)
+	}
+	hash, err := auth.HashPassword("testpass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	user := &domain.User{ID: "admin", Username: "admin", DisplayName: "Admin", PasswordHash: hash, Role: domain.RoleSuperAdmin, Active: true}
+	if err := st.CreateUser(ctx, user); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var groupOut []map[string]any
+	var dmOut []map[string]any
+
+	var gwSrv *httptest.Server
+	gwSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1.0/oauth2/accessToken":
+			_ = json.NewEncoder(w).Encode(map[string]any{"accessToken": "tok_iso", "expireIn": 7200})
+		case "/v1.0/robot/groupMessages/send":
+			var p map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&p)
+			mu.Lock()
+			groupOut = append(groupOut, p)
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"processQueryKey": fmt.Sprintf("pq_grp_%d", len(groupOut))})
+		case "/v1.0/robot/oToMessages/batchSend":
+			var p map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&p)
+			mu.Lock()
+			dmOut = append(dmOut, p)
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"processQueryKey": fmt.Sprintf("pq_dm_%d", len(dmOut))})
+		case "/v1.0/gateway/connections/open":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["clientId"] != "ak_prj_a" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			wsURL := "ws" + strings.TrimPrefix(gwSrv.URL, "http") + "/ws"
+			_ = json.NewEncoder(w).Encode(map[string]string{"endpoint": wsURL, "ticket": "tkt_iso"})
+		case "/ws":
+			key := r.Header.Get("Sec-WebSocket-Key")
+			h := sha1.Sum([]byte(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+			accept := base64.StdEncoding.EncodeToString(h[:])
+			hj, ok := w.(http.Hijacker)
+			if !ok {
+				return
+			}
+			conn, brw, err := hj.Hijack()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			_, _ = brw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\n\r\n")
+			_ = brw.Flush()
+
+			writeFrame := func(msgID, cbPayload string) {
+				frameBytes, _ := json.Marshal(map[string]any{
+					"type":    "CALLBACK",
+					"headers": map[string]string{"messageId": msgID, "topic": "/v1.0/im/bot/messages/get"},
+					"data":    cbPayload,
+				})
+				var fh [10]byte
+				fh[0] = 0x81
+				n := len(frameBytes)
+				idx := 2
+				if n < 126 {
+					fh[1] = byte(n)
+				} else {
+					fh[1] = 126
+					binary.BigEndian.PutUint16(fh[2:4], uint16(n))
+					idx = 4
+				}
+				_, _ = conn.Write(append(fh[:idx], frameBytes...))
+				var rh [2]byte
+				if _, err := io.ReadFull(brw.Reader, rh[:]); err == nil {
+					ln := int(rh[1] & 0x7F)
+					var mask [4]byte
+					_, _ = io.ReadFull(brw.Reader, mask[:])
+					buf := make([]byte, ln)
+					_, _ = io.ReadFull(brw.Reader, buf)
+				}
+			}
+
+			// Push 1 group message + 1 direct message over Project A's Stream bot.
+			writeFrame("ws_grp_1", `{"conversationId":"cid_iso_grp","conversationType":"2","msgId":"m_iso_grp_1","msgtype":"text","senderStaffId":"u_grp","senderNick":"群成员甲","createAt":1700000000000,"isInAtList":true,"sessionWebhook":"http://127.0.0.1:1/expired","sessionWebhookExpiredTime":1,"text":{"content":"群聊订单异常"}}`)
+			writeFrame("ws_dm_1", `{"conversationId":"cid_iso_dm","conversationType":"1","msgId":"m_iso_dm_1","msgtype":"text","senderStaffId":"u_dm","senderNick":"私聊用户乙","createAt":1700000001000,"sessionWebhook":"http://127.0.0.1:1/expired","sessionWebhookExpiredTime":1,"text":{"content":"单聊账户登录失败"}}`)
+			<-ctx.Done()
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer gwSrv.Close()
+
+	sysCfg := config.Default()
+	sysCfg.Storage.DataDir = t.TempDir()
+	sysCfg.Channel.DingTalkOpenAPIBase = gwSrv.URL
+
+	authSvc := auth.NewService(st)
+	_, token, err := authSvc.Login(ctx, user.Username, "testpass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := NewServer(sysCfg, st, authSvc, memory.NewManager(sysCfg.Storage.DataDir), builtin.NewService(sysCfg.Storage.DataDir), nil, slog.Default())
+	router := s.Router()
+
+	runCtx, cancelStream := context.WithCancel(ctx)
+	defer cancelStream()
+	s.StartDingTalkStream(runCtx)
+	defer s.StopDingTalkStream()
+
+	// Bind Project-level Enterprise Internal App Bot on Project A (Stream mode, no group table needed!).
+	botCfgPayload := `{
+		"dingtalk_bot": {
+			"enabled": true,
+			"mode": "stream",
+			"app_key": "ak_prj_a",
+			"app_secret": "sec_prj_a",
+			"robot_code": "rc_prj_a"
+		}
+	}`
+	putReq := httptest.NewRequest(http.MethodPut, "/api/v1/projects/"+prjA.ID+"/agent-config", strings.NewReader(botCfgPayload))
+	putReq.Header.Set("Content-Type", "application/json")
+	putReq.AddCookie(&http.Cookie{Name: auth.CookieName, Value: token})
+	putResp := httptest.NewRecorder()
+	router.ServeHTTP(putResp, putReq)
+	if putResp.Code != http.StatusOK {
+		t.Fatalf("PUT agent-config failed: %d %s", putResp.Code, putResp.Body)
+	}
+	var updatedPrj domain.Project
+	_ = json.Unmarshal(putResp.Body.Bytes(), &updatedPrj)
+	if updatedPrj.AgentConfig.DingTalkBot == nil || !updatedPrj.AgentConfig.DingTalkBot.HasAppSecret || updatedPrj.AgentConfig.DingTalkBot.AppSecret != "" {
+		t.Fatalf("expected redacted project dingtalk_bot, got %+v", updatedPrj.AgentConfig.DingTalkBot)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		tks, _ := st.ListTickets(ctx, store.TicketFilter{ProjectID: prjA.ID})
+		mu.Lock()
+		gLen, dLen := len(groupOut), len(dmOut)
+		mu.Unlock()
+		if len(tks) == 2 && gLen == 1 && dLen == 1 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	tksB, _ := st.ListTickets(ctx, store.TicketFilter{ProjectID: prjB.ID})
+	if len(tksB) != 0 {
+		t.Fatalf("expected 0 tickets in unrelated project B, got %d", len(tksB))
+	}
+	tksA, err := st.ListTickets(ctx, store.TicketFilter{ProjectID: prjA.ID})
+	if err != nil || len(tksA) != 2 {
+		t.Fatalf("expected 2 tickets in project A, got %d err=%v", len(tksA), err)
+	}
+
+	var grpTk, dmTk *domain.Ticket
+	for _, tk := range tksA {
+		switch tk.ConversationType {
+		case "group":
+			grpTk = tk
+		case "direct":
+			dmTk = tk
+		}
+	}
+	if grpTk == nil || grpTk.SourceChannel != "dingtalk" || grpTk.ReporterID != "u_grp" || grpTk.ConversationID != "cid_iso_grp" {
+		t.Fatalf("unexpected group ticket metadata: %+v", grpTk)
+	}
+	if dmTk == nil || dmTk.SourceChannel != "dingtalk" || dmTk.ReporterID != "u_dm" || dmTk.ConversationID != "cid_iso_dm" {
+		t.Fatalf("unexpected direct ticket metadata: %+v", dmTk)
+	}
+
+	// Verify channel-isolated relay-reply for both Group and DM tickets.
+	relayGrp := httptest.NewRequest(http.MethodPost, "/api/v1/tickets/"+grpTk.ID+"/relay-reply", strings.NewReader(`{"content":"群工单人工跟进中"}`))
+	relayGrp.Header.Set("Content-Type", "application/json")
+	relayGrp.AddCookie(&http.Cookie{Name: auth.CookieName, Value: token})
+	rgResp := httptest.NewRecorder()
+	router.ServeHTTP(rgResp, relayGrp)
+	if rgResp.Code != http.StatusOK {
+		t.Fatalf("group relay failed: %d %s", rgResp.Code, rgResp.Body)
+	}
+
+	relayDM := httptest.NewRequest(http.MethodPost, "/api/v1/tickets/"+dmTk.ID+"/relay-reply", strings.NewReader(`{"content":"单聊工单人工跟进中"}`))
+	relayDM.Header.Set("Content-Type", "application/json")
+	relayDM.AddCookie(&http.Cookie{Name: auth.CookieName, Value: token})
+	rdResp := httptest.NewRecorder()
+	router.ServeHTTP(rdResp, relayDM)
+	if rdResp.Code != http.StatusOK {
+		t.Fatalf("dm relay failed: %d %s", rdResp.Code, rdResp.Body)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(groupOut) != 2 || len(dmOut) != 2 {
+		t.Fatalf("expected 2 group + 2 DM OpenAPI deliveries without cross-talk, got group=%d dm=%d", len(groupOut), len(dmOut))
+	}
+	if groupOut[1]["openConversationId"] != "cid_iso_grp" || !strings.Contains(groupOut[1]["msgParam"].(string), "@u_grp") {
+		t.Fatalf("unexpected group relay payload: %+v", groupOut[1])
+	}
+	dmUsers, _ := dmOut[1]["userIds"].([]any)
+	if len(dmUsers) != 1 || dmUsers[0] != "u_dm" || strings.Contains(dmOut[1]["msgParam"].(string), "@u_dm") {
+		t.Fatalf("unexpected DM relay payload (must target u_dm without @): %+v", dmOut[1])
+	}
+
+	// Verify /api/v1/projects/{id}/dingtalk/status reflects project-scoped stream mode.
+	pstReq := httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+prjA.ID+"/dingtalk/status", nil)
+	pstReq.AddCookie(&http.Cookie{Name: auth.CookieName, Value: token})
+	pstResp := httptest.NewRecorder()
+	router.ServeHTTP(pstResp, pstReq)
+	if pstResp.Code != http.StatusOK || !strings.Contains(pstResp.Body.String(), `"project_scoped":true`) {
+		t.Fatalf("unexpected project dingtalk status: %d %s", pstResp.Code, pstResp.Body)
 	}
 }

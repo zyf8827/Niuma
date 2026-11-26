@@ -93,15 +93,14 @@ func main() {
 	sched.Add("repo_fetch", repoFetchInterval, srv.SyncAllProjectRepos)
 	sched.Add("worktree_cleanup", 6*time.Hour, srv.CleanupClosedWorktrees)
 	sched.Add("memory_reflect", 24*time.Hour, srv.ReflectAllProjectMemories)
-	if cfg.Channel.DwsConfigDir != "" {
-		pollInterval := 30 * time.Second
-		if cfg.Channel.DingTalkPollIntervalSec > 0 {
-			pollInterval = time.Duration(cfg.Channel.DingTalkPollIntervalSec) * time.Second
-		}
-		sched.Add("dingtalk_poll", pollInterval, srv.PollDingTalkGroups)
+	pollInterval := 30 * time.Second
+	if cfg.Channel.DingTalkPollIntervalSec > 0 {
+		pollInterval = time.Duration(cfg.Channel.DingTalkPollIntervalSec) * time.Second
 	}
-	sched.Add("ticket_agent", time.Second, srv.ProcessTicketAgentEvent)
+	sched.Add("dingtalk_poll", pollInterval, srv.PollDingTalkGroups)
+	sched.Add("ticket_agent", time.Second, srv.DispatchTicketAgents)
 	schedDone := sched.Start(schedCtx)
+	srv.StartDingTalkStream(schedCtx)
 
 	httpSrv := &http.Server{
 		Addr:              cfg.Server.Addr,
@@ -125,6 +124,7 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	schedCancel()
+	srv.StopDingTalkStream()
 	_ = httpSrv.Shutdown(ctx)
 	select {
 	case <-schedDone:

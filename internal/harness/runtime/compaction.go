@@ -42,8 +42,9 @@ Conversation to compact:
 %s`
 
 type CompactionConfig struct {
-	MaxContextTokens int // Trigger compaction when context exceeds 70% of this; 0 disables
-	KeepRecentTokens int // Trailing token budget kept verbatim (default 20000, aligned with pi)
+	MaxContextTokens int     // Trigger compaction against this window; 0 disables
+	KeepRecentTokens int     // Trailing token budget kept verbatim (default 20000)
+	TriggerRatio     float64 // Fraction of the window that starts compaction (default 0.70)
 }
 
 type FileOps struct {
@@ -187,12 +188,16 @@ func serializeForSummary(msgs []llm.Message) string {
 }
 
 // CompactIfNeeded compacts old prefix into a structured <summary> with <read-files>/<modified-files> tracking
-// when estimated context exceeds 70% of MaxContextTokens, keeping KeepRecentTokens verbatim on a safe boundary.
+// when estimated context exceeds TriggerRatio of MaxContextTokens (default 70%), keeping KeepRecentTokens verbatim.
 func CompactIfNeeded(ctx context.Context, provider llm.Provider, profileName string, msgs []llm.Message, lastUsageTokens, lastUsageMsgIdx int, cfg CompactionConfig) ([]llm.Message, bool, error) {
 	if cfg.MaxContextTokens <= 0 || provider == nil {
 		return msgs, false, nil
 	}
-	threshold := int(float64(cfg.MaxContextTokens) * 0.70)
+	ratio := cfg.TriggerRatio
+	if ratio <= 0 || ratio >= 1 {
+		ratio = 0.70
+	}
+	threshold := int(float64(cfg.MaxContextTokens) * ratio)
 	if EstimateContextTokens(msgs, lastUsageTokens, lastUsageMsgIdx) < threshold {
 		return msgs, false, nil
 	}

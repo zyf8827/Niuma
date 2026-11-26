@@ -54,6 +54,7 @@ type Store interface {
 	AppendTicketEvent(ctx context.Context, ev *domain.TicketEvent) error
 	ListTicketEvents(ctx context.Context, ticketID string) ([]*domain.TicketEvent, error)
 	ClaimTicketAgentEvent(ctx context.Context, now, until time.Time, token string) (*domain.TicketEvent, error)
+	RenewTicketAgentLease(ctx context.Context, id, token string, until time.Time) error
 	CompleteTicketAgentEvent(ctx context.Context, id, token string) error
 
 	// Agent Runs & Events
@@ -63,6 +64,8 @@ type Store interface {
 	ListAgentRuns(ctx context.Context, ticketID string) ([]*domain.AgentRun, error)
 	AppendAgentEvent(ctx context.Context, ev *domain.AgentEvent) error
 	ListAgentEvents(ctx context.Context, runID string) ([]*domain.AgentEvent, error)
+	AppendLLMCall(ctx context.Context, c *domain.LLMCall) error
+	ListLLMCalls(ctx context.Context) ([]*domain.LLMCall, error)
 
 	// Agent Memory Changes
 	RecordMemoryChange(ctx context.Context, c *domain.AgentMemoryChange) error

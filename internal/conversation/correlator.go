@@ -36,6 +36,8 @@ type MessageInput struct {
 type Config struct {
 	AffinityWindow time.Duration
 	AnswerWindow   time.Duration
+	// AttachMinScore is the high-confidence bar for a silent attach. 0 uses 0.80.
+	AttachMinScore float64
 }
 
 type Score struct {
@@ -60,6 +62,9 @@ func Evaluate(msg MessageInput, candidates []Candidate, cfg Config) Decision {
 	}
 	if cfg.AnswerWindow <= 0 {
 		cfg.AnswerWindow = 2 * time.Hour
+	}
+	if cfg.AttachMinScore <= 0 {
+		cfg.AttachMinScore = 0.80
 	}
 
 	explicit := make(map[string]bool)
@@ -135,7 +140,7 @@ func Evaluate(msg MessageInput, candidates []Candidate, cfg Config) Decision {
 		lead = scores[0].Score - scores[1].Score
 	}
 	best := scores[0]
-	if best.Score >= 0.80 && lead >= 0.20 {
+	if best.Score >= cfg.AttachMinScore && lead >= 0.20 {
 		return Decision{Action: "attach", Best: &best, Candidates: scores}
 	}
 	return Decision{Action: "llm_judge", Best: &best, Candidates: scores}

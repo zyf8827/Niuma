@@ -65,6 +65,8 @@ CREATE TABLE IF NOT EXISTS tickets (
   reporter_id TEXT NOT NULL DEFAULT '',
   reporter_name TEXT NOT NULL DEFAULT '',
   conversation_id TEXT NOT NULL DEFAULT '',
+  source_channel TEXT NOT NULL DEFAULT '',
+  conversation_type TEXT NOT NULL DEFAULT '',
   assignee_user_id TEXT NOT NULL DEFAULT '',
   ai_conclusion JSONB,
   human_conclusion_md TEXT NOT NULL DEFAULT '',
@@ -81,6 +83,8 @@ CREATE TABLE IF NOT EXISTS tickets (
 );
 
 ALTER TABLE tickets ADD COLUMN IF NOT EXISTS revision BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE tickets ADD COLUMN IF NOT EXISTS source_channel TEXT NOT NULL DEFAULT '';
+ALTER TABLE tickets ADD COLUMN IF NOT EXISTS conversation_type TEXT NOT NULL DEFAULT '';
 
 CREATE TABLE IF NOT EXISTS ticket_counters (
   project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
@@ -180,3 +184,18 @@ CREATE TABLE IF NOT EXISTS kb_import_jobs (
   completed_at TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS idx_kb_import_jobs_project ON kb_import_jobs(project_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS llm_calls (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL DEFAULT '',
+  ticket_id TEXT NOT NULL DEFAULT '',
+  run_id TEXT NOT NULL DEFAULT '',
+  role TEXT NOT NULL DEFAULT '',
+  profile TEXT NOT NULL DEFAULT '',
+  model TEXT NOT NULL DEFAULT '',
+  tokens_in INT NOT NULL DEFAULT 0,
+  tokens_out INT NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_llm_calls_ticket ON llm_calls (ticket_id);
+CREATE INDEX IF NOT EXISTS idx_llm_calls_project ON llm_calls (project_id);

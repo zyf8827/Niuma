@@ -109,17 +109,36 @@ type ExternalSourceConfig struct {
 	SpaceID     string            `json:"space_id,omitempty"`
 }
 
+type DingTalkGroupBinding struct {
+	ConversationID  string   `json:"conversation_id"`
+	Name            string   `json:"name"`
+	Enabled         bool     `json:"enabled"`
+	TriggerKeywords []string `json:"trigger_keywords,omitempty"`
+}
+
+type DingTalkBotConfig struct {
+	Enabled      bool   `json:"enabled"`
+	Mode         string `json:"mode"` // http | stream
+	AppKey       string `json:"app_key"`
+	AppSecret    string `json:"app_secret,omitempty"`
+	HasAppSecret bool   `json:"has_app_secret,omitempty"`
+	RobotCode    string `json:"robot_code,omitempty"`
+}
+
 type ProjectAgentConfig struct {
 	Models          ProjectModelConfig       `json:"models"`
 	Sandbox         ProjectSandboxConfig     `json:"sandbox"`
 	Dispatcher      DispatcherConfig         `json:"dispatcher"`
 	TicketAgent     TicketAgentConfig        `json:"ticket_agent"`
+	KBMigrator      KBMigratorConfig         `json:"kb_migrator"`
 	Correlation     CorrelationConfig        `json:"correlation"`
 	Lifecycle       LifecycleConfig          `json:"lifecycle"`
 	Curator         CuratorConfig            `json:"curator"`
 	Memory          AgentMemoryReflectConfig `json:"memory"`
 	NotifyPolicy    ProjectNotifyPolicy      `json:"notify_policy"`
 	ExternalSources []ExternalSourceConfig   `json:"external_sources,omitempty"`
+	DingTalkBot     *DingTalkBotConfig       `json:"dingtalk_bot,omitempty"`
+	DingTalkGroups  []DingTalkGroupBinding   `json:"dingtalk_groups,omitempty"`
 }
 
 // ProjectModelConfig supports per-role LLM override or inheritance (empty string = inherit).
@@ -148,7 +167,83 @@ type DispatcherConfig struct {
 	LookbackMaxMessages int     `json:"lookback_max_messages"`
 	AllowQuickAnswer    bool    `json:"allow_quick_answer"`
 	QuickAnswerMinScore float64 `json:"quick_answer_min_score"`
-	ExtraPrompt         string  `json:"extra_prompt,omitempty"`
+	MaxStepsPerRun      int     `json:"max_steps_per_run"`
+	MaxTokensPerRun     int     `json:"max_tokens_per_run"`
+	MaxSecondsPerRun    int     `json:"max_seconds_per_run"`
+	// DebounceSeconds is the quiet period before one dispatcher run. 0 runs immediately.
+	DebounceSeconds int `json:"debounce_seconds"`
+	// DebounceMaxSeconds caps how long a busy conversation waits before the run starts.
+	DebounceMaxSeconds int    `json:"debounce_max_seconds"`
+	ExtraPrompt        string `json:"extra_prompt,omitempty"`
+}
+
+// Resolved fills unspecified dispatcher limits and clamps them to the admin UI range.
+// DebounceSeconds 0 stays 0 so a caller can turn coalescing off.
+func (c DispatcherConfig) Resolved() DispatcherConfig {
+	def := defaultDispatcherConfig()
+	if c.LookbackMinutes <= 0 {
+		c.LookbackMinutes = def.LookbackMinutes
+	}
+	if c.LookbackMinutes > 24*60 {
+		c.LookbackMinutes = 24 * 60
+	}
+	if c.LookbackMaxMessages <= 0 {
+		c.LookbackMaxMessages = def.LookbackMaxMessages
+	}
+	if c.LookbackMaxMessages > 500 {
+		c.LookbackMaxMessages = 500
+	}
+	if c.MaxStepsPerRun <= 0 {
+		c.MaxStepsPerRun = def.MaxStepsPerRun
+	}
+	if c.MaxStepsPerRun > 40 {
+		c.MaxStepsPerRun = 40
+	}
+	if c.MaxTokensPerRun <= 0 {
+		c.MaxTokensPerRun = def.MaxTokensPerRun
+	}
+	if c.MaxTokensPerRun > 1_000_000 {
+		c.MaxTokensPerRun = 1_000_000
+	}
+	if c.MaxSecondsPerRun <= 0 {
+		c.MaxSecondsPerRun = def.MaxSecondsPerRun
+	}
+	if c.MaxSecondsPerRun > 600 {
+		c.MaxSecondsPerRun = 600
+	}
+	if c.DebounceSeconds < 0 {
+		c.DebounceSeconds = 0
+	}
+	if c.DebounceSeconds > 120 {
+		c.DebounceSeconds = 120
+	}
+	if c.DebounceMaxSeconds < 0 {
+		c.DebounceMaxSeconds = 0
+	}
+	if c.DebounceMaxSeconds > 300 {
+		c.DebounceMaxSeconds = 300
+	}
+	if c.DebounceSeconds > 0 && c.DebounceMaxSeconds < c.DebounceSeconds {
+		c.DebounceMaxSeconds = c.DebounceSeconds
+	}
+	if c.QuickAnswerMinScore <= 0 {
+		c.QuickAnswerMinScore = def.QuickAnswerMinScore
+	}
+	return c
+}
+
+func defaultDispatcherConfig() DispatcherConfig {
+	return DispatcherConfig{
+		LookbackMinutes:     120,
+		LookbackMaxMessages: 200,
+		AllowQuickAnswer:    true,
+		QuickAnswerMinScore: 0.85,
+		MaxStepsPerRun:      16,
+		MaxTokensPerRun:     200000,
+		MaxSecondsPerRun:    180,
+		DebounceSeconds:     8,
+		DebounceMaxSeconds:  45,
+	}
 }
 
 type TicketAgentConfig struct {
@@ -158,6 +253,52 @@ type TicketAgentConfig struct {
 	MaxTokensPerTicket int    `json:"max_tokens_per_ticket"`
 	MaxConcurrent      int    `json:"max_concurrent"`
 	ExtraPrompt        string `json:"extra_prompt,omitempty"`
+}
+
+// Resolved fills unspecified ticket-agent limits and clamps them to the admin UI range.
+func (c TicketAgentConfig) Resolved() TicketAgentConfig {
+	def := defaultTicketAgentConfig()
+	if c.MaxStepsPerRun <= 0 {
+		c.MaxStepsPerRun = def.MaxStepsPerRun
+	}
+	if c.MaxStepsPerRun > 120 {
+		c.MaxStepsPerRun = 120
+	}
+	if c.MaxTokensPerRun <= 0 {
+		c.MaxTokensPerRun = def.MaxTokensPerRun
+	}
+	if c.MaxTokensPerRun > 5_000_000 {
+		c.MaxTokensPerRun = 5_000_000
+	}
+	if c.MaxMinutesPerRun <= 0 {
+		c.MaxMinutesPerRun = def.MaxMinutesPerRun
+	}
+	if c.MaxMinutesPerRun > 60 {
+		c.MaxMinutesPerRun = 60
+	}
+	if c.MaxTokensPerTicket <= 0 {
+		c.MaxTokensPerTicket = def.MaxTokensPerTicket
+	}
+	if c.MaxTokensPerTicket > 20_000_000 {
+		c.MaxTokensPerTicket = 20_000_000
+	}
+	if c.MaxConcurrent <= 0 {
+		c.MaxConcurrent = def.MaxConcurrent
+	}
+	if c.MaxConcurrent > 20 {
+		c.MaxConcurrent = 20
+	}
+	return c
+}
+
+func defaultTicketAgentConfig() TicketAgentConfig {
+	return TicketAgentConfig{
+		MaxStepsPerRun:     40,
+		MaxTokensPerRun:    800000,
+		MaxMinutesPerRun:   15,
+		MaxTokensPerTicket: 3000000,
+		MaxConcurrent:      3,
+	}
 }
 
 type CorrelationConfig struct {
@@ -173,6 +314,44 @@ type LifecycleConfig struct {
 	WaitingInfoAutocloseHours int `json:"waiting_info_autoclose_hours"`
 	AnsweredAutocloseDays     int `json:"answered_autoclose_days"`
 	MaxInvestigationMinutes   int `json:"max_investigation_minutes"`
+}
+
+type KBMigratorConfig struct {
+	MaxStepsPerRun   int `json:"max_steps_per_run"`
+	MaxTokensPerRun  int `json:"max_tokens_per_run"`
+	MaxMinutesPerRun int `json:"max_minutes_per_run"`
+}
+
+// Resolved fills unspecified knowledge-migration limits and clamps them to the admin UI range.
+func (c KBMigratorConfig) Resolved() KBMigratorConfig {
+	def := defaultKBMigratorConfig()
+	if c.MaxStepsPerRun <= 0 {
+		c.MaxStepsPerRun = def.MaxStepsPerRun
+	}
+	if c.MaxStepsPerRun > 200 {
+		c.MaxStepsPerRun = 200
+	}
+	if c.MaxTokensPerRun <= 0 {
+		c.MaxTokensPerRun = def.MaxTokensPerRun
+	}
+	if c.MaxTokensPerRun > 5_000_000 {
+		c.MaxTokensPerRun = 5_000_000
+	}
+	if c.MaxMinutesPerRun <= 0 {
+		c.MaxMinutesPerRun = def.MaxMinutesPerRun
+	}
+	if c.MaxMinutesPerRun > 120 {
+		c.MaxMinutesPerRun = 120
+	}
+	return c
+}
+
+func defaultKBMigratorConfig() KBMigratorConfig {
+	return KBMigratorConfig{
+		MaxStepsPerRun:   60,
+		MaxTokensPerRun:  1200000,
+		MaxMinutesPerRun: 20,
+	}
 }
 
 type CuratorConfig struct {
@@ -199,19 +378,9 @@ type ProjectNotifyPolicy struct {
 
 func DefaultProjectAgentConfig() ProjectAgentConfig {
 	return ProjectAgentConfig{
-		Dispatcher: DispatcherConfig{
-			LookbackMinutes:     30,
-			LookbackMaxMessages: 50,
-			AllowQuickAnswer:    true,
-			QuickAnswerMinScore: 0.85,
-		},
-		TicketAgent: TicketAgentConfig{
-			MaxStepsPerRun:     40,
-			MaxTokensPerRun:    800000,
-			MaxMinutesPerRun:   15,
-			MaxTokensPerTicket: 3000000,
-			MaxConcurrent:      3,
-		},
+		Dispatcher:  defaultDispatcherConfig(),
+		TicketAgent: defaultTicketAgentConfig(),
+		KBMigrator:  defaultKBMigratorConfig(),
 		Correlation: CorrelationConfig{
 			AffinityWindowMinutes: 30,
 			AnswerWindowMinutes:   120,
@@ -326,6 +495,8 @@ type Ticket struct {
 	ReporterID        string         `json:"reporter_id"`
 	ReporterName      string         `json:"reporter_name"`
 	ConversationID    string         `json:"conversation_id"`
+	SourceChannel     string         `json:"source_channel,omitempty"`    // web | dingtalk
+	ConversationType  string         `json:"conversation_type,omitempty"` // "" | group | direct
 	AssigneeUserID    string         `json:"assignee_user_id,omitempty"`
 	AssigneeName      string         `json:"assignee_name,omitempty"`
 	AIConclusion      *Conclusion    `json:"ai_conclusion,omitempty"`
@@ -364,6 +535,20 @@ type AgentRun struct {
 	TokensOut  int        `json:"tokens_out"`
 	StartedAt  time.Time  `json:"started_at"`
 	EndedAt    *time.Time `json:"ended_at,omitempty"`
+}
+
+// LLMCall is one successful chat completion. Ticket attribution is only set for the ticket agent.
+type LLMCall struct {
+	ID        string    `json:"id"`
+	ProjectID string    `json:"project_id,omitempty"`
+	TicketID  string    `json:"ticket_id,omitempty"`
+	RunID     string    `json:"run_id,omitempty"`
+	Role      AgentRole `json:"role,omitempty"`
+	Profile   string    `json:"profile,omitempty"`
+	Model     string    `json:"model"`
+	TokensIn  int       `json:"tokens_in"`
+	TokensOut int       `json:"tokens_out"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 type AgentEvent struct {

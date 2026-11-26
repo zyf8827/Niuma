@@ -33,24 +33,24 @@ const (
 )
 
 type Target struct {
-	Type     TargetType `json:"type"`
-	URL      string     `json:"url,omitempty"`
-	Secret   string     `json:"secret,omitempty"`
-	Emails   []string   `json:"emails,omitempty"`
-	UserIDs  []string   `json:"user_ids,omitempty"`
-	GroupID  string     `json:"group_id,omitempty"`
+	Type    TargetType `json:"type"`
+	URL     string     `json:"url,omitempty"`
+	Secret  string     `json:"secret,omitempty"`
+	Emails  []string   `json:"emails,omitempty"`
+	UserIDs []string   `json:"user_ids,omitempty"`
+	GroupID string     `json:"group_id,omitempty"`
 }
 
 type Message struct {
-	Kind          Kind      `json:"kind"`
-	TicketID      string    `json:"ticket_id"`
-	TicketNumber  string    `json:"ticket_number"`
-	Title         string    `json:"title"`
-	Priority      string    `json:"priority"`
-	Summary       string    `json:"summary"`
-	Reason        string    `json:"reason,omitempty"`
-	WebURL        string    `json:"web_url,omitempty"`
-	Timestamp     time.Time `json:"timestamp"`
+	Kind         Kind      `json:"kind"`
+	TicketID     string    `json:"ticket_id"`
+	TicketNumber string    `json:"ticket_number"`
+	Title        string    `json:"title"`
+	Priority     string    `json:"priority"`
+	Summary      string    `json:"summary"`
+	Reason       string    `json:"reason,omitempty"`
+	WebURL       string    `json:"web_url,omitempty"`
+	Timestamp    time.Time `json:"timestamp"`
 }
 
 type SMTPConfig struct {
@@ -62,11 +62,11 @@ type SMTPConfig struct {
 }
 
 type Service struct {
-	httpClient    *http.Client
-	smtpCfg       SMTPConfig
-	dedupeWindow  time.Duration
-	mu            sync.Mutex
-	recentSent    map[string]time.Time
+	httpClient   *http.Client
+	smtpCfg      SMTPConfig
+	dedupeWindow time.Duration
+	mu           sync.Mutex
+	recentSent   map[string]time.Time
 }
 
 func NewService(smtpCfg SMTPConfig, dedupeWindow time.Duration) *Service {
@@ -166,8 +166,7 @@ func (s *Service) sendDingTalkWebhook(ctx context.Context, t Target, msg Message
 		return fmt.Errorf("dingtalk group target missing webhook url")
 	}
 	title := FormatTitle(msg)
-	md := fmt.Sprintf("### %s\n- **优先级**：%s\n- **摘要**：%s\n- **原因**：%s\n- [点击前往 Web 处理](%s)",
-		title, msg.Priority, msg.Summary, msg.Reason, msg.WebURL)
+	md := dingTalkMarkdown(msg)
 	body, _ := json.Marshal(map[string]any{
 		"msgtype": "markdown",
 		"markdown": map[string]string{
@@ -191,6 +190,24 @@ func (s *Service) sendDingTalkWebhook(ctx context.Context, t Target, msg Message
 	return nil
 }
 
+func dingTalkMarkdown(msg Message) string {
+	md := fmt.Sprintf("### %s\n- **优先级**：%s\n- **摘要**：%s\n- **原因**：%s",
+		FormatTitle(msg), msg.Priority, msg.Summary, msg.Reason)
+	if msg.WebURL != "" {
+		md += fmt.Sprintf("\n- [点击前往 Web 处理](%s)", msg.WebURL)
+	}
+	return md
+}
+
+func emailBody(from string, emails []string, msg Message) string {
+	body := fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: %s\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n%s\n\n原因: %s\n",
+		from, strings.Join(emails, ","), FormatTitle(msg), msg.Summary, msg.Reason)
+	if msg.WebURL != "" {
+		body += "链接: " + msg.WebURL + "\n"
+	}
+	return body
+}
+
 func (s *Service) sendEmail(t Target, msg Message) error {
 	if s.smtpCfg.Host == "" || len(t.Emails) == 0 {
 		return fmt.Errorf("smtp host or recipient emails not configured")
@@ -200,8 +217,6 @@ func (s *Service) sendEmail(t Target, msg Message) error {
 	if s.smtpCfg.Username != "" {
 		auth = smtp.PlainAuth("", s.smtpCfg.Username, s.smtpCfg.Password, s.smtpCfg.Host)
 	}
-	subject := FormatTitle(msg)
-	body := fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: %s\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n%s\n\n原因: %s\n链接: %s\n",
-		s.smtpCfg.From, strings.Join(t.Emails, ","), subject, msg.Summary, msg.Reason, msg.WebURL)
+	body := emailBody(s.smtpCfg.From, t.Emails, msg)
 	return smtp.SendMail(addr, auth, s.smtpCfg.From, t.Emails, []byte(body))
 }

@@ -35,28 +35,8 @@ import { CodeEditor } from '../components/CodeEditor';
 import { ProjectReposPanel } from '../components/ProjectReposPanel';
 import { HandlingModeTag, IssueKindTag, TicketStatusTag } from '../components/TicketBadges';
 import { ProjectKBPanel } from '../components/kb/ProjectKBPanel';
+import { ProjectDingTalkGroupsCard } from '../components/ProjectDingTalkGroupsCard';
 import type { AgentRole, ModelKind, ProjectAgentConfig, Ticket } from '../types/domain';
-
-function DingTalkCallback({ projectID, publicBaseURL }: { projectID: string; publicBaseURL?: string }) {
-  const origin = (publicBaseURL ?? '').trim().replace(/\/$/, '');
-  const callbackURL = origin ? `${origin}/api/v1/webhooks/dingtalk/${projectID}` : '';
-  return (
-    <div style={{ marginTop: 12 }}>
-      {callbackURL ? (
-        <Typography.Paragraph style={{ marginBottom: 4 }} copyable={{ text: callbackURL }}>
-          钉钉回调地址：{callbackURL}
-        </Typography.Paragraph>
-      ) : (
-        <Typography.Paragraph type="secondary" style={{ marginBottom: 4 }}>
-          尚未设置对外地址，这里不会生成钉钉回调地址。管理员可在系统设置的「IM 与附件」里填写。
-        </Typography.Paragraph>
-      )}
-      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-        这个地址目前只接收并记录回调，消息还不会建单，也不会进入调度。
-      </Typography.Text>
-    </div>
-  );
-}
 
 const ROLE_LABELS: Record<AgentRole, string> = {
   dispatcher: '调度 Agent',
@@ -65,6 +45,21 @@ const ROLE_LABELS: Record<AgentRole, string> = {
   memory_reflect: '记忆反思',
   kb_migrator: '知识库导入',
 };
+
+function AgentSectionTitle({ title, hint }: { title: string; hint?: string }) {
+  return (
+    <Col span={24}>
+      <Typography.Title level={5} style={{ marginTop: 4, marginBottom: hint ? 0 : 12 }}>
+        {title}
+      </Typography.Title>
+      {hint ? (
+        <Typography.Paragraph type="secondary" style={{ marginBottom: 12 }}>
+          {hint}
+        </Typography.Paragraph>
+      ) : null}
+    </Col>
+  );
+}
 
 export function ProjectDetailPage() {
   const { projectId = '' } = useParams();
@@ -142,7 +137,10 @@ export function ProjectDetailPage() {
   const saveCfgMut = useMutation({
     mutationFn: async () => {
       const vals = await cfgForm.validateFields();
-      return api.updateAgentConfig(projectId, vals);
+      return api.updateAgentConfig(projectId, {
+        ...detail?.project.agent_config,
+        ...vals,
+      });
     },
     onSuccess: () => {
       message.success('项目配置已保存');
@@ -230,13 +228,13 @@ export function ProjectDetailPage() {
     <Space direction="vertical" size={16} style={{ width: '100%' }}>
       <Card size="small">
         <Row justify="space-between" align="middle" gutter={[12, 12]}>
-          <Col>
-            <Space wrap>
+          <Col flex="auto">
+            <Space wrap size={10} style={{ width: '100%' }}>
               <Button icon={<ArrowLeftOutlined />} onClick={() => navigate('/projects')}>
                 全部项目
               </Button>
               <Select
-                style={{ width: 260 }}
+                style={{ minWidth: 200, maxWidth: 320 }}
                 value={project.id}
                 onChange={(id) => navigate(`/projects/${id}?tab=${activeTab}`)}
                 options={projects.map((p) => ({ value: p.id, label: `${p.key} · ${p.name}` }))}
@@ -244,8 +242,19 @@ export function ProjectDetailPage() {
               {project.description && <Typography.Text type="secondary">{project.description}</Typography.Text>}
             </Space>
           </Col>
+          <Col>
+            <Space size={6}>
+              <Tag color={project.agent_config.dingtalk_bot?.enabled ? 'blue' : 'default'}>
+                {project.agent_config.dingtalk_bot?.enabled
+                  ? `钉钉机器人 (${project.agent_config.dingtalk_bot.mode === 'stream' ? 'Stream' : 'HTTP'})`
+                  : '钉钉接入: 系统默认/未配置'}
+              </Tag>
+              <Button size="small" onClick={() => setActiveTab('dingtalk')}>
+                配置钉钉
+              </Button>
+            </Space>
+          </Col>
         </Row>
-        <DingTalkCallback projectID={project.id} publicBaseURL={sysCfg?.server?.public_base_url} />
       </Card>
 
       <Card>
@@ -258,45 +267,42 @@ export function ProjectDetailPage() {
               label: '项目工单',
               children: (
                 <Space direction="vertical" size={12} style={{ width: '100%' }}>
-                  <Row justify="space-between" gutter={[12, 12]}>
-                    <Col>
-                      <Space wrap>
-                        <Input.Search
-                          allowClear
-                          style={{ width: 260 }}
-                          placeholder="搜索工单编号或标题"
-                          value={ticketQuery}
-                          onChange={(e) => setTicketQuery(e.target.value)}
-                        />
-                        <Select
-                          allowClear
-                          style={{ width: 160 }}
-                          placeholder="筛选状态"
-                          value={ticketStatus || undefined}
-                          onChange={(v) => setTicketStatus(v ?? '')}
-                          options={[
-                            { value: 'investigating', label: '排查中' },
-                            { value: 'waiting_info', label: '待补充' },
-                            { value: 'waiting_tech_assist', label: '待技术协助' },
-                            { value: 'confirmed_issue', label: '已确认缺陷' },
-                            { value: 'answered', label: '已答复' },
-                            { value: 'escalated', label: '已转人工' },
-                            { value: 'human_handling', label: '人工处理中' },
-                            { value: 'closed', label: '已关闭' },
-                          ]}
-                        />
-                      </Space>
-                    </Col>
-                    <Col>
-                      <Button type="primary" icon={<PlusOutlined />} onClick={() => setNewTicketOpen(true)}>
-                        新建工单
-                      </Button>
-                    </Col>
-                  </Row>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+                    <Space wrap style={{ flex: '1 1 280px' }}>
+                      <Input.Search
+                        allowClear
+                        style={{ width: '100%', maxWidth: 240 }}
+                        placeholder="搜索工单编号或标题"
+                        value={ticketQuery}
+                        onChange={(e) => setTicketQuery(e.target.value)}
+                      />
+                      <Select
+                        allowClear
+                        style={{ width: 150 }}
+                        placeholder="筛选状态"
+                        value={ticketStatus || undefined}
+                        onChange={(v) => setTicketStatus(v ?? '')}
+                        options={[
+                          { value: 'investigating', label: '排查中' },
+                          { value: 'waiting_info', label: '待补充' },
+                          { value: 'waiting_tech_assist', label: '待技术协助' },
+                          { value: 'confirmed_issue', label: '已确认缺陷' },
+                          { value: 'answered', label: '已答复' },
+                          { value: 'escalated', label: '已转人工' },
+                          { value: 'human_handling', label: '人工处理中' },
+                          { value: 'closed', label: '已关闭' },
+                        ]}
+                      />
+                    </Space>
+                    <Button type="primary" icon={<PlusOutlined />} onClick={() => setNewTicketOpen(true)}>
+                      新建工单
+                    </Button>
+                  </div>
 
                   <Table<Ticket>
                     size="small"
                     rowKey="id"
+                    scroll={{ x: 'max-content' }}
                     loading={ticketsLoading}
                     dataSource={ticketsData?.items ?? []}
                     onRow={(record) => ({
@@ -327,6 +333,23 @@ export function ProjectDetailPage() {
               children: <ProjectReposPanel projectId={projectId} readonly={!isSuperAdmin} />,
             },
             {
+              key: 'dingtalk',
+              label: '钉钉接入',
+              children: (() => {
+                const origin = (sysCfg?.server?.public_base_url || sysCfg?.server?.default_public_base_url || '')
+                  .trim()
+                  .replace(/\/$/, '');
+                return (
+                  <ProjectDingTalkGroupsCard
+                    project={project}
+                    canEdit={isSuperAdmin}
+                    callbackURL={origin ? `${origin}/api/v1/webhooks/dingtalk/${project.id}` : ''}
+                    usingDefaultOrigin={!sysCfg?.server?.public_base_url && Boolean(sysCfg?.server?.default_public_base_url)}
+                  />
+                );
+              })(),
+            },
+            {
               key: 'profile',
               label: '项目档案',
               children: (
@@ -351,136 +374,125 @@ export function ProjectDetailPage() {
             },
             {
               key: 'config',
-              label: 'Agent 配置',
+              label: 'Agent 设置',
               children: (
                 <Space direction="vertical" style={{ width: '100%' }} size={16}>
                   {isSuperAdmin && (
                     <Row justify="end">
                       <Button type="primary" icon={<SaveOutlined />} loading={saveCfgMut.isPending} onClick={() => saveCfgMut.mutate()}>
-                        保存 Agent 配置
+                        保存 Agent 设置
                       </Button>
                     </Row>
                   )}
                   <ConfigProvider componentDisabled={!isSuperAdmin}>
                     <Form form={cfgForm} layout="vertical">
+                      <Alert
+                        type="info"
+                        showIcon
+                        style={{ marginBottom: 16 }}
+                        message={
+                          <span>
+                            下面按 Agent 分开。模型档位在 <Link to="/system">系统设置 → 模型配置</Link> 维护。沙箱资源、上下文压缩和单次模型调用超时对调度、工单、知识库迁移共用，在{' '}
+                            <Link to="/system">系统设置 → 执行与运行</Link>。
+                          </span>
+                        }
+                      />
+                      <Row gutter={16}>
+                        <Col xs={24} md={12}>
+                          <Form.Item name={['models', 'default']} label="项目默认对话模型（各 Agent 未单独指定时使用）">
+                            <Select options={optionsForKind('llm')} />
+                          </Form.Item>
+                        </Col>
+                      </Row>
+                      <Card size="small" title="当前生效模型" style={{ marginBottom: 16 }}>
+                        <Space wrap>
+                          {Object.entries(detail.resolved_models ?? {}).map(([role, info]) => (
+                            <Tag key={role} color="geekblue">
+                              {role}: {info.profile_name} ({info.profile.model})
+                            </Tag>
+                          ))}
+                        </Space>
+                      </Card>
                       <Tabs
                         size="small"
+                        destroyInactiveTabPane={false}
                         items={[
                           {
-                            key: 'models',
-                            label: '模型选择',
-                            children: (
-                              <Space direction="vertical" style={{ width: '100%' }} size={16}>
-                                <Alert
-                                  type="info"
-                                  showIcon
-                                  message={
-                                    <span>
-                                      模型供应商与档位统一在 <Link to="/system">系统设置 → 模型配置</Link> 维护，此处可按项目覆写。
-                                    </span>
-                                  }
-                                />
-                                <Row gutter={16}>
-                                  <Col span={8}>
-                                    <Form.Item name={['models', 'default']} label="项目默认对话模型">
-                                      <Select options={optionsForKind('llm')} />
-                                    </Form.Item>
-                                  </Col>
-                                  <Col span={8}>
-                                    <Form.Item name={['models', 'dispatcher']} label="调度 Agent">
-                                      <Select options={optionsForKind('llm')} />
-                                    </Form.Item>
-                                  </Col>
-                                  <Col span={8}>
-                                    <Form.Item name={['models', 'ticket']} label="工单 Agent">
-                                      <Select options={optionsForKind('llm')} />
-                                    </Form.Item>
-                                  </Col>
-                                  <Col span={8}>
-                                    <Form.Item name={['models', 'curator']} label="总结 Agent">
-                                      <Select options={optionsForKind('llm')} />
-                                    </Form.Item>
-                                  </Col>
-                                  <Col span={8}>
-                                    <Form.Item name={['models', 'memory_reflect']} label="记忆反思">
-                                      <Select options={optionsForKind('llm')} />
-                                    </Form.Item>
-                                  </Col>
-                                  <Col span={8}>
-                                    <Form.Item name={['models', 'vision']} label="视觉理解">
-                                      <Select options={optionsForKind('vision', true, '继承系统默认（默认使用主对话模型）')} />
-                                    </Form.Item>
-                                  </Col>
-                                  <Col span={8}>
-                                    <Form.Item name={['models', 'ocr']} label="OCR 识别">
-                                      <Select options={optionsForKind('ocr', false, '继承系统默认（默认使用内置 OCR）')} />
-                                    </Form.Item>
-                                  </Col>
-                                  <Col span={8}>
-                                    <Form.Item name={['models', 'asr']} label="语音转写">
-                                      <Select options={optionsForKind('asr', false, '继承系统默认')} />
-                                    </Form.Item>
-                                  </Col>
-                                  <Col span={8}>
-                                    <Form.Item name={['models', 'rerank']} label="检索重排">
-                                      <Select options={optionsForKind('rerank', false, '继承系统默认')} />
-                                    </Form.Item>
-                                  </Col>
-                                </Row>
-                                <Card size="small" title="当前生效模型">
-                                  <Space wrap>
-                                    {Object.entries(detail.resolved_models ?? {}).map(([role, info]) => (
-                                      <Tag key={role} color="geekblue">
-                                        {role}: {info.profile_name} ({info.profile.model})
-                                      </Tag>
-                                    ))}
-                                  </Space>
-                                </Card>
-                              </Space>
-                            ),
-                          },
-                          {
                             key: 'dispatcher',
-                            label: '调度与归属',
+                            label: '调度 Agent',
                             children: (
                               <Row gutter={16}>
-                                <Col span={8}>
+                                <Col xs={24} md={12}>
+                                  <Form.Item name={['models', 'dispatcher']} label="模型档位">
+                                    <Select options={optionsForKind('llm', false, '继承项目默认')} />
+                                  </Form.Item>
+                                </Col>
+                                <AgentSectionTitle title="回溯与合并" hint="同一会话里连续发言会合成一轮再调用模型。合并等待填 0 则立即运行。" />
+                                <Col xs={24} sm={12} md={8}>
                                   <Form.Item name={['dispatcher', 'lookback_minutes']} label="@ 触发回溯时间窗 (分钟)">
-                                    <InputNumber min={5} max={240} style={{ width: '100%' }} />
+                                    <InputNumber min={5} max={1440} style={{ width: '100%' }} />
                                   </Form.Item>
                                 </Col>
-                                <Col span={8}>
+                                <Col xs={24} sm={12} md={8}>
                                   <Form.Item name={['dispatcher', 'lookback_max_messages']} label="回溯最多消息数">
-                                    <InputNumber min={10} max={200} style={{ width: '100%' }} />
+                                    <InputNumber min={10} max={500} style={{ width: '100%' }} />
                                   </Form.Item>
                                 </Col>
-                                <Col span={8}>
-                                  <Form.Item name={['dispatcher', 'quick_answer_min_score']} label="快速答复最低命中分">
-                                    <InputNumber min={0.5} max={1} step={0.05} style={{ width: '100%' }} />
+                                <Col xs={24} sm={12} md={8}>
+                                  <Form.Item name={['dispatcher', 'debounce_seconds']} label="合并等待 (秒，0 为立即)">
+                                    <InputNumber min={0} max={120} style={{ width: '100%' }} />
                                   </Form.Item>
                                 </Col>
-                                <Col span={8}>
-                                  <Form.Item name={['dispatcher', 'allow_quick_answer']} label="允许知识库快速答复" valuePropName="checked">
-                                    <Switch />
+                                <Col xs={24} sm={12} md={8}>
+                                  <Form.Item name={['dispatcher', 'debounce_max_seconds']} label="连续发言最长等待 (秒)">
+                                    <InputNumber min={0} max={300} style={{ width: '100%' }} />
                                   </Form.Item>
                                 </Col>
-                                <Col span={8}>
+                                <AgentSectionTitle title="单次运行预算" />
+                                <Col xs={24} sm={12} md={8}>
+                                  <Form.Item name={['dispatcher', 'max_steps_per_run']} label="单次最大步数">
+                                    <InputNumber min={4} max={40} style={{ width: '100%' }} />
+                                  </Form.Item>
+                                </Col>
+                                <Col xs={24} sm={12} md={8}>
+                                  <Form.Item name={['dispatcher', 'max_seconds_per_run']} label="单次最长时长 (秒)">
+                                    <InputNumber min={30} max={600} style={{ width: '100%' }} />
+                                  </Form.Item>
+                                </Col>
+                                <Col xs={24} sm={12} md={8}>
+                                  <Form.Item name={['dispatcher', 'max_tokens_per_run']} label="单次 Token 上限">
+                                    <InputNumber min={8000} max={1000000} step={10000} style={{ width: '100%' }} />
+                                  </Form.Item>
+                                </Col>
+                                <AgentSectionTitle title="消息归属" hint="决定未 @ 的后续消息是归入已有工单，还是留给模型判断。" />
+                                <Col xs={24} sm={12} md={8}>
                                   <Form.Item name={['correlation', 'affinity_window_minutes']} label="同人消息归属窗 (分钟)">
                                     <InputNumber min={5} max={180} style={{ width: '100%' }} />
                                   </Form.Item>
                                 </Col>
-                                <Col span={8}>
+                                <Col xs={24} sm={12} md={8}>
                                   <Form.Item name={['correlation', 'answer_window_minutes']} label="回答追问窗 (分钟)">
                                     <InputNumber min={15} max={720} style={{ width: '100%' }} />
                                   </Form.Item>
                                 </Col>
-                                <Col span={8}>
-                                  <Form.Item name={['correlation', 'file_lead_window_minutes']} label="文件邻近归属窗 (分钟)">
+                                <Col xs={24} sm={12} md={8}>
+                                  <Form.Item name={['correlation', 'auto_attach_min_score']} label="自动归入阈值">
+                                    <InputNumber min={0.5} max={1} step={0.05} style={{ width: '100%' }} />
+                                  </Form.Item>
+                                </Col>
+                                <Col xs={24} sm={12} md={8}>
+                                  <Form.Item name={['correlation', 'file_lead_window_minutes']} label="文件邻近归属窗 (分钟)" extra="尚未实现，保存后不会改变归属">
                                     <InputNumber min={1} max={60} style={{ width: '100%' }} />
                                   </Form.Item>
                                 </Col>
-                                <Col span={8}>
-                                  <Form.Item name={['correlation', 'auto_attach_min_score']} label="自动归入阈值">
+                                <AgentSectionTitle title="知识库快速答复" hint="能力还没做。这两项可以保存，目前不会生效。" />
+                                <Col xs={24} sm={12} md={8}>
+                                  <Form.Item name={['dispatcher', 'allow_quick_answer']} label="允许知识库快速答复" valuePropName="checked">
+                                    <Switch />
+                                  </Form.Item>
+                                </Col>
+                                <Col xs={24} sm={12} md={8}>
+                                  <Form.Item name={['dispatcher', 'quick_answer_min_score']} label="快速答复最低命中分">
                                     <InputNumber min={0.5} max={1} step={0.05} style={{ width: '100%' }} />
                                   </Form.Item>
                                 </Col>
@@ -493,58 +505,68 @@ export function ProjectDetailPage() {
                             ),
                           },
                           {
-                            key: 'ticket_lifecycle',
-                            label: '工单与生命周期',
+                            key: 'ticket',
+                            label: '工单 Agent',
                             children: (
                               <Row gutter={16}>
-                                <Col span={8}>
+                                <Col xs={24} md={12}>
+                                  <Form.Item name={['models', 'ticket']} label="模型档位">
+                                    <Select options={optionsForKind('llm', false, '继承项目默认')} />
+                                  </Form.Item>
+                                </Col>
+                                <AgentSectionTitle title="附件理解" hint="排查附件时使用。未指定则走系统默认。" />
+                                <Col xs={24} sm={12} md={8}>
+                                  <Form.Item name={['models', 'vision']} label="视觉理解">
+                                    <Select options={optionsForKind('vision', true, '继承系统默认（默认使用主对话模型）')} />
+                                  </Form.Item>
+                                </Col>
+                                <Col xs={24} sm={12} md={8}>
+                                  <Form.Item name={['models', 'ocr']} label="OCR 识别">
+                                    <Select options={optionsForKind('ocr', false, '继承系统默认（默认使用内置 OCR）')} />
+                                  </Form.Item>
+                                </Col>
+                                <Col xs={24} sm={12} md={8}>
+                                  <Form.Item name={['models', 'asr']} label="语音转写">
+                                    <Select options={optionsForKind('asr', false, '继承系统默认')} />
+                                  </Form.Item>
+                                </Col>
+                                <Col xs={24} sm={12} md={8}>
+                                  <Form.Item name={['models', 'rerank']} label="检索重排">
+                                    <Select options={optionsForKind('rerank', false, '继承系统默认')} />
+                                  </Form.Item>
+                                </Col>
+                                <AgentSectionTitle
+                                  title="运行预算"
+                                  hint="单次时长就是这一轮的截止时间。累计 token 用尽后不再开始新一轮，工单保持排查中。并发是本项目同时跑的工单数；全站上限在系统设置的「最大并发工单 Agent」。"
+                                />
+                                <Col xs={24} sm={12} md={8}>
                                   <Form.Item name={['ticket_agent', 'max_steps_per_run']} label="单次运行最大步数">
                                     <InputNumber min={5} max={120} style={{ width: '100%' }} />
                                   </Form.Item>
                                 </Col>
-                                <Col span={8}>
+                                <Col xs={24} sm={12} md={8}>
                                   <Form.Item name={['ticket_agent', 'max_tokens_per_run']} label="单次运行 Token 上限">
                                     <InputNumber min={50000} max={5000000} step={100000} style={{ width: '100%' }} />
                                   </Form.Item>
                                 </Col>
-                                <Col span={8}>
+                                <Col xs={24} sm={12} md={8}>
                                   <Form.Item name={['ticket_agent', 'max_minutes_per_run']} label="单次运行最长时长 (分钟)">
                                     <InputNumber min={3} max={60} style={{ width: '100%' }} />
                                   </Form.Item>
                                 </Col>
-                                <Col span={8}>
+                                <Col xs={24} sm={12} md={8}>
                                   <Form.Item name={['ticket_agent', 'max_tokens_per_ticket']} label="单工单累计 Token 上限">
                                     <InputNumber min={200000} max={20000000} step={200000} style={{ width: '100%' }} />
                                   </Form.Item>
                                 </Col>
-                                <Col span={8}>
-                                  <Form.Item name={['ticket_agent', 'max_concurrent']} label="最大并发活跃工单">
+                                <Col xs={24} sm={12} md={8}>
+                                  <Form.Item name={['ticket_agent', 'max_concurrent']} label="本项目最大并发">
                                     <InputNumber min={1} max={20} style={{ width: '100%' }} />
                                   </Form.Item>
                                 </Col>
-                                <Col span={8}>
-                                  <Form.Item name={['lifecycle', 'max_investigation_minutes']} label="排查超时兜底 (分钟)">
-                                    <InputNumber min={10} max={240} style={{ width: '100%' }} />
-                                  </Form.Item>
-                                </Col>
-                                <Col span={6}>
-                                  <Form.Item name={['lifecycle', 'intake_ttl_minutes']} label="受理线索作废 (分钟)">
-                                    <InputNumber min={15} max={720} style={{ width: '100%' }} />
-                                  </Form.Item>
-                                </Col>
-                                <Col span={6}>
-                                  <Form.Item name={['lifecycle', 'followup_after_hours']} label="待补充提醒 (小时)">
-                                    <InputNumber min={1} max={168} style={{ width: '100%' }} />
-                                  </Form.Item>
-                                </Col>
-                                <Col span={6}>
-                                  <Form.Item name={['lifecycle', 'waiting_info_autoclose_hours']} label="待补充自动关闭 (小时)">
-                                    <InputNumber min={12} max={720} style={{ width: '100%' }} />
-                                  </Form.Item>
-                                </Col>
-                                <Col span={6}>
-                                  <Form.Item name={['lifecycle', 'answered_autoclose_days']} label="已答复自动关闭 (天)">
-                                    <InputNumber min={1} max={30} style={{ width: '100%' }} />
+                                <Col xs={24} sm={12} md={8}>
+                                  <Form.Item name={['sandbox', 'image']} label="沙箱镜像（留空继承系统）">
+                                    <Input placeholder="留空使用系统默认镜像" />
                                   </Form.Item>
                                 </Col>
                                 <Col span={24}>
@@ -552,55 +574,39 @@ export function ProjectDetailPage() {
                                     <CodeEditor minHeight={120} readOnly={!isSuperAdmin} placeholder="补充本项目的排查关注点、日志目录约定等..." />
                                   </Form.Item>
                                 </Col>
-                              </Row>
-                            ),
-                          },
-                          {
-                            key: 'curator_notify_sandbox',
-                            label: '总结、沙箱与通知',
-                            children: (
-                              <Row gutter={16}>
-                                <Col span={6}>
-                                  <Form.Item name={['curator', 'enabled']} label="启用总结 Agent" valuePropName="checked">
-                                    <Switch />
+                                <AgentSectionTitle title="工单生命周期" hint="只有两条自动关闭会执行。其余三项尚未接入。" />
+                                <Col xs={24} sm={12} lg={6}>
+                                  <Form.Item name={['lifecycle', 'waiting_info_autoclose_hours']} label="待补充自动关闭 (小时)">
+                                    <InputNumber min={12} max={720} style={{ width: '100%' }} />
                                   </Form.Item>
                                 </Col>
-                                <Col span={6}>
-                                  <Form.Item name={['curator', 'learn_from_auto_closed']} label="学习自动关闭工单" valuePropName="checked">
-                                    <Switch />
+                                <Col xs={24} sm={12} lg={6}>
+                                  <Form.Item name={['lifecycle', 'answered_autoclose_days']} label="已答复自动关闭 (天)">
+                                    <InputNumber min={1} max={30} style={{ width: '100%' }} />
                                   </Form.Item>
                                 </Col>
-                                <Col span={6}>
-                                  <Form.Item name={['curator', 'nightly_cron']} label="知识整理定时 (Cron)">
-                                    <Input placeholder="0 2 * * *" />
+                                <Col xs={24} sm={12} lg={6}>
+                                  <Form.Item name={['lifecycle', 'intake_ttl_minutes']} label="受理线索作废 (分钟)" extra="尚未实现">
+                                    <InputNumber min={15} max={720} style={{ width: '100%' }} />
                                   </Form.Item>
                                 </Col>
-                                <Col span={6}>
-                                  <Form.Item name={['memory', 'auto_reflect_enabled']} label="启用自动记忆反思" valuePropName="checked">
-                                    <Switch />
+                                <Col xs={24} sm={12} lg={6}>
+                                  <Form.Item name={['lifecycle', 'followup_after_hours']} label="待补充提醒 (小时)" extra="尚未实现">
+                                    <InputNumber min={1} max={168} style={{ width: '100%' }} />
                                   </Form.Item>
                                 </Col>
-                                <Col span={8}>
-                                  <Form.Item name={['memory', 'reflect_cron']} label="记忆反思定时 (Cron)">
-                                    <Input placeholder="0 3 * * *" />
+                                <Col xs={24} sm={12} lg={6}>
+                                  <Form.Item name={['lifecycle', 'max_investigation_minutes']} label="排查超时兜底 (分钟)" extra="尚未实现">
+                                    <InputNumber min={10} max={240} style={{ width: '100%' }} />
                                   </Form.Item>
                                 </Col>
-                                <Col span={8}>
-                                  <Form.Item name={['memory', 'max_chars_per_role']} label="单角色记忆字数上限">
-                                    <InputNumber min={1000} max={20000} step={500} style={{ width: '100%' }} />
-                                  </Form.Item>
-                                </Col>
-                                <Col span={8}>
-                                  <Form.Item name={['sandbox', 'image']} label="沙箱镜像（留空继承系统）">
-                                    <Input placeholder="留空使用系统默认镜像" />
-                                  </Form.Item>
-                                </Col>
-                                <Col span={8}>
+                                <AgentSectionTitle title="通知" hint="工单 Agent 请求技术协助、转人工或确认缺陷时使用。去重窗口实际读系统设置，不读这里。" />
+                                <Col xs={24} sm={12} md={8}>
                                   <Form.Item name={['notify_policy', 'tech_assist_timeout_minutes']} label="技术协助超时 (分钟)">
                                     <InputNumber min={5} max={480} style={{ width: '100%' }} />
                                   </Form.Item>
                                 </Col>
-                                <Col span={8}>
+                                <Col xs={24} sm={12} md={8}>
                                   <Form.Item name={['notify_policy', 'tech_assist_on_timeout']} label="技术协助超时策略">
                                     <Select
                                       options={[
@@ -610,29 +616,114 @@ export function ProjectDetailPage() {
                                     />
                                   </Form.Item>
                                 </Col>
-                                <Col span={8}>
-                                  <Form.Item name={['notify_policy', 'dedupe_minutes']} label="通知去重窗口 (分钟)">
+                                <Col xs={24} sm={12} md={8}>
+                                  <Form.Item name={['notify_policy', 'dedupe_minutes']} label="通知去重窗口 (分钟)" extra="尚未使用，实际以系统设置为准">
                                     <InputNumber min={1} max={120} style={{ width: '100%' }} />
                                   </Form.Item>
                                 </Col>
-                                <Col span={12}>
+                                <Col xs={24} md={12}>
                                   <Form.Item name={['notify_policy', 'escalation_webhook_url']} label="转人工通知 Webhook">
                                     <Input placeholder="https://oapi.dingtalk.com/robot/send?access_token=..." />
                                   </Form.Item>
                                 </Col>
-                                <Col span={12}>
+                                <Col xs={24} md={12}>
                                   <Form.Item name={['notify_policy', 'tech_assist_webhook_url']} label="技术协助通知 Webhook">
                                     <Input placeholder="留空沿用转人工 Webhook" />
                                   </Form.Item>
                                 </Col>
-                                <Col span={12}>
+                                <Col xs={24} md={12}>
                                   <Form.Item name={['notify_policy', 'issue_confirmed_webhook_url']} label="已确认缺陷通知 Webhook">
                                     <Input placeholder="留空沿用转人工 Webhook" />
                                   </Form.Item>
                                 </Col>
-                                <Col span={12}>
+                                <Col xs={24} md={12}>
                                   <Form.Item name={['notify_policy', 'notify_emails']} label="通知邮箱（逗号分隔）">
                                     <Input placeholder="dev1@corp.com, lead@corp.com" />
+                                  </Form.Item>
+                                </Col>
+                              </Row>
+                            ),
+                          },
+                          {
+                            key: 'curator',
+                            label: '总结 Agent',
+                            children: (
+                              <Row gutter={16}>
+                                <Col xs={24} md={12}>
+                                  <Form.Item name={['models', 'curator']} label="模型档位">
+                                    <Select options={optionsForKind('llm', false, '继承项目默认')} />
+                                  </Form.Item>
+                                </Col>
+                                <AgentSectionTitle title="关闭工单后的知识提炼" hint="工单关闭后立即提炼。定时 Cron 还没接入。" />
+                                <Col xs={24} sm={12} lg={6}>
+                                  <Form.Item name={['curator', 'enabled']} label="启用总结" valuePropName="checked">
+                                    <Switch />
+                                  </Form.Item>
+                                </Col>
+                                <Col xs={24} sm={12} lg={6}>
+                                  <Form.Item name={['curator', 'learn_from_auto_closed']} label="学习自动关闭的工单" valuePropName="checked">
+                                    <Switch />
+                                  </Form.Item>
+                                </Col>
+                                <Col xs={24} sm={12} md={8}>
+                                  <Form.Item name={['curator', 'nightly_cron']} label="知识整理定时 (Cron)" extra="尚未按此 Cron 执行">
+                                    <Input placeholder="0 2 * * *" />
+                                  </Form.Item>
+                                </Col>
+                              </Row>
+                            ),
+                          },
+                          {
+                            key: 'memory',
+                            label: '记忆反思',
+                            children: (
+                              <Row gutter={16}>
+                                <Col xs={24} md={12}>
+                                  <Form.Item name={['models', 'memory_reflect']} label="模型档位">
+                                    <Select options={optionsForKind('llm', false, '继承项目默认')} />
+                                  </Form.Item>
+                                </Col>
+                                <AgentSectionTitle title="角色记忆" hint="打开后每 24 小时更新调度、工单、总结三个角色的 Learned 区块。不读取下面的 Cron。" />
+                                <Col xs={24} sm={12} lg={6}>
+                                  <Form.Item name={['memory', 'auto_reflect_enabled']} label="启用自动记忆反思" valuePropName="checked">
+                                    <Switch />
+                                  </Form.Item>
+                                </Col>
+                                <Col xs={24} sm={12} md={8}>
+                                  <Form.Item name={['memory', 'max_chars_per_role']} label="单角色记忆字数上限">
+                                    <InputNumber min={1000} max={20000} step={500} style={{ width: '100%' }} />
+                                  </Form.Item>
+                                </Col>
+                                <Col xs={24} sm={12} md={8}>
+                                  <Form.Item name={['memory', 'reflect_cron']} label="记忆反思定时 (Cron)" extra="尚未使用，当前固定每 24 小时">
+                                    <Input placeholder="0 3 * * *" />
+                                  </Form.Item>
+                                </Col>
+                              </Row>
+                            ),
+                          },
+                          {
+                            key: 'kb_migrator',
+                            label: '知识库迁移',
+                            children: (
+                              <Row gutter={16}>
+                                <AgentSectionTitle
+                                  title="导入运行预算"
+                                  hint="上传知识库压缩包时使用，模型档位跟总结 Agent。解压体积和文件数在系统设置 → 接入与通知。"
+                                />
+                                <Col xs={24} sm={12} md={8}>
+                                  <Form.Item name={['kb_migrator', 'max_steps_per_run']} label="单次最大步数">
+                                    <InputNumber min={10} max={200} style={{ width: '100%' }} />
+                                  </Form.Item>
+                                </Col>
+                                <Col xs={24} sm={12} md={8}>
+                                  <Form.Item name={['kb_migrator', 'max_tokens_per_run']} label="单次 Token 上限">
+                                    <InputNumber min={100000} max={5000000} step={100000} style={{ width: '100%' }} />
+                                  </Form.Item>
+                                </Col>
+                                <Col xs={24} sm={12} md={8}>
+                                  <Form.Item name={['kb_migrator', 'max_minutes_per_run']} label="单次最长时长 (分钟)">
+                                    <InputNumber min={5} max={120} style={{ width: '100%' }} />
                                   </Form.Item>
                                 </Col>
                               </Row>

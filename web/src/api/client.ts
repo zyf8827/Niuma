@@ -6,9 +6,14 @@ import type {
   AgentRole,
   AgentRun,
   AuthSource,
+  DingTalkBotStatusResponse,
+  DwsGroup,
+  DwsLoginSession,
+  DwsStatusResponse,
   ExternalSourceConfig,
   LDAPSettings,
   KBImportJob,
+  ModelUsageReport,
   ModelTestRequest,
   ModelTestResponse,
   NewUserInput,
@@ -182,6 +187,8 @@ export const api = {
 
   // Agent runtime
   agentRuntime: () => request<AgentRuntimeSnapshot>('/api/v1/agent-runtime'),
+  modelUsage: () => request<ModelUsageReport>('/api/v1/system/model-usage'),
+  ticketModelUsage: (ticketId: string) => request<ModelUsageReport>(`/api/v1/tickets/${ticketId}/model-usage`),
   listAgentRuns: (ticketId: string) => request<{ items: AgentRun[] }>(`/api/v1/tickets/${ticketId}/agent/runs`),
   listAgentEvents: (runId: string) => request<{ items: AgentEvent[] }>(`/api/v1/agent-runs/${runId}/events`),
 
@@ -230,6 +237,8 @@ export const api = {
     request<KBImportJob>(`/api/v1/projects/${projectId}/kb/imports/${jobId}`),
 
   // System
+  getProjectDingTalkStatus: (projectId: string) =>
+    request<DingTalkBotStatusResponse>(`/api/v1/projects/${projectId}/dingtalk/status`),
   getSystemConfig: () => request<SystemConfigPayload>('/api/v1/system/config'),
   updateSystemConfig: (body: Partial<SystemConfigPayload>) =>
     request<SystemConfigPayload>('/api/v1/system/config', { method: 'PUT', body: JSON.stringify(body) }),
@@ -245,5 +254,21 @@ export const api = {
     request<SandboxCheckReport>('/api/v1/system/sandboxes/check', {
       method: 'POST',
       body: JSON.stringify({ image }),
+    }),
+  getDingTalkStatus: () => request<DingTalkBotStatusResponse>('/api/v1/system/dingtalk/status'),
+  getDwsStatus: () => request<DwsStatusResponse>('/api/v1/system/dws/status'),
+  listDwsGroups: () => request<{ items: DwsGroup[] }>('/api/v1/system/dws/groups'),
+  startDwsDeviceLogin: (body: { intl?: boolean; recommend?: boolean; config_dir?: string }) =>
+    request<DwsLoginSession>('/api/v1/system/dws/login/device', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  getDwsDeviceLogin: () => request<{ login_session?: DwsLoginSession | null; status?: DwsStatusResponse['status'] }>('/api/v1/system/dws/login/device'),
+  cancelDwsDeviceLogin: () =>
+    request<{ login_session?: DwsLoginSession | null }>('/api/v1/system/dws/login/cancel', { method: 'POST' }),
+  logoutDws: (profile?: string) =>
+    request<{ status: DwsStatusResponse['status'] }>('/api/v1/system/dws/logout', {
+      method: 'POST',
+      body: JSON.stringify({ profile }),
     }),
 };

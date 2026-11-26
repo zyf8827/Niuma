@@ -23,3 +23,28 @@ func TestNormalizePublicBaseURL(t *testing.T) {
 		}
 	}
 }
+
+func TestPublicTicketURL(t *testing.T) {
+	got := PublicTicketURL(" https://mendora.example.com/ ", " tkt_1 ")
+	if got != "https://mendora.example.com/tickets/tkt_1" {
+		t.Fatalf("ticket url: %q", got)
+	}
+	if PublicTicketURL("", "tkt_1") != "" || PublicTicketURL("https://mendora.example.com", " ") != "" {
+		t.Fatal("missing origin or ticket id should produce no url")
+	}
+}
+
+func TestEffectivePublicBaseURL_DefaultsToLoopback(t *testing.T) {
+	if got := DefaultPublicBaseURL(":18487"); got != "http://127.0.0.1:18487" {
+		t.Fatalf("listen port: %q", got)
+	}
+	if got := DefaultPublicBaseURL("0.0.0.0:80"); got != "http://127.0.0.1" {
+		t.Fatalf("port 80: %q", got)
+	}
+	if got := EffectivePublicBaseURL(":18487", ""); got != "http://127.0.0.1:18487" {
+		t.Fatalf("empty configured: %q", got)
+	}
+	if got := EffectivePublicBaseURL(":18487", " https://mendora.example.com/ "); got != "https://mendora.example.com" {
+		t.Fatalf("configured origin: %q", got)
+	}
+}

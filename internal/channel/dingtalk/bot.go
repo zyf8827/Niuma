@@ -3,9 +3,14 @@ package dingtalk
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,17 +19,20 @@ import (
 )
 
 type BotCallback struct {
-	ConversationID   string `json:"conversationId"`
-	ConversationType string `json:"conversationType"` // 1=direct, 2=group
-	MsgID            string `json:"msgId"`
-	MsgType          string `json:"msgtype"`
-	SenderID         string `json:"senderId"`
-	SenderStaffID    string `json:"senderStaffId"`
-	SenderNick       string `json:"senderNick"`
-	CreateAt         int64  `json:"createAt"`
-	IsInAtList       bool   `json:"isInAtList"`
-	SessionWebhook   string `json:"sessionWebhook"`
-	Text             *struct {
+	ConversationID            string `json:"conversationId"`
+	ConversationType          string `json:"conversationType"` // 1=direct, 2=group
+	ConversationTitle         string `json:"conversationTitle"`
+	RobotCode                 string `json:"robotCode"`
+	MsgID                     string `json:"msgId"`
+	MsgType                   string `json:"msgtype"`
+	SenderID                  string `json:"senderId"`
+	SenderStaffID             string `json:"senderStaffId"`
+	SenderNick                string `json:"senderNick"`
+	CreateAt                  int64  `json:"createAt"`
+	IsInAtList                bool   `json:"isInAtList"`
+	SessionWebhook            string `json:"sessionWebhook"`
+	SessionWebhookExpiredTime int64  `json:"sessionWebhookExpiredTime"`
+	Text                      *struct {
 		Content string `json:"content"`
 	} `json:"text,omitempty"`
 	Content *struct {
@@ -41,11 +49,51 @@ type BotCallback struct {
 	} `json:"repliedMsg,omitempty"`
 }
 
-// ParseBotCallback normalizes a DingTalk Stream/HTTP bot callback into channel.InboundMessage.
-func ParseBotCallback(raw []byte) (channel.InboundMessage, string, error) {
+// ParsedCallback carries the normalized inbound message and enterprise bot callback metadata.
+type ParsedCallback struct {
+	Message                 channel.InboundMessage
+	SessionWebhook          string
+	SessionWebhookExpiresAt time.Time
+	RobotCode               string
+	ConversationTitle       string
+}
+
+// VerifyCallbackSignature verifies DingTalk enterprise internal app HTTP callback headers (`timestamp` + `sign`).
+func VerifyCallbackSignature(appSecret, timestampHeader, signHeader string, now time.Time) error {
+	secret := strings.TrimSpace(appSecret)
+	if secret == "" {
+		return fmt.Errorf("app secret required for signature verification")
+	}
+	tsRaw := strings.TrimSpace(timestampHeader)
+	signRaw := strings.TrimSpace(signHeader)
+	if tsRaw == "" || signRaw == "" {
+		return fmt.Errorf("missing dingtalk timestamp or sign header")
+	}
+	tsMs, err := strconv.ParseInt(tsRaw, 10, 64)
+	if err != nil || tsMs <= 0 {
+		return fmt.Errorf("invalid dingtalk timestamp header")
+	}
+	diff := now.UnixMilli() - tsMs
+	if diff < 0 {
+		diff = -diff
+	}
+	if diff > int64(time.Hour/time.Millisecond) {
+		return fmt.Errorf("dingtalk callback timestamp expired")
+	}
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(tsRaw + "\n" + secret))
+	expected := base64.StdEncoding.EncodeToString(mac.Sum(nil))
+	if !hmac.Equal([]byte(expected), []byte(signRaw)) {
+		return fmt.Errorf("invalid dingtalk callback signature")
+	}
+	return nil
+}
+
+// ParseBotCallbackFull normalizes a DingTalk enterprise internal app bot callback (HTTP or Stream).
+func ParseBotCallbackFull(raw []byte) (ParsedCallback, error) {
 	var cb BotCallback
 	if err := json.Unmarshal(raw, &cb); err != nil {
-		return channel.InboundMessage{}, "", err
+		return ParsedCallback{}, err
 	}
 	convType := channel.ConvGroup
 	if cb.ConversationType == "1" {
@@ -73,6 +121,14 @@ func ParseBotCallback(raw []byte) (channel.InboundMessage, string, error) {
 	if senderID == "" {
 		senderID = cb.SenderID
 	}
+	sentAt := time.Now().UTC()
+	if cb.CreateAt > 0 {
+		sentAt = time.UnixMilli(cb.CreateAt).UTC()
+	}
+	var expiresAt time.Time
+	if cb.SessionWebhookExpiredTime > 0 {
+		expiresAt = time.UnixMilli(cb.SessionWebhookExpiredTime).UTC()
+	}
 	msg := channel.InboundMessage{
 		Channel:        "dingtalk",
 		ConvPlatformID: cb.ConversationID,
@@ -80,14 +136,29 @@ func ParseBotCallback(raw []byte) (channel.InboundMessage, string, error) {
 		PlatformMsgID:  cb.MsgID,
 		SenderID:       senderID,
 		SenderName:     cb.SenderNick,
-		SentAt:         time.UnixMilli(cb.CreateAt).UTC(),
+		SentAt:         sentAt,
 		Kind:           cb.MsgType,
 		Text:           strings.Join(textParts, "\n"),
 		MentionsBot:    cb.IsInAtList || convType == channel.ConvDirect,
 		ReplyToMsgID:   replyTo,
 		Source:         channel.SourcePush,
 	}
-	return msg, cb.SessionWebhook, nil
+	return ParsedCallback{
+		Message:                 msg,
+		SessionWebhook:          strings.TrimSpace(cb.SessionWebhook),
+		SessionWebhookExpiresAt: expiresAt,
+		RobotCode:               strings.TrimSpace(cb.RobotCode),
+		ConversationTitle:       strings.TrimSpace(cb.ConversationTitle),
+	}, nil
+}
+
+// ParseBotCallback normalizes a DingTalk Stream/HTTP bot callback into channel.InboundMessage.
+func ParseBotCallback(raw []byte) (channel.InboundMessage, string, error) {
+	parsed, err := ParseBotCallbackFull(raw)
+	if err != nil {
+		return channel.InboundMessage{}, "", err
+	}
+	return parsed.Message, parsed.SessionWebhook, nil
 }
 
 type BotSender struct {
@@ -102,15 +173,35 @@ func NewBotSender() *BotSender {
 	}
 }
 
+func appendMentionTokens(text string, atUserIDs []string) string {
+	var tokens []string
+	for _, uid := range atUserIDs {
+		u := strings.TrimSpace(uid)
+		if u == "" || strings.Contains(text, "@"+u) {
+			continue
+		}
+		tokens = append(tokens, "@"+u)
+	}
+	if len(tokens) == 0 {
+		return text
+	}
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return strings.Join(tokens, " ")
+	}
+	return trimmed + "\n\n" + strings.Join(tokens, " ")
+}
+
 func (s *BotSender) SendMarkdown(ctx context.Context, webhookURL string, tk *domain.Ticket, title, md string, atUserIDs []string, isManualRelay bool) error {
 	if err := s.guard.Check(tk, md, isManualRelay); err != nil {
 		return err
 	}
+	text := appendMentionTokens(md, atUserIDs)
 	payload := map[string]any{
 		"msgtype": "markdown",
 		"markdown": map[string]string{
 			"title": title,
-			"text":  md,
+			"text":  text,
 		},
 		"at": map[string]any{
 			"atUserIds": atUserIDs,
@@ -127,18 +218,25 @@ func (s *BotSender) SendConclusionCard(ctx context.Context, webhookURL string, t
 	if err := s.guard.Check(tk, tk.AIConclusion.UserAdvice, false); err != nil {
 		return err
 	}
+	text := fmt.Sprintf("### %s 处理建议\n\n%s", tk.Number, tk.AIConclusion.UserAdvice)
+	card := map[string]any{
+		"title": fmt.Sprintf("%s 处理建议", tk.Number),
+		"text":  text,
+	}
+	base := strings.TrimRight(strings.TrimSpace(webBaseURL), "/")
+	if base != "" && strings.TrimSpace(tk.ID) != "" {
+		page := base + "/tickets/" + tk.ID
+		card["text"] = text + "\n\n[查看工单](" + page + ")"
+		card["btnOrientation"] = "1"
+		card["btns"] = []map[string]string{
+			{"title": "已解决", "actionURL": page + "?card_action=confirm_resolved"},
+			{"title": "未解决", "actionURL": page + "?card_action=unresolved"},
+			{"title": "转人工", "actionURL": page + "?card_action=request_human"},
+		}
+	}
 	payload := map[string]any{
-		"msgtype": "actionCard",
-		"actionCard": map[string]any{
-			"title":          fmt.Sprintf("%s 处理建议", tk.Number),
-			"text":           fmt.Sprintf("### %s 处理建议\n\n%s", tk.Number, tk.AIConclusion.UserAdvice),
-			"btnOrientation": "1",
-			"btns": []map[string]string{
-				{"title": "已解决", "actionURL": fmt.Sprintf("%s/tickets/%s?card_action=confirm_resolved", webBaseURL, tk.ID)},
-				{"title": "未解决", "actionURL": fmt.Sprintf("%s/tickets/%s?card_action=unresolved", webBaseURL, tk.ID)},
-				{"title": "转人工", "actionURL": fmt.Sprintf("%s/tickets/%s?card_action=request_human", webBaseURL, tk.ID)},
-			},
-		},
+		"msgtype":    "actionCard",
+		"actionCard": card,
 	}
 	return s.postJSON(ctx, webhookURL, payload)
 }
@@ -155,8 +253,18 @@ func (s *BotSender) postJSON(ctx context.Context, url string, payload any) error
 		return err
 	}
 	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	if resp.StatusCode >= 300 {
-		return fmt.Errorf("dingtalk webhook returned %d", resp.StatusCode)
+		return fmt.Errorf("dingtalk webhook returned %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	if len(raw) > 0 {
+		var result struct {
+			ErrCode int    `json:"errcode"`
+			ErrMsg  string `json:"errmsg"`
+		}
+		if json.Unmarshal(raw, &result) == nil && result.ErrCode != 0 {
+			return fmt.Errorf("dingtalk webhook error %d: %s", result.ErrCode, result.ErrMsg)
+		}
 	}
 	return nil
 }

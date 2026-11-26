@@ -30,11 +30,13 @@ const (
 // In unit tests or host-fallback mode it operates directly against isolated host directories;
 // in production container mode, bash executes via docker exec inside the hardened container.
 type FSBridge struct {
-	Mounts        sandbox.MountSpec
-	ContainerName string           // When non-empty and Sandbox != nil, bash runs via docker exec
-	Sandbox       *sandbox.Manager // Optional
-	mu            sync.Mutex
-	fileLocks     map[string]*sync.Mutex
+	Mounts             sandbox.MountSpec
+	ContainerName      string           // When non-empty and Sandbox != nil, bash runs via docker exec
+	Sandbox            *sandbox.Manager // Optional
+	BashDefaultTimeout time.Duration    // 0 uses 120s
+	BashMaxTimeout     time.Duration    // 0 uses 600s
+	mu                 sync.Mutex
+	fileLocks          map[string]*sync.Mutex
 }
 
 func NewFSBridge(mounts sandbox.MountSpec, containerName string, sbx *sandbox.Manager) *FSBridge {
@@ -438,6 +440,30 @@ func (t *BashTool) Schema() json.RawMessage {
 	return json.RawMessage(`{"type":"object","properties":{"command":{"type":"string"},"timeout":{"type":"integer"}},"required":["command"]}`)
 }
 
+func bashTimeout(bridge *FSBridge, requestedSec int) time.Duration {
+	def := 120 * time.Second
+	max := 600 * time.Second
+	if bridge != nil {
+		if bridge.BashDefaultTimeout > 0 {
+			def = bridge.BashDefaultTimeout
+		}
+		if bridge.BashMaxTimeout > 0 {
+			max = bridge.BashMaxTimeout
+		}
+	}
+	if max < def {
+		max = def
+	}
+	timeout := def
+	if requestedSec > 0 {
+		timeout = time.Duration(requestedSec) * time.Second
+	}
+	if timeout > max {
+		return max
+	}
+	return timeout
+}
+
 func (t *BashTool) Run(ctx context.Context, args json.RawMessage, _ *tool.Env) (tool.Result, error) {
 	var in struct {
 		Command string `json:"command"`
@@ -446,13 +472,7 @@ func (t *BashTool) Run(ctx context.Context, args json.RawMessage, _ *tool.Env) (
 	if err := json.Unmarshal(args, &in); err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
 	}
-	timeout := 120 * time.Second
-	if in.Timeout > 0 {
-		timeout = time.Duration(in.Timeout) * time.Second
-	}
-	if timeout > 600*time.Second {
-		timeout = 600 * time.Second
-	}
+	timeout := bashTimeout(t.bridge, in.Timeout)
 
 	var out string
 	var exitCode int

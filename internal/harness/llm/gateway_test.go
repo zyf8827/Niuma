@@ -109,6 +109,51 @@ func TestGateway_ChatMergesArbitraryParamsAndProtectsCoreFields(t *testing.T) {
 	}
 }
 
+type captureUsage struct {
+	items []CallUsage
+}
+
+func (c *captureUsage) RecordLLMCall(_ context.Context, usage CallUsage) {
+	c.items = append(c.items, usage)
+}
+
+func TestGateway_RecordsAttributedChatOnce(t *testing.T) {
+	attempts := 0
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		attempts++
+		if attempts == 1 {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"model":"qwen3-max","choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}`))
+	}))
+	defer ts.Close()
+
+	cfg := config.LLMConfig{
+		Providers:     map[string]config.ProviderConfig{"mock": {BaseURL: ts.URL, APIKey: "k"}},
+		ModelProfiles: map[string]config.ModelProfile{"strong": {Kind: config.ModelKindLLM, Provider: "mock", Model: "qwen3-max"}},
+	}
+	gw := NewGateway(cfg, nil)
+	got := &captureUsage{}
+	gw.SetUsageRecorder(got)
+
+	ctx := WithCallAttr(context.Background(), CallAttr{ProjectID: "p1", TicketID: "t1", RunID: "r1", Role: "ticket"})
+	if _, err := gw.Chat(ctx, ChatRequest{ProfileName: "strong", Messages: []Message{{Role: "user", Content: "hi"}}}); err != nil {
+		t.Fatalf("Chat failed: %v", err)
+	}
+	if _, err := gw.Chat(context.Background(), ChatRequest{ProfileName: "strong", Messages: []Message{{Role: "user", Content: "probe"}}}); err != nil {
+		t.Fatalf("unattributed Chat failed: %v", err)
+	}
+	if len(got.items) != 1 {
+		t.Fatalf("recorded %d calls, want 1 (retry and probe excluded)", len(got.items))
+	}
+	item := got.items[0]
+	if item.Model != "qwen3-max" || item.TokensIn != 10 || item.TokensOut != 5 || item.Role != "ticket" || item.TicketID != "t1" || item.Profile != "strong" {
+		t.Fatalf("usage %+v", item)
+	}
+}
+
 func TestGateway_RetriesAndFallsBack(t *testing.T) {
 	primaryAttempts := 0
 	primarySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

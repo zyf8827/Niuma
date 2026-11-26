@@ -64,6 +64,8 @@ type MigrateRequest struct {
 	ProfileName      string
 	ModelName        string
 	MaxContextTokens int
+	KeepRecentTokens int
+	TriggerRatio     float64
 	Limits           runtime.Limits
 }
 
@@ -113,23 +115,30 @@ func (m *Migrator) Run(ctx context.Context, req MigrateRequest) (*domain.KBImpor
 		&finishMigrationTool{state: state},
 	)
 
+	cfg := req.Project.AgentConfig.KBMigrator.Resolved()
 	limits := req.Limits
 	if limits.MaxSteps <= 0 {
-		limits.MaxSteps = 60
+		limits.MaxSteps = cfg.MaxStepsPerRun
 	}
 	if limits.MaxTokens <= 0 {
-		limits.MaxTokens = 1200000
+		limits.MaxTokens = cfg.MaxTokensPerRun
 	}
 	if limits.MaxElapsed <= 0 {
-		limits.MaxElapsed = 20 * time.Minute
+		limits.MaxElapsed = time.Duration(cfg.MaxMinutesPerRun) * time.Minute
 	}
 
 	compCfg := runtime.CompactionConfig{
 		MaxContextTokens: req.MaxContextTokens,
-		KeepRecentTokens: 16000,
+		KeepRecentTokens: req.KeepRecentTokens,
+		TriggerRatio:     req.TriggerRatio,
 	}
 
 	runner := runtime.NewRunner(m.provider)
+	ctx = llm.WithCallAttr(ctx, llm.CallAttr{
+		ProjectID: req.Project.ID,
+		RunID:     runID,
+		Role:      string(domain.AgentRoleKBMigrator),
+	})
 	res, err := runner.Run(ctx, runtime.RunRequest{
 		RunID:       runID,
 		ProfileName: req.ProfileName,

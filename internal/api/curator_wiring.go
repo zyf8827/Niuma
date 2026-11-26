@@ -41,6 +41,12 @@ func (s *Server) CurateClosedTicket(ctx context.Context, ticketID string) error 
 	if err != nil {
 		return err
 	}
+	if !prj.AgentConfig.Curator.Enabled {
+		return nil
+	}
+	if tk.Resolution == "auto_closed" && !prj.AgentConfig.Curator.LearnFromAutoClosed {
+		return nil
+	}
 	s.cfgMu.RLock()
 	llmCfg := s.cfg.LLM
 	s.cfgMu.RUnlock()
@@ -66,7 +72,13 @@ func (s *Server) CurateClosedTicket(ctx context.Context, ticketID string) error 
 		return err
 	}
 
-	actions, curateErr := curator.New(s.store, s.kb, s.mem, llm.NewGateway(llmCfg, nil)).
+	ctx = llm.WithCallAttr(ctx, llm.CallAttr{
+		ProjectID: prj.ID,
+		TicketID:  tk.ID,
+		RunID:     run.ID,
+		Role:      string(domain.AgentRoleCurator),
+	})
+	actions, curateErr := curator.New(s.store, s.kb, s.mem, s.llmGateway(llmCfg)).
 		CurateTicket(ctx, prj, tk, resolved.ProfileName)
 
 	ended := time.Now().UTC()
@@ -138,7 +150,7 @@ func (s *Server) ReflectAllProjectMemories(ctx context.Context) error {
 		if len(samples) > 20 {
 			samples = samples[:20]
 		}
-		c := curator.New(s.store, s.kb, s.mem, llm.NewGateway(llmCfg, nil))
+		c := curator.New(s.store, s.kb, s.mem, s.llmGateway(llmCfg))
 		for _, role := range []domain.AgentRole{domain.AgentRoleDispatcher, domain.AgentRoleTicket, domain.AgentRoleCurator} {
 			rCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 			if _, err := c.ReflectRoleMemory(rCtx, prj, role, samples, resolved.ProfileName); err != nil {

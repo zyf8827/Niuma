@@ -305,19 +305,22 @@ func (p *PostgresStore) CreateTicket(ctx context.Context, t *domain.Ticket, even
 			issue_kind, affected_version, fixed_version, fix_ref, fixed_at, fixed_by,
 			reporter_id, reporter_name, conversation_id, assignee_user_id,
 			ai_conclusion, human_conclusion_md, resolution, repo_snapshots, tech_assist_prompt,
-			answered_at, closed_at, reopened_count, last_activity_at, created_at, updated_at
+			answered_at, closed_at, reopened_count, last_activity_at, created_at, updated_at,
+			source_channel, conversation_type
 		) VALUES (
 			$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,
 			$11,$12,$13,$14,$15,$16,
 			$17,$18,$19,$20,
 			$21,$22,$23,$24,$25,
-			$26,$27,$28,$29,$30,$31
+			$26,$27,$28,$29,$30,$31,
+			$32,$33
 		)`,
 		t.ID, t.ProjectID, t.Number, t.Title, t.Summary, string(t.Status), string(t.HandlingMode), t.Kind, t.Priority, t.Category,
 		string(t.IssueKind), t.AffectedVersion, t.FixedVersion, t.FixRef, t.FixedAt, t.FixedBy,
 		t.ReporterID, t.ReporterName, t.ConversationID, t.AssigneeUserID,
 		concRaw, t.HumanConclusionMD, t.Resolution, snapRaw, t.TechAssistPrompt,
-		t.AnsweredAt, t.ClosedAt, t.ReopenedCount, t.LastActivityAt, t.CreatedAt, t.UpdatedAt)
+		t.AnsweredAt, t.ClosedAt, t.ReopenedCount, t.LastActivityAt, t.CreatedAt, t.UpdatedAt,
+		t.SourceChannel, t.ConversationType)
 	if err != nil {
 		return err
 	}
@@ -339,7 +342,8 @@ func (p *PostgresStore) GetTicket(ctx context.Context, id string) (*domain.Ticke
 			issue_kind, affected_version, fixed_version, fix_ref, fixed_at, fixed_by,
 			reporter_id, reporter_name, conversation_id, assignee_user_id,
 			ai_conclusion, human_conclusion_md, resolution, repo_snapshots, tech_assist_prompt,
-			answered_at, closed_at, reopened_count, last_activity_at, created_at, updated_at, revision
+			answered_at, closed_at, reopened_count, last_activity_at, created_at, updated_at, revision,
+			source_channel, conversation_type
 		FROM tickets WHERE id=$1`, id))
 }
 
@@ -349,7 +353,8 @@ func (p *PostgresStore) ListTickets(ctx context.Context, f TicketFilter) ([]*dom
 			issue_kind, affected_version, fixed_version, fix_ref, fixed_at, fixed_by,
 			reporter_id, reporter_name, conversation_id, assignee_user_id,
 			ai_conclusion, human_conclusion_md, resolution, repo_snapshots, tech_assist_prompt,
-			answered_at, closed_at, reopened_count, last_activity_at, created_at, updated_at, revision
+			answered_at, closed_at, reopened_count, last_activity_at, created_at, updated_at, revision,
+			source_channel, conversation_type
 		FROM tickets
 		WHERE ($1='' OR project_id=$1)
 		  AND ($2='' OR status=$2)
@@ -434,6 +439,7 @@ func (p *PostgresStore) scanTicket(row pgx.Row) (*domain.Ticket, error) {
 		&t.ReporterID, &t.ReporterName, &t.ConversationID, &t.AssigneeUserID,
 		&concRaw, &t.HumanConclusionMD, &t.Resolution, &snapRaw, &t.TechAssistPrompt,
 		&t.AnsweredAt, &t.ClosedAt, &t.ReopenedCount, &t.LastActivityAt, &t.CreatedAt, &t.UpdatedAt, &t.Revision,
+		&t.SourceChannel, &t.ConversationType,
 	); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
@@ -683,6 +689,40 @@ func (p *PostgresStore) scanKBImportJob(row pgx.Row) (*domain.KBImportJob, error
 	return &j, nil
 }
 
+func (p *PostgresStore) AppendLLMCall(ctx context.Context, c *domain.LLMCall) error {
+	_, err := p.pool.Exec(ctx, `
+		INSERT INTO llm_calls (id, project_id, ticket_id, run_id, role, profile, model, tokens_in, tokens_out, created_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+		c.ID, c.ProjectID, c.TicketID, c.RunID, string(c.Role), c.Profile, c.Model, c.TokensIn, c.TokensOut, c.CreatedAt)
+	if err != nil {
+		return err
+	}
+	p.changes.emit(Change{Kind: "run", ProjectID: c.ProjectID, TicketID: c.TicketID, RunID: c.RunID})
+	return nil
+}
+
+// shortcut: every call is loaded to aggregate; switch to grouped queries when this table gets large.
+func (p *PostgresStore) ListLLMCalls(ctx context.Context) ([]*domain.LLMCall, error) {
+	rows, err := p.pool.Query(ctx, `
+		SELECT id, project_id, ticket_id, run_id, role, profile, model, tokens_in, tokens_out, created_at
+		FROM llm_calls ORDER BY created_at ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*domain.LLMCall
+	for rows.Next() {
+		var c domain.LLMCall
+		var role string
+		if err := rows.Scan(&c.ID, &c.ProjectID, &c.TicketID, &c.RunID, &role, &c.Profile, &c.Model, &c.TokensIn, &c.TokensOut, &c.CreatedAt); err != nil {
+			return nil, err
+		}
+		c.Role = domain.AgentRole(role)
+		out = append(out, &c)
+	}
+	return out, rows.Err()
+}
+
 func (p *PostgresStore) GetAgentRunProjectID(ctx context.Context, runID string) (string, error) {
 	var projectID string
 	err := p.pool.QueryRow(ctx, `SELECT project_id FROM agent_runs WHERE id=$1`, runID).Scan(&projectID)
@@ -714,6 +754,15 @@ func (p *PostgresStore) ClaimTicketAgentEvent(ctx context.Context, now, until ti
 		return nil, ErrNotFound
 	}
 	return &ev, err
+}
+
+func (p *PostgresStore) RenewTicketAgentLease(ctx context.Context, id, token string, until time.Time) error {
+	tag, err := p.pool.Exec(ctx, `UPDATE ticket_events SET lease_until=$3
+		WHERE id=$1 AND lease_token=$2 AND NOT agent_completed`, id, token, until)
+	if err == nil && tag.RowsAffected() == 0 {
+		return ErrConflict
+	}
+	return err
 }
 
 func (p *PostgresStore) CompleteTicketAgentEvent(ctx context.Context, id, token string) error {

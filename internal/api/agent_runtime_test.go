@@ -40,7 +40,7 @@ func TestBuildAgentRuntime_Statuses(t *testing.T) {
 		{ID: "active", ProjectID: prj.ID, Filename: "kb.zip", Status: domain.KBImportStatusRunning, RunID: "kb-run", Model: "migrator", CreatedAt: now},
 	}
 
-	snap := buildAgentRuntime([]*domain.Project{prj, other, nil}, tickets, runs, jobs)
+	snap := buildAgentRuntime([]*domain.Project{prj, other, nil}, tickets, runs, jobs, nil)
 	if snap.Summary.Projects != 2 || snap.Summary.Running != 2 || snap.Summary.Queued != 1 || snap.Summary.WaitingHuman != 1 || snap.Summary.WaitingInfo != 1 || snap.Summary.Silenced != 0 || snap.Summary.Failed != 0 {
 		t.Fatalf("summary %+v", snap.Summary)
 	}
@@ -82,7 +82,7 @@ func TestBuildAgentRuntime_Statuses(t *testing.T) {
 
 	failedOnly := buildAgentRuntime([]*domain.Project{prj}, nil, nil, []*domain.KBImportJob{
 		{ID: "bad", ProjectID: prj.ID, Filename: "bad.zip", Status: domain.KBImportStatusFailed, Error: "boom", CreatedAt: now},
-	})
+	}, nil)
 	if failedOnly.Projects[0].Agents[0].Status != "failed" || failedOnly.Summary.Failed != 1 {
 		t.Fatalf("failed import: %+v", failedOnly.Projects[0].Agents[0])
 	}

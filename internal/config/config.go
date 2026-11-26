@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"strings"
@@ -58,6 +59,37 @@ func NormalizePublicBaseURL(raw string) (string, error) {
 	return u.Scheme + "://" + u.Host, nil
 }
 
+// PublicTicketURL returns the absolute ticket page, or "" when the public origin or ticket id is empty.
+func PublicTicketURL(publicBase, ticketID string) string {
+	base := strings.TrimRight(strings.TrimSpace(publicBase), "/")
+	id := strings.TrimSpace(ticketID)
+	if base == "" || id == "" {
+		return ""
+	}
+	return base + "/tickets/" + id
+}
+
+// DefaultPublicBaseURL is the local origin used when public_base_url is empty.
+// The port comes from the listen address; port 80 is omitted. Production must set a real external origin.
+func DefaultPublicBaseURL(listenAddr string) string {
+	port := ""
+	if _, p, err := net.SplitHostPort(strings.TrimSpace(listenAddr)); err == nil {
+		port = p
+	}
+	if port == "" || port == "80" {
+		return "http://127.0.0.1"
+	}
+	return "http://127.0.0.1:" + port
+}
+
+// EffectivePublicBaseURL returns the configured origin, or the local default when it is empty.
+func EffectivePublicBaseURL(listenAddr, configured string) string {
+	if base := strings.TrimRight(strings.TrimSpace(configured), "/"); base != "" {
+		return base
+	}
+	return DefaultPublicBaseURL(listenAddr)
+}
+
 type DatabaseConfig struct {
 	URL string `yaml:"url" json:"url"`
 }
@@ -80,6 +112,12 @@ type SandboxConfig struct {
 }
 
 type ChannelConfig struct {
+	DingTalkBotMode             string `yaml:"dingtalk_bot_mode" json:"dingtalk_bot_mode"` // http | stream
+	DingTalkAppKey              string `yaml:"dingtalk_app_key" json:"dingtalk_app_key"`
+	DingTalkAppSecret           string `yaml:"dingtalk_app_secret" json:"-"`
+	HasDingTalkAppSecret        bool   `yaml:"-" json:"has_dingtalk_app_secret"`
+	DingTalkRobotCode           string `yaml:"dingtalk_robot_code" json:"dingtalk_robot_code"`
+	DingTalkOpenAPIBase         string `yaml:"dingtalk_openapi_base,omitempty" json:"-"`
 	DwsConfigDir                string `yaml:"dws_config_dir" json:"dws_config_dir"`
 	DingTalkPollIntervalSec     int    `yaml:"dingtalk_poll_interval_sec" json:"dingtalk_poll_interval_sec"`
 	MentionImmediatePullTimeout int    `yaml:"mention_immediate_pull_timeout_sec" json:"mention_immediate_pull_timeout_sec"`
@@ -276,6 +314,8 @@ func Default() *Config {
 			MaxGlobalConcurrentAgents: 5,
 		},
 		Channel: ChannelConfig{
+			DingTalkBotMode:             "http",
+			DingTalkOpenAPIBase:         "https://api.dingtalk.com",
 			DingTalkPollIntervalSec:     30,
 			MentionImmediatePullTimeout: 3,
 			UnattributedRetentionDays:   30,
@@ -379,6 +419,28 @@ func Load(path string) (*Config, error) {
 	if v := os.Getenv("MENDORA_DWS_CONFIG_DIR"); v != "" {
 		cfg.Channel.DwsConfigDir = v
 	}
+	if v := os.Getenv("MENDORA_DINGTALK_BOT_MODE"); v != "" {
+		cfg.Channel.DingTalkBotMode = v
+	}
+	if v := os.Getenv("MENDORA_DINGTALK_APP_KEY"); v != "" {
+		cfg.Channel.DingTalkAppKey = v
+	}
+	if v := os.Getenv("MENDORA_DINGTALK_APP_SECRET"); v != "" {
+		cfg.Channel.DingTalkAppSecret = v
+	}
+	if v := os.Getenv("MENDORA_DINGTALK_ROBOT_CODE"); v != "" {
+		cfg.Channel.DingTalkRobotCode = v
+	}
+	if v := os.Getenv("MENDORA_DINGTALK_OPENAPI_BASE"); v != "" {
+		cfg.Channel.DingTalkOpenAPIBase = v
+	}
+	if strings.TrimSpace(cfg.Channel.DingTalkBotMode) == "" {
+		cfg.Channel.DingTalkBotMode = "http"
+	}
+	if strings.TrimSpace(cfg.Channel.DingTalkOpenAPIBase) == "" {
+		cfg.Channel.DingTalkOpenAPIBase = "https://api.dingtalk.com"
+	}
+	cfg.Channel.HasDingTalkAppSecret = strings.TrimSpace(cfg.Channel.DingTalkAppSecret) != ""
 	for k, p := range cfg.LLM.Providers {
 		if p.APIKey == "" && p.APIKeyEnv != "" {
 			p.APIKey = os.Getenv(p.APIKeyEnv)

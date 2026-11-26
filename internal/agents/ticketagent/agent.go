@@ -82,6 +82,8 @@ func (o *Orchestrator) BuildToolset(prj *domain.Project, tk *domain.Ticket, extr
 
 type RunOptions struct {
 	MaxContext     int
+	SpentTokens    int // Tokens already spent by earlier ticket-agent runs on this ticket.
+	Compaction     runtime.CompactionConfig
 	BeforeToolCall runtime.BeforeToolCallHook
 	Publish        runtime.EventSink
 	ExtraTools     []tool.Tool
@@ -120,19 +122,37 @@ func (o *Orchestrator) RunOnce(ctx context.Context, prj *domain.Project, tk *dom
 	}
 
 	var eventErr error
+	ctx = llm.WithCallAttr(ctx, llm.CallAttr{
+		ProjectID: prj.ID,
+		TicketID:  tk.ID,
+		RunID:     run.ID,
+		Role:      string(domain.AgentRoleTicket),
+	})
+	limits := prj.AgentConfig.TicketAgent.Resolved()
+	maxTokens := limits.MaxTokensPerRun
+	if remain := limits.MaxTokensPerTicket - opts.SpentTokens; remain < maxTokens {
+		maxTokens = remain
+	}
+	if maxTokens < 1 {
+		maxTokens = 1
+	}
+	comp := opts.Compaction
+	if comp.MaxContextTokens <= 0 {
+		comp.MaxContextTokens = opts.MaxContext
+	}
 	res, err := o.runner.Run(ctx, runtime.RunRequest{
 		RunID:       run.ID,
 		ProfileName: profileName,
 		System:      o.BuildSystemPrompt(prj),
 		InitialUser: userPrompt,
 		Limits: runtime.Limits{
-			MaxSteps:   prj.AgentConfig.TicketAgent.MaxStepsPerRun,
-			MaxTokens:  prj.AgentConfig.TicketAgent.MaxTokensPerRun,
-			MaxElapsed: time.Duration(prj.AgentConfig.TicketAgent.MaxMinutesPerRun) * time.Minute,
+			MaxSteps:   limits.MaxStepsPerRun,
+			MaxTokens:  maxTokens,
+			MaxElapsed: time.Duration(limits.MaxMinutesPerRun) * time.Minute,
 		},
 		Tools:          o.BuildToolset(prj, tk, opts.ExtraTools...),
 		Env:            env,
-		Compaction:     runtime.CompactionConfig{MaxContextTokens: opts.MaxContext},
+		Compaction:     comp,
 		BeforeToolCall: opts.BeforeToolCall,
 		OnEvent: func(ev *domain.AgentEvent) {
 			if err := o.store.AppendAgentEvent(ctx, ev); err != nil {

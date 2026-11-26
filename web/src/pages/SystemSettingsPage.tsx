@@ -39,7 +39,9 @@ import {
 import { useEffect, useState } from 'react';
 import { api } from '../api/client';
 import { AccountsPanel } from '../components/AccountsPanel';
+import { ModelUsagePanel } from '../components/ModelUsagePanel';
 import { CodeEditor } from '../components/CodeEditor';
+import { DwsAuthPanel } from '../components/DwsAuthPanel';
 import { LDAPSettingsButton } from '../components/LDAPSettingsButton';
 import type {
   ModelKind,
@@ -137,6 +139,7 @@ export function SystemSettingsPage() {
   const qc = useQueryClient();
   const { data, isLoading } = useQuery({ queryKey: ['system-config'], queryFn: api.getSystemConfig });
   const [form] = Form.useForm();
+  const watchedDwsConfigDir = Form.useWatch(['channel', 'dws_config_dir'], form) as string | undefined;
   const [checkReport, setCheckReport] = useState<SandboxCheckReport | null>(null);
   const [providers, setProviders] = useState<ProviderRow[]>([]);
   const [profiles, setProfiles] = useState<ProfileRow[]>([]);
@@ -264,7 +267,15 @@ export function SystemSettingsPage() {
       },
       media: v.media,
       sandbox: v.sandbox,
-      channel: v.channel,
+      channel: (() => {
+        const ch: SystemConfigPayload['channel'] = {
+          ...(data?.channel ?? {}),
+          ...(v.channel ?? {}),
+        };
+        delete ch.dingtalk_app_secret;
+        delete ch.has_dingtalk_app_secret;
+        return ch;
+      })(),
       harness: v.harness,
       notify: v.notify,
       retention: v.retention,
@@ -297,6 +308,7 @@ export function SystemSettingsPage() {
       }
       qc.invalidateQueries({ queryKey: ['system-config'] });
       qc.invalidateQueries({ queryKey: ['system-defaults'] });
+      qc.invalidateQueries({ queryKey: ['dingtalk-status'] });
     },
     onError: (e: Error) => message.error(e.message),
   });
@@ -326,6 +338,7 @@ export function SystemSettingsPage() {
       message.success('已恢复默认配置');
       qc.invalidateQueries({ queryKey: ['system-config'] });
       qc.invalidateQueries({ queryKey: ['system-defaults'] });
+      qc.invalidateQueries({ queryKey: ['dingtalk-status'] });
     },
     onError: (e: Error) => message.error(e.message),
   });
@@ -508,6 +521,57 @@ export function SystemSettingsPage() {
           <Tabs
             items={[
               {
+                key: 'basic',
+                label: '基础设置',
+                children: (
+                  <Space direction="vertical" size={8} style={{ width: '100%' }}>
+                    <Typography.Title level={5} style={{ marginTop: 0 }}>
+                      对外地址
+                    </Typography.Title>
+                    <Form.Item
+                      name={['server', 'public_base_url']}
+                      label="对外地址"
+                      extra={`不填时使用本机地址（当前为 ${data?.server?.default_public_base_url || 'http://127.0.0.1:18487'}）。正式部署必须填写外部能访问的根地址，例如 https://mendora.example.com。不要带路径。用于钉钉回调、机器人消息和通知里的工单链接。这里的修改只留在内存里，重启后回到配置文件或环境变量 MENDORA_PUBLIC_BASE_URL。`}
+                      rules={[
+                        {
+                          validator: async (_, value: string) => {
+                            const raw = (value ?? '').trim();
+                            if (!raw) return;
+                            let url: URL;
+                            try {
+                              url = new URL(raw);
+                            } catch {
+                              throw new Error('须是 http 或 https 根地址');
+                            }
+                            if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+                              throw new Error('须是 http 或 https 根地址');
+                            }
+                            if (url.username || url.password || url.search || url.hash || (url.pathname !== '/' && url.pathname !== '')) {
+                              throw new Error('不能带账号、路径、参数或锚点');
+                            }
+                          },
+                        },
+                      ]}
+                    >
+                      <Input placeholder={data?.server?.default_public_base_url || 'http://127.0.0.1:18487'} allowClear />
+                    </Form.Item>
+                    <Typography.Title level={5}>数据保留</Typography.Title>
+                    <Row gutter={16}>
+                      <Col xs={24} sm={12} md={8}>
+                        <Form.Item name={['retention', 'agent_events_days']} label="执行明细保留天数">
+                          <InputNumber min={7} max={3650} style={{ width: '100%' }} />
+                        </Form.Item>
+                      </Col>
+                      <Col xs={24} sm={12} md={8}>
+                        <Form.Item name={['retention', 'audit_logs_days']} label="审计日志保留天数">
+                          <InputNumber min={30} max={3650} style={{ width: '100%' }} />
+                        </Form.Item>
+                      </Col>
+                    </Row>
+                  </Space>
+                ),
+              },
+              {
                 key: 'llm',
                 label: '模型配置',
                 children: (
@@ -542,6 +606,7 @@ export function SystemSettingsPage() {
                       <Table
                         size="small"
                         pagination={false}
+                        scroll={{ x: 'max-content' }}
                         rowKey={(_, i) => String(i)}
                         dataSource={providers}
                         columns={[
@@ -627,19 +692,22 @@ export function SystemSettingsPage() {
                       }
                     >
                       <Space direction="vertical" size={12} style={{ width: '100%' }}>
-                        <Segmented
-                          value={activeKind}
-                          onChange={(val) => setActiveKind(val as ModelKind)}
-                          options={MODEL_KIND_META.map((m) => ({
-                            value: m.kind,
-                            label: `${m.label} (${profiles.filter((p) => p.kind === m.kind).length})`,
-                          }))}
-                        />
+                        <div style={{ overflowX: 'auto', maxWidth: '100%' }}>
+                          <Segmented
+                            value={activeKind}
+                            onChange={(val) => setActiveKind(val as ModelKind)}
+                            options={MODEL_KIND_META.map((m) => ({
+                              value: m.kind,
+                              label: `${m.label} (${profiles.filter((p) => p.kind === m.kind).length})`,
+                            }))}
+                          />
+                        </div>
                         <Typography.Text type="secondary">{currentKindMeta.hint}</Typography.Text>
 
                         <Table
                           size="small"
                           pagination={false}
+                          scroll={{ x: 'max-content' }}
                           locale={{ emptyText: `暂未配置${currentKindMeta.label}` }}
                           rowKey={(item) => String(item.idx)}
                           dataSource={indexedProfiles}
@@ -712,27 +780,27 @@ export function SystemSettingsPage() {
 
                     <Card size="small" title="默认模型分配">
                       <Row gutter={16}>
-                        <Col span={8}>
+                        <Col xs={24} sm={12} md={8}>
                           <Form.Item name="llm_default" label="全局默认对话模型">
                             <Select options={llmOpts} placeholder="请选择主对话模型" />
                           </Form.Item>
                         </Col>
-                        <Col span={8}>
+                        <Col xs={24} sm={12} md={8}>
                           <Form.Item name="role_dispatcher" label="调度 Agent">
                             <Select options={llmOptionalOpts} />
                           </Form.Item>
                         </Col>
-                        <Col span={8}>
+                        <Col xs={24} sm={12} md={8}>
                           <Form.Item name="role_ticket" label="工单排查 Agent">
                             <Select options={llmOptionalOpts} />
                           </Form.Item>
                         </Col>
-                        <Col span={8}>
+                        <Col xs={24} sm={12} md={8}>
                           <Form.Item name="role_curator" label="知识总结 Agent">
                             <Select options={llmOptionalOpts} />
                           </Form.Item>
                         </Col>
-                        <Col span={8}>
+                        <Col xs={24} sm={12} md={8}>
                           <Form.Item name="role_memory_reflect" label="记忆反思">
                             <Select options={llmOptionalOpts} />
                           </Form.Item>
@@ -740,22 +808,22 @@ export function SystemSettingsPage() {
                       </Row>
 
                       <Row gutter={16} style={{ marginTop: 8 }}>
-                        <Col span={8}>
+                        <Col xs={24} sm={12} md={8}>
                           <Form.Item name="role_vision" label="视觉理解" extra="留空时默认使用主对话模型">
                             <Select options={visionOpts} />
                           </Form.Item>
                         </Col>
-                        <Col span={8}>
+                        <Col xs={24} sm={12} md={8}>
                           <Form.Item name="role_ocr" label="OCR 识别" extra="留空时默认使用内置离线 OCR">
                             <Select options={ocrOpts} />
                           </Form.Item>
                         </Col>
-                        <Col span={8}>
+                        <Col xs={24} sm={12} md={8}>
                           <Form.Item name="role_asr" label="语音转写" extra="留空时不启用">
                             <Select options={asrOpts} />
                           </Form.Item>
                         </Col>
-                        <Col span={8}>
+                        <Col xs={24} sm={12} md={8}>
                           <Form.Item
                             name="role_embedding"
                             label="全局向量嵌入"
@@ -764,7 +832,7 @@ export function SystemSettingsPage() {
                             <Select options={embeddingOpts} />
                           </Form.Item>
                         </Col>
-                        <Col span={8}>
+                        <Col xs={24} sm={12} md={8}>
                           <Form.Item name="role_rerank" label="检索重排" extra="留空时不启用重排">
                             <Select options={rerankOpts} />
                           </Form.Item>
@@ -772,6 +840,16 @@ export function SystemSettingsPage() {
                       </Row>
                     </Card>
                   </Space>
+                ),
+              },
+              {
+                key: 'usage',
+                label: '模型用量',
+                children: (
+                  <ModelUsagePanel
+                    showRoles
+                    footnote="总量包含调度、工单、知识整理、记忆反思和知识库迁移。工单页只统计工单 Agent。向量嵌入、语音转写和 OCR 未计入。更早的运行只补记 Token，没有调用次数。"
+                  />
                 ),
               },
               {
@@ -784,42 +862,42 @@ export function SystemSettingsPage() {
                 label: '多模态与音视频',
                 children: (
                   <Row gutter={16}>
-                    <Col span={8}>
+                    <Col xs={24} sm={12} md={8}>
                       <Form.Item name={['media', 'auto_preprocess_enabled']} label="启用附件自动预处理" valuePropName="checked">
                         <Switch />
                       </Form.Item>
                     </Col>
-                    <Col span={8}>
+                    <Col xs={24} sm={12} md={8}>
                       <Form.Item name={['media', 'image_vlm_desc_enabled']} label="自动生成图片描述" valuePropName="checked">
                         <Switch />
                       </Form.Item>
                     </Col>
-                    <Col span={8}>
+                    <Col xs={24} sm={12} md={8}>
                       <Form.Item name={['media', 'multimodal_embed_enabled']} label="启用图片向量检索" valuePropName="checked">
                         <Switch />
                       </Form.Item>
                     </Col>
-                    <Col span={8}>
+                    <Col xs={24} sm={12} md={8}>
                       <Form.Item name={['media', 'audio_max_minutes']} label="音频最大处理时长 (分钟)">
                         <InputNumber min={1} max={120} style={{ width: '100%' }} />
                       </Form.Item>
                     </Col>
-                    <Col span={8}>
+                    <Col xs={24} sm={12} md={8}>
                       <Form.Item name={['media', 'audio_segment_seconds']} label="音频分段时长 (秒)">
                         <InputNumber min={30} max={600} step={30} style={{ width: '100%' }} />
                       </Form.Item>
                     </Col>
-                    <Col span={8}>
+                    <Col xs={24} sm={12} md={8}>
                       <Form.Item name={['media', 'video_scene_threshold']} label="视频抽帧场景阈值">
                         <InputNumber min={0.05} max={0.8} step={0.05} style={{ width: '100%' }} />
                       </Form.Item>
                     </Col>
-                    <Col span={8}>
+                    <Col xs={24} sm={12} md={8}>
                       <Form.Item name={['media', 'video_fallback_interval_sec']} label="视频保底抽帧间隔 (秒)">
                         <InputNumber min={1} max={30} style={{ width: '100%' }} />
                       </Form.Item>
                     </Col>
-                    <Col span={8}>
+                    <Col xs={24} sm={12} md={8}>
                       <Form.Item name={['media', 'video_max_keyframes']} label="单视频最大关键帧数">
                         <InputNumber min={4} max={64} style={{ width: '100%' }} />
                       </Form.Item>
@@ -828,58 +906,61 @@ export function SystemSettingsPage() {
                 ),
               },
               {
-                key: 'sandbox',
-                label: '执行沙箱',
+                key: 'runtime',
+                label: '执行与运行',
                 children: (
                   <Space direction="vertical" size={16} style={{ width: '100%' }}>
+                    <Typography.Title level={5} style={{ marginTop: 0 }}>
+                      执行沙箱
+                    </Typography.Title>
                     <Row gutter={16}>
-                      <Col span={12}>
+                      <Col xs={24} md={12}>
                         <Form.Item name={['sandbox', 'default_image']} label="默认执行镜像">
                           <Input />
                         </Form.Item>
                       </Col>
-                      <Col span={12}>
+                      <Col xs={24} md={12}>
                         <Form.Item name={['sandbox', 'run_as']} label="运行身份 (UID:GID)">
                           <Input />
                         </Form.Item>
                       </Col>
-                      <Col span={6}>
+                      <Col xs={24} sm={12} lg={6}>
                         <Form.Item name={['sandbox', 'default_cpu']} label="CPU 核数">
                           <InputNumber min={1} max={16} style={{ width: '100%' }} />
                         </Form.Item>
                       </Col>
-                      <Col span={6}>
+                      <Col xs={24} sm={12} lg={6}>
                         <Form.Item name={['sandbox', 'default_memory_mb']} label="内存上限 (MB)">
                           <InputNumber min={512} max={32768} step={512} style={{ width: '100%' }} />
                         </Form.Item>
                       </Col>
-                      <Col span={6}>
+                      <Col xs={24} sm={12} lg={6}>
                         <Form.Item name={['sandbox', 'default_pids_limit']} label="进程数上限">
                           <InputNumber min={64} max={4096} style={{ width: '100%' }} />
                         </Form.Item>
                       </Col>
-                      <Col span={6}>
+                      <Col xs={24} sm={12} lg={6}>
                         <Form.Item name={['sandbox', 'workspace_quota_mb']} label="工作区配额 (MB)">
                           <InputNumber min={256} max={51200} step={256} style={{ width: '100%' }} />
                         </Form.Item>
                       </Col>
-                      <Col span={6}>
+                      <Col xs={24} sm={12} lg={6}>
                         <Form.Item name={['sandbox', 'bash_default_timeout_sec']} label="命令默认超时 (秒)">
                           <InputNumber min={10} max={600} style={{ width: '100%' }} />
                         </Form.Item>
                       </Col>
-                      <Col span={6}>
+                      <Col xs={24} sm={12} lg={6}>
                         <Form.Item name={['sandbox', 'bash_max_timeout_sec']} label="命令最大超时 (秒)">
                           <InputNumber min={60} max={1800} style={{ width: '100%' }} />
                         </Form.Item>
                       </Col>
-                      <Col span={6}>
+                      <Col xs={24} sm={12} lg={6}>
                         <Form.Item name={['sandbox', 'container_keep_days_on_close']} label="关闭后保留天数">
                           <InputNumber min={1} max={90} style={{ width: '100%' }} />
                         </Form.Item>
                       </Col>
-                      <Col span={6}>
-                        <Form.Item name={['sandbox', 'max_global_concurrent_agents']} label="最大并发容器数">
+                      <Col xs={24} sm={12} lg={6}>
+                        <Form.Item name={['sandbox', 'max_global_concurrent_agents']} label="最大并发工单 Agent">
                           <InputNumber min={1} max={50} style={{ width: '100%' }} />
                         </Form.Item>
                       </Col>
@@ -910,198 +991,164 @@ export function SystemSettingsPage() {
                         }
                       />
                     )}
+                    <Typography.Title level={5}>运行与上下文</Typography.Title>
+                    <Row gutter={16}>
+                      <Col xs={24} sm={12} md={8}>
+                        <Form.Item name={['harness', 'compaction_trigger_ratio']} label="上下文压缩触发比例">
+                          <InputNumber min={0.4} max={0.9} step={0.05} style={{ width: '100%' }} />
+                        </Form.Item>
+                      </Col>
+                      <Col xs={24} sm={12} md={8}>
+                        <Form.Item name={['harness', 'compaction_keep_recent_tokens']} label="压缩保留最近 Token 数">
+                          <InputNumber min={4000} max={64000} step={2000} style={{ width: '100%' }} />
+                        </Form.Item>
+                      </Col>
+                      <Col xs={24} sm={12} md={8}>
+                        <Form.Item name={['harness', 'max_inline_output_kb']} label="工具输出内联上限 (KB)">
+                          <InputNumber min={8} max={128} style={{ width: '100%' }} />
+                        </Form.Item>
+                      </Col>
+                      <Col xs={24} sm={12} md={8}>
+                        <Form.Item name={['harness', 'max_inline_output_lines']} label="工具输出内联上限 (行)">
+                          <InputNumber min={100} max={5000} style={{ width: '100%' }} />
+                        </Form.Item>
+                      </Col>
+                      <Col xs={24} sm={12} md={8}>
+                        <Form.Item name={['harness', 'tool_retry_max']} label="工具重试上限">
+                          <InputNumber min={0} max={5} style={{ width: '100%' }} />
+                        </Form.Item>
+                      </Col>
+                      <Col xs={24} sm={12} md={8}>
+                        <Form.Item name={['harness', 'llm_retry_max']} label="模型重试上限">
+                          <InputNumber min={0} max={10} style={{ width: '100%' }} />
+                        </Form.Item>
+                      </Col>
+                      <Col xs={24} sm={12} md={8}>
+                        <Form.Item name={['harness', 'llm_timeout_sec']} label="单次模型调用超时 (秒)">
+                          <InputNumber min={15} max={600} style={{ width: '100%' }} />
+                        </Form.Item>
+                      </Col>
+                    </Row>
                   </Space>
                 ),
               },
               {
-                key: 'channel',
-                label: 'IM 与附件',
+                key: 'access',
+                label: '接入与通知',
                 children: (
-                  <Row gutter={16}>
-                    <Col span={24}>
-                      <Form.Item
-                        name={['server', 'public_base_url']}
-                        label="对外地址"
-                        extra="部署在反向代理后面时，填写外部能访问到的根地址，例如 https://mendora.example.com。不要带路径。各项目的钉钉回调地址按这个地址生成；留空则不生成。这里的修改只留在内存里，重启后回到配置文件或环境变量 MENDORA_PUBLIC_BASE_URL。"
-                        rules={[
-                          {
-                            validator: async (_, value: string) => {
-                              const raw = (value ?? '').trim();
-                              if (!raw) return;
-                              let url: URL;
-                              try {
-                                url = new URL(raw);
-                              } catch {
-                                throw new Error('须是 http 或 https 根地址');
-                              }
-                              if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-                                throw new Error('须是 http 或 https 根地址');
-                              }
-                              if (url.username || url.password || url.search || url.hash || (url.pathname !== '/' && url.pathname !== '')) {
-                                throw new Error('不能带账号、路径、参数或锚点');
-                              }
-                            },
-                          },
-                        ]}
-                      >
-                        <Input placeholder="https://mendora.example.com" allowClear />
-                      </Form.Item>
-                    </Col>
-                    <Col span={8}>
+                  <Space direction="vertical" size={12} style={{ width: '100%' }}>
+                    <Alert
+                      type="info"
+                      showIcon
+                      message="企业内部应用机器人已改为按项目独立绑定"
+                      description="请前往「项目 → 选择具体项目 → 钉钉接入」配置每个项目的专属机器人（AppKey / AppSecret，支持 Stream 长连接与 HTTP 回调），以确保不同项目的群聊与 1 对 1 单聊任务严格隔离、回复不串线。"
+                    />
+                    <Typography.Title level={5} style={{ marginTop: 4 }}>
+                      IM 与附件
+                    </Typography.Title>
+                    <Row gutter={16}>
+                    <Col xs={24} sm={12} md={8}>
                       <Form.Item name={['channel', 'dingtalk_poll_interval_sec']} label="钉钉群轮询间隔 (秒)">
                         <InputNumber min={10} max={300} style={{ width: '100%' }} />
                       </Form.Item>
                     </Col>
-                    <Col span={8}>
+                    <Col xs={24} sm={12} md={8}>
                       <Form.Item name={['channel', 'mention_immediate_pull_timeout_sec']} label="@ 触发拉取超时 (秒)">
                         <InputNumber min={1} max={10} style={{ width: '100%' }} />
                       </Form.Item>
                     </Col>
-                    <Col span={8}>
+                    <Col xs={24} sm={12} md={8}>
                       <Form.Item name={['channel', 'unattributed_retention_days']} label="未归属消息保留天数">
                         <InputNumber min={1} max={365} style={{ width: '100%' }} />
                       </Form.Item>
                     </Col>
-                    <Col span={8}>
+                    <Col xs={24} sm={12} md={8}>
                       <Form.Item name={['channel', 'bot_disconnect_alert_minutes']} label="机器人断连告警阈值 (分钟)">
                         <InputNumber min={1} max={60} style={{ width: '100%' }} />
                       </Form.Item>
                     </Col>
-                    <Col span={8}>
+                    <Col xs={24} sm={12} md={8}>
                       <Form.Item name={['channel', 'repo_fetch_interval_minutes']} label="代码库同步间隔 (分钟)">
                         <InputNumber min={1} max={120} style={{ width: '100%' }} />
                       </Form.Item>
                     </Col>
-                    <Col span={8}>
+                    <Col xs={24} sm={12} md={8}>
                       <Form.Item name={['channel', 'max_archive_extract_mb']} label="压缩包最大解压体积 (MB)">
                         <InputNumber min={64} max={4096} style={{ width: '100%' }} />
                       </Form.Item>
                     </Col>
-                    <Col span={8}>
+                    <Col xs={24} sm={12} md={8}>
                       <Form.Item name={['channel', 'max_archive_extract_files']} label="压缩包最大文件数">
                         <InputNumber min={100} max={50000} style={{ width: '100%' }} />
                       </Form.Item>
                     </Col>
-                    <Col span={8}>
+                    <Col xs={24} sm={12} md={8}>
                       <Form.Item name={['channel', 'max_archive_compression_ratio']} label="压缩包最大压缩比">
                         <InputNumber min={10} max={500} style={{ width: '100%' }} />
                       </Form.Item>
                     </Col>
-                  </Row>
-                ),
-              },
-              {
-                key: 'harness',
-                label: '运行与上下文',
-                children: (
-                  <Row gutter={16}>
-                    <Col span={8}>
-                      <Form.Item name={['harness', 'compaction_trigger_ratio']} label="上下文压缩触发比例">
-                        <InputNumber min={0.4} max={0.9} step={0.05} style={{ width: '100%' }} />
+                    <Col span={24}>
+                      <Form.Item
+                        name={['channel', 'dws_config_dir']}
+                        label="dws 助理账号配置目录"
+                        extra="留空默认使用 <data_dir>/dws；也可通过环境变量 MENDORA_DWS_CONFIG_DIR 指定。"
+                      >
+                        <Input placeholder="./data/dws" allowClear />
                       </Form.Item>
                     </Col>
-                    <Col span={8}>
-                      <Form.Item name={['harness', 'compaction_keep_recent_tokens']} label="压缩保留最近 Token 数">
-                        <InputNumber min={4000} max={64000} step={2000} style={{ width: '100%' }} />
-                      </Form.Item>
+                    <Col span={24}>
+                      <DwsAuthPanel configDir={watchedDwsConfigDir} />
                     </Col>
-                    <Col span={8}>
-                      <Form.Item name={['harness', 'max_inline_output_kb']} label="工具输出内联上限 (KB)">
-                        <InputNumber min={8} max={128} style={{ width: '100%' }} />
-                      </Form.Item>
-                    </Col>
-                    <Col span={8}>
-                      <Form.Item name={['harness', 'max_inline_output_lines']} label="工具输出内联上限 (行)">
-                        <InputNumber min={100} max={5000} style={{ width: '100%' }} />
-                      </Form.Item>
-                    </Col>
-                    <Col span={8}>
-                      <Form.Item name={['harness', 'tool_retry_max']} label="工具重试上限">
-                        <InputNumber min={0} max={5} style={{ width: '100%' }} />
-                      </Form.Item>
-                    </Col>
-                    <Col span={8}>
-                      <Form.Item name={['harness', 'llm_retry_max']} label="模型重试上限">
-                        <InputNumber min={0} max={10} style={{ width: '100%' }} />
-                      </Form.Item>
-                    </Col>
-                    <Col span={8}>
-                      <Form.Item name={['harness', 'llm_timeout_sec']} label="单次模型调用超时 (秒)">
-                        <InputNumber min={15} max={600} style={{ width: '100%' }} />
-                      </Form.Item>
-                    </Col>
-                  </Row>
-                ),
-              },
-              {
-                key: 'notify',
-                label: '通知与邮件',
-                children: (
-                  <Row gutter={16}>
-                    <Col span={8}>
-                      <Form.Item name={['notify', 'smtp_host']} label="SMTP 服务器">
-                        <Input placeholder="smtp.exmail.qq.com" />
-                      </Form.Item>
-                    </Col>
-                    <Col span={4}>
-                      <Form.Item name={['notify', 'smtp_port']} label="SMTP 端口">
-                        <InputNumber min={1} max={65535} style={{ width: '100%' }} />
-                      </Form.Item>
-                    </Col>
-                    <Col span={6}>
-                      <Form.Item name={['notify', 'smtp_username']} label="SMTP 用户名">
-                        <Input />
-                      </Form.Item>
-                    </Col>
-                    <Col span={6}>
-                      <Form.Item label="SMTP 密码">
-                        <Typography.Text type="secondary">通过启动配置文件设置</Typography.Text>
-                      </Form.Item>
-                    </Col>
-                    <Col span={8}>
-                      <Form.Item name={['notify', 'smtp_from']} label="发件人地址">
-                        <Input placeholder="mendora@corp.com" />
-                      </Form.Item>
-                    </Col>
-                    <Col span={8}>
-                      <Form.Item name={['notify', 'default_dedupe_minutes']} label="通知去重窗口 (分钟)">
-                        <InputNumber min={1} max={120} style={{ width: '100%' }} />
-                      </Form.Item>
-                    </Col>
-                    <Col span={8}>
-                      <Form.Item name={['notify', 'default_tech_assist_timeout_minutes']} label="技术协助默认超时 (分钟)">
-                        <InputNumber min={5} max={480} style={{ width: '100%' }} />
-                      </Form.Item>
-                    </Col>
-                    <Col span={12}>
-                      <Form.Item name={['notify', 'default_tech_assist_on_timeout']} label="技术协助超时策略">
-                        <Select
-                          options={[
-                            { value: 'remind_only', label: '仅发送催办提醒（推荐）' },
-                            { value: 'escalate', label: '自动转人工处理' },
-                          ]}
-                        />
-                      </Form.Item>
-                    </Col>
-                  </Row>
-                ),
-              },
-              {
-                key: 'retention',
-                label: '数据保留',
-                children: (
-                  <Row gutter={16}>
-                    <Col span={8}>
-                      <Form.Item name={['retention', 'agent_events_days']} label="执行明细保留天数">
-                        <InputNumber min={7} max={3650} style={{ width: '100%' }} />
-                      </Form.Item>
-                    </Col>
-                    <Col span={8}>
-                      <Form.Item name={['retention', 'audit_logs_days']} label="审计日志保留天数">
-                        <InputNumber min={30} max={3650} style={{ width: '100%' }} />
-                      </Form.Item>
-                    </Col>
-                  </Row>
+                    </Row>
+                    <Typography.Title level={5}>通知与邮件</Typography.Title>
+                    <Row gutter={16}>
+                      <Col xs={24} sm={12} md={8}>
+                        <Form.Item name={['notify', 'smtp_host']} label="SMTP 服务器">
+                          <Input placeholder="smtp.exmail.qq.com" />
+                        </Form.Item>
+                      </Col>
+                      <Col xs={24} sm={12} md={4}>
+                        <Form.Item name={['notify', 'smtp_port']} label="SMTP 端口">
+                          <InputNumber min={1} max={65535} style={{ width: '100%' }} />
+                        </Form.Item>
+                      </Col>
+                      <Col xs={24} sm={12} lg={6}>
+                        <Form.Item name={['notify', 'smtp_username']} label="SMTP 用户名">
+                          <Input />
+                        </Form.Item>
+                      </Col>
+                      <Col xs={24} sm={12} lg={6}>
+                        <Form.Item label="SMTP 密码">
+                          <Typography.Text type="secondary">通过启动配置文件设置</Typography.Text>
+                        </Form.Item>
+                      </Col>
+                      <Col xs={24} sm={12} md={8}>
+                        <Form.Item name={['notify', 'smtp_from']} label="发件人地址">
+                          <Input placeholder="mendora@corp.com" />
+                        </Form.Item>
+                      </Col>
+                      <Col xs={24} sm={12} md={8}>
+                        <Form.Item name={['notify', 'default_dedupe_minutes']} label="通知去重窗口 (分钟)">
+                          <InputNumber min={1} max={120} style={{ width: '100%' }} />
+                        </Form.Item>
+                      </Col>
+                      <Col xs={24} sm={12} md={8}>
+                        <Form.Item name={['notify', 'default_tech_assist_timeout_minutes']} label="技术协助默认超时 (分钟)">
+                          <InputNumber min={5} max={480} style={{ width: '100%' }} />
+                        </Form.Item>
+                      </Col>
+                      <Col xs={24} md={12}>
+                        <Form.Item name={['notify', 'default_tech_assist_on_timeout']} label="技术协助超时策略">
+                          <Select
+                            options={[
+                              { value: 'remind_only', label: '仅发送催办提醒（推荐）' },
+                              { value: 'escalate', label: '自动转人工处理' },
+                            ]}
+                          />
+                        </Form.Item>
+                      </Col>
+                    </Row>
+                  </Space>
                 ),
               },
             ]}
@@ -1134,7 +1181,7 @@ export function SystemSettingsPage() {
       >
         <Space direction="vertical" size={16} style={{ width: '100%' }}>
           <Row gutter={12}>
-            <Col span={12}>
+            <Col xs={24} md={12}>
               <div style={{ marginBottom: 4 }}>配置名</div>
               <Input
                 value={draft.key}
@@ -1142,7 +1189,7 @@ export function SystemSettingsPage() {
                 onChange={(e) => setDraft((d) => ({ ...d, key: e.target.value }))}
               />
             </Col>
-            <Col span={12}>
+            <Col xs={24} md={12}>
               <div style={{ marginBottom: 4 }}>模型类型</div>
               <Select
                 style={{ width: '100%' }}
@@ -1162,7 +1209,7 @@ export function SystemSettingsPage() {
           </Row>
 
           <Row gutter={12}>
-            <Col span={12}>
+            <Col xs={24} md={12}>
               <div style={{ marginBottom: 4 }}>供应商</div>
               <Select
                 style={{ width: '100%' }}
@@ -1174,7 +1221,7 @@ export function SystemSettingsPage() {
                 onChange={(provider) => setDraft((d) => ({ ...d, provider }))}
               />
             </Col>
-            <Col span={12}>
+            <Col xs={24} md={12}>
               <div style={{ marginBottom: 4 }}>模型 ID</div>
               <Input
                 value={draft.model}
@@ -1186,7 +1233,7 @@ export function SystemSettingsPage() {
 
           {draft.kind === 'llm' && (
             <Row gutter={12} align="middle">
-              <Col span={12}>
+              <Col xs={24} md={12}>
                 <div style={{ marginBottom: 4 }}>上下文窗口 (Tokens)</div>
                 <InputNumber
                   style={{ width: '100%' }}
@@ -1196,7 +1243,7 @@ export function SystemSettingsPage() {
                   onChange={(val) => setDraft((d) => ({ ...d, max_context: Number(val) || 128000 }))}
                 />
               </Col>
-              <Col span={12}>
+              <Col xs={24} md={12}>
                 <div style={{ marginBottom: 4 }}>支持多模态视觉</div>
                 <Switch
                   checked={draft.supports_vision ?? true}
@@ -1210,7 +1257,7 @@ export function SystemSettingsPage() {
 
           {draft.kind === 'embedding' && (
             <Row gutter={12}>
-              <Col span={12}>
+              <Col xs={24} md={12}>
                 <div style={{ marginBottom: 4 }}>向量维度 (dims)</div>
                 <InputNumber
                   style={{ width: '100%' }}
