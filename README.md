@@ -153,10 +153,10 @@ stateDiagram-v2
 默认配置开启了内存存储与开发种子数据（`dev_seed: true`），无需先启动 PostgreSQL 即可体验完整管理台与演示工单：
 
 ```bash
-# 1. 启动后端（监听 :8080）
+# 1. 启动后端（监听 :18487）
 make dev-backend
 
-# 2. 新终端启动前端开发服务器（Vite 代理 /api 到 :8080）
+# 2. 新终端启动前端开发服务器（Vite 代理 /api 到 :18487）
 cd web && pnpm install && pnpm dev
 ```
 
@@ -180,7 +180,7 @@ cp deploy/mendora.example.yaml mendora.yaml
 ./bin/mendora -config mendora.yaml
 ```
 
-打开浏览器访问 `http://localhost:8080` 即可进入管理台，健康检查端点为 `GET /healthz`。
+打开浏览器访问 `http://localhost:18487` 即可进入管理台，健康检查端点为 `GET /healthz`。
 
 ### 方式三：Docker Compose 私有化部署
 
@@ -205,8 +205,8 @@ Mendora 支持通过 YAML 配置文件（`-config /path/to/mendora.yaml`）、�
 
 | 环境变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `MENDORA_ADDR` | `:8080` | HTTP 监听地址 |
-| `MENDORA_DATABASE_URL` | `""`（空则用内存存储） | PostgreSQL 连接串，例如 `postgres://mendora:pass@localhost:5432/mendora?sslmode=disable` |
+| `MENDORA_ADDR` | `:18487` | HTTP 监听地址 |
+| `MENDORA_DATABASE_URL` | `""`（空则用内存存储） | PostgreSQL 连接串，例如 `postgres://mendora:pass@localhost:15487/mendora?sslmode=disable` |
 | `MENDORA_DATA_DIR` | `./data` | 本地数据根目录（KB 仓库、角色记忆、附件、沙箱工作区、代码 Worktree） |
 | `MENDORA_SANDBOX_IMAGE` | `mendora-agent-runtime:3.12` | 离线 Docker 沙箱镜像名 |
 | `MENDORA_SESSION_SECRET` | `change-me-in-production` | 会话签名密钥（生产环境务必修改） |

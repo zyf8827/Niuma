@@ -120,7 +120,7 @@ type ModelProfile struct {
 func Default() *Config {
 	return &Config{
 		Server: ServerConfig{
-			Addr:          ":8080",
+			Addr:          ":18487",
 			DevSeed:       true,
 			SessionSecret: "mendora-dev-session-secret",
 		},

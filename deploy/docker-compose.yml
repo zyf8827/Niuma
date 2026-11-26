@@ -7,7 +7,7 @@ services:
       POSTGRES_USER: mendora
       POSTGRES_PASSWORD: ${PG_PASSWORD:-mendora_dev_pass}
     ports:
-      - "5432:5432"
+      - "15487:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -17,18 +17,18 @@ services:
       retries: 10
 
   mendora:
-    build: .
+    build: ..
     restart: unless-stopped
     depends_on:
       postgres:
         condition: service_healthy
     ports:
-      - "8080:8080"
+      - "18487:18487"
     volumes:
       - /data/mendora:/data/mendora
       - /var/run/docker.sock:/var/run/docker.sock
     environment:
-      MENDORA_ADDR: ":8080"
+      MENDORA_ADDR: ":18487"
       MENDORA_DATABASE_URL: postgres://mendora:${PG_PASSWORD:-mendora_dev_pass}@postgres:5432/mendora?sslmode=disable
       MENDORA_DATA_DIR: /data/mendora
       MENDORA_SANDBOX_IMAGE: mendora-agent-runtime:3.12
