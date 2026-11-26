@@ -45,10 +45,12 @@
 
 1. 工单处于人工模式直接拒绝（`ticket.ErrAlreadyHumanMode`）。
 2. 建 `agent_runs` 记录（`role=ticket`），把 `ProjectID / TicketID / AgentID` 写进 `tool.Env`。
-3. 调 `runtime.Runner.Run`，事件经 `OnEvent` 写入 `agent_events`。
-4. 结束后回填停止原因、token 数与状态（`completed` 或 `failed`）。
+3. 调 `runtime.Runner.Run`，事件经 `OnEvent` 写入 `agent_events` 并发布给 SSE。
+4. 结束后回填停止原因、token 数与状态（`completed`、`failed` 或 `cancelled`）。
 
 系统提示词依次是：角色与三条铁律 → Project 档案（`profile_md`）→ 工单 Agent 的私有记忆 `MEMORY.md` → 项目附加指令（`ticket_agent.extra_prompt`）。
+
+Web 建单、重开、交回 AI 和技术协助回复会将工单变化及时间线任务同时持久化。默认调度器每秒认领，单进程串行执行，运行上限 20 分钟。租约 21 分钟，同工单按顺序认领，旧租约不能确认后来重领的任务。重启后使用工单资料和最近 20 条时间线重新组装上下文。人工接管或工单版本变化会取消旧运行，旧版本无权提交状态变更。
 
 工具集（`BuildToolset`）只有下面 7 个，全部在主机侧执行；文件工具与媒体工具**没有**装进来：
 
@@ -67,7 +69,7 @@
 - 四个终结工具都只改状态与时间线，**不调用通知服务**，也不会让调度 Agent 发言。
 - 终结工具直接调 `ticket.Transition`，状态机不允许的迁移会以工具错误的形式返回给模型（例如工单还在 `waiting_info` 时直接 `submit_conclusion`）。
 - `submit_conclusion` 会用结论里的 `category` 覆盖工单的 `category`，模型漏填时会被置空。
-- `profileName`（已解析的模型档位）与证据校验钩子由调用方负责传入；目前两者都没有生产调用方。
+- `profileName`（已解析的模型档位）与证据校验钩子由调用方负责传入；Web 工单 worker 从系统解析档位，并核对结论证据的引用来源及原文。
 
 ## 3. 调度 Agent（`agents/dispatcher`）
 
@@ -92,7 +94,7 @@
 - `CurateTicket`：对已关闭工单（跳过 `quick` 与 `invalid`）检索 5 条相似知识，让模型输出 `ADD / UPDATE / DELETE / NOOP` 动作数组，逐条写知识库。每个动作各产生一次 Git 提交，提交信息带来源工单号。
 - `ReflectRoleMemory`：按角色读取 `MEMORY.md`，让模型只重写 Learned 区块，再经 `memory.SaveReflection` 落盘（保护 Pinned 区、校验字数上限），并写一条 `agent_memory_changes`。
 
-两个方法都没有调用方：`ticket.closed` 事件与定时反思任务都不存在。
+手动反思已通过 Web 接线。关闭工单后的提炼和定时反思尚未接线。
 
 ## 5. 消息归属（`conversation/correlator.go`）
 

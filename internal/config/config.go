@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -84,7 +85,7 @@ type NotifyConfig struct {
 	SMTPHost                        string `yaml:"smtp_host" json:"smtp_host"`
 	SMTPPort                        int    `yaml:"smtp_port" json:"smtp_port"`
 	SMTPUsername                    string `yaml:"smtp_username" json:"smtp_username"`
-	SMTPPassword                    string `yaml:"smtp_password" json:"smtp_password,omitempty"`
+	SMTPPassword                    string `yaml:"smtp_password" json:"-"`
 	SMTPFrom                        string `yaml:"smtp_from" json:"smtp_from"`
 	DefaultDedupeMinutes            int    `yaml:"default_dedupe_minutes" json:"default_dedupe_minutes"`
 	DefaultTechAssistTimeoutMinutes int    `yaml:"default_tech_assist_timeout_minutes" json:"default_tech_assist_timeout_minutes"`
@@ -95,6 +96,8 @@ type RetentionConfig struct {
 	AgentEventsDays int `yaml:"agent_events_days" json:"agent_events_days"`
 	AuditLogsDays   int `yaml:"audit_logs_days" json:"audit_logs_days"`
 }
+
+const EmbeddingRole = "embedding"
 
 type LLMConfig struct {
 	DefaultModelProfile string                    `yaml:"default_model_profile" json:"default_model_profile"`
@@ -188,7 +191,7 @@ func Default() *Config {
 				"vision":         "vision",
 				"ocr":            "ocr",
 				"asr":            "asr",
-				"embedding":      "embed",
+				EmbeddingRole:   "embed",
 				"rerank":         "rerank",
 			},
 			Providers: map[string]ProviderConfig{
@@ -239,6 +242,12 @@ func Load(path string) (*Config, error) {
 			p.APIKey = os.Getenv(p.APIKeyEnv)
 			cfg.LLM.Providers[k] = p
 		}
+	}
+	embedding := cfg.LLM.RoleDefaultProfiles[EmbeddingRole]
+	profile := cfg.LLM.ModelProfiles[embedding]
+	if embedding == "" || strings.TrimSpace(profile.Model) == "" || profile.Dims <= 0 ||
+		strings.TrimSpace(cfg.LLM.Providers[profile.Provider].BaseURL) == "" {
+		return nil, fmt.Errorf("llm.role_default_profiles.embedding must reference a model with a provider URL and positive dimensions")
 	}
 	return cfg, nil
 }

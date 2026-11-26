@@ -19,9 +19,10 @@ const (
 )
 
 type Env struct {
-	ProjectID string
-	TicketID  string
-	AgentID   string
+	ProjectID      string
+	TicketID       string
+	AgentID        string
+	TicketRevision *int64
 	// CodeSnapshotFiles optionally lists files present in the ticket's code snapshot for EvidenceGuard checks.
 	CodeSnapshotExists func(repo, path string) bool
 	AttachmentExists   func(fileID string) bool

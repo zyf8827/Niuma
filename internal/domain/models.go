@@ -81,7 +81,6 @@ type ProjectModelConfig struct {
 	Vision        string `json:"vision,omitempty"`
 	OCR           string `json:"ocr,omitempty"`
 	ASR           string `json:"asr,omitempty"`
-	Embedding     string `json:"embedding,omitempty"`
 	Rerank        string `json:"rerank,omitempty"`
 }
 
@@ -256,6 +255,7 @@ type RepoSnapshot struct {
 }
 
 type Ticket struct {
+	Revision int64 `json:"-"`
 	ID                string         `json:"id"`
 	ProjectID         string         `json:"project_id"`
 	Number            string         `json:"number"`
@@ -291,6 +291,7 @@ type Ticket struct {
 }
 
 type TicketEvent struct {
+	AgentTrigger string `json:"-"`
 	ID        string          `json:"id"`
 	TicketID  string          `json:"ticket_id"`
 	Type      string          `json:"type"`

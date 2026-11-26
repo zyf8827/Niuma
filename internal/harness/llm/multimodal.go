@@ -9,6 +9,8 @@ import (
 	"mime/multipart"
 	"net/http"
 	"strings"
+
+	"mendora/internal/config"
 )
 
 // EmbedInput supports both pure-text and multimodal inputs (Qwen3-VL-Embedding, EmbeddingGemma-2, etc.).
@@ -34,16 +36,13 @@ type Transcript struct {
 	Segments []TranscriptSegment `json:"segments,omitempty"`
 }
 
-// EmbedMultimodal calls OpenAI/vLLM compatible /embeddings with optional MRL dimensions (e.g. 768 / 1024).
-func (g *OpenAICompatGateway) EmbedMultimodal(ctx context.Context, profileName string, inputs []EmbedInput, overrideDims int) ([][]float32, error) {
-	prof, prov, err := g.resolveProfile(profileName)
+// EmbedMultimodal uses the system embedding profile for every project.
+func (g *OpenAICompatGateway) EmbedMultimodal(ctx context.Context, inputs []EmbedInput) ([][]float32, error) {
+	prof, prov, err := g.resolveProfile(g.cfg.RoleDefaultProfiles[config.EmbeddingRole])
 	if err != nil {
 		return nil, err
 	}
 	dims := prof.Dims
-	if overrideDims > 0 {
-		dims = overrideDims
-	}
 
 	rawInputs := make([]any, 0, len(inputs))
 	for _, in := range inputs {

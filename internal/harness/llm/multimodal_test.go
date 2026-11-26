@@ -38,6 +38,7 @@ func TestGateway_MultimodalEndpoints(t *testing.T) {
 	defer ts.Close()
 
 	cfg := config.LLMConfig{
+		RoleDefaultProfiles: map[string]string{config.EmbeddingRole: "embed"},
 		Providers: map[string]config.ProviderConfig{
 			"vllm": {BaseURL: ts.URL + "/v1", APIKey: "EMPTY"},
 		},
@@ -51,7 +52,7 @@ func TestGateway_MultimodalEndpoints(t *testing.T) {
 	gw := NewGateway(cfg, nil)
 	ctx := context.Background()
 
-	vecs, err := gw.EmbedMultimodal(ctx, "embed", []EmbedInput{{Text: "报错截图", ImageBase64: "AAAA", ImageMIME: "image/png"}}, 0)
+	vecs, err := gw.EmbedMultimodal(ctx, []EmbedInput{{Text: "报错截图", ImageBase64: "AAAA", ImageMIME: "image/png"}})
 	if err != nil || len(vecs) != 1 || len(vecs[0]) != 3 {
 		t.Fatalf("EmbedMultimodal failed: vecs=%v err=%v", vecs, err)
 	}

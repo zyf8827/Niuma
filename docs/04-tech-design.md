@@ -259,7 +259,7 @@ stateDiagram-v2
 ```go
 type Provider interface {
     Chat(ctx context.Context, req ChatRequest) (ChatStream, error)   // 含 tools
-    Embed(ctx context.Context, model string, inputs []string) ([][]float32, error)
+    Embed(ctx context.Context, inputs []string) ([][]float32, error)
     Rerank(ctx context.Context, model, query string, docs []string) ([]float64, error)
     Transcribe(ctx context.Context, model string, audio io.Reader) (Transcript, error)
 }
@@ -372,7 +372,7 @@ flowchart LR
 文件变更（Git 提交后钩子 / 定时扫描）
   → 解析 frontmatter + 按标题层级分块（目标 300–800 字，保留标题路径）
   → 上下文头： "[项目:ERP][类型:faq][标题:…][章节:原因] 摘要:…"
-  → 嵌入（embed 档模型）→ kb_chunks.embedding (vector, HNSW)
+  → 嵌入（全系统唯一的 Embedding 档位）→ kb_chunks.embedding (vector, HNSW)
   → gse 分词 → kb_chunks.tsv (to_tsvector('simple', 分词结果), GIN)
 ```
 

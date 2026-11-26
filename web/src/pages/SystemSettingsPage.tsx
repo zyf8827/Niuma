@@ -71,6 +71,9 @@ export function SystemSettingsPage() {
     );
   }, [data, form]);
 
+  const embeddingProfile = data?.llm.role_default_profiles?.embedding;
+  const embeddingProvider = embeddingProfile ? data?.llm.model_profiles[embeddingProfile]?.provider : undefined;
+
   const saveMut = useMutation({
     mutationFn: async () => {
       const v = await form.validateFields();
@@ -82,6 +85,7 @@ export function SystemSettingsPage() {
       for (const p of profiles) {
         if (p.key.trim()) {
           profMap[p.key.trim()] = {
+            ...data?.llm.model_profiles[p.key.trim()],
             provider: p.provider.trim(),
             model: p.model.trim(),
             max_context: Number(p.max_context) || 128000,
@@ -214,8 +218,8 @@ export function SystemSettingsPage() {
                       </Form.Item>
                     </Col>
                     <Col span={8}>
-                      <Form.Item name="role_embedding" label="向量嵌入 (Embedding)">
-                        <Select options={optionalProfileOpts} />
+                      <Form.Item name="role_embedding" label="全局向量嵌入模型" extra="更换模型需全量重建向量索引">
+                        <Select disabled options={optionalProfileOpts} />
                       </Form.Item>
                     </Col>
                     <Col span={8}>
@@ -249,6 +253,7 @@ export function SystemSettingsPage() {
                           width: 150,
                           render: (_, r, i) => (
                             <Input
+                              disabled={r.key === embeddingProvider}
                               value={r.key}
                               onChange={(e) => setProviders((arr) => arr.map((x, idx) => (idx === i ? { ...x, key: e.target.value } : x)))}
                             />
@@ -258,6 +263,7 @@ export function SystemSettingsPage() {
                           title: 'Base URL',
                           render: (_, r, i) => (
                             <Input
+                              disabled={r.key === embeddingProvider}
                               value={r.base_url}
                               onChange={(e) => setProviders((arr) => arr.map((x, idx) => (idx === i ? { ...x, base_url: e.target.value } : x)))}
                             />
@@ -276,8 +282,9 @@ export function SystemSettingsPage() {
                         {
                           title: '操作',
                           width: 70,
-                          render: (_, __, i) => (
+                          render: (_, r, i) => (
                             <Button
+                              disabled={r.key === embeddingProvider}
                               danger
                               type="text"
                               icon={<DeleteOutlined />}
@@ -315,6 +322,7 @@ export function SystemSettingsPage() {
                           width: 140,
                           render: (_, r, i) => (
                             <Input
+                              disabled={r.key === embeddingProfile}
                               value={r.key}
                               onChange={(e) => setProfiles((arr) => arr.map((x, idx) => (idx === i ? { ...x, key: e.target.value } : x)))}
                             />
@@ -326,6 +334,7 @@ export function SystemSettingsPage() {
                           render: (_, r, i) => (
                             <Select
                               style={{ width: '100%' }}
+                              disabled={r.key === embeddingProfile}
                               value={r.provider}
                               options={providers.map((pr) => ({ value: pr.key, label: pr.key }))}
                               onChange={(val) => setProfiles((arr) => arr.map((x, idx) => (idx === i ? { ...x, provider: val } : x)))}
@@ -336,6 +345,7 @@ export function SystemSettingsPage() {
                           title: '模型 ID',
                           render: (_, r, i) => (
                             <Input
+                              disabled={r.key === embeddingProfile}
                               value={r.model}
                               onChange={(e) => setProfiles((arr) => arr.map((x, idx) => (idx === i ? { ...x, model: e.target.value } : x)))}
                             />
@@ -357,8 +367,9 @@ export function SystemSettingsPage() {
                         {
                           title: '操作',
                           width: 70,
-                          render: (_, __, i) => (
+                          render: (_, r, i) => (
                             <Button
+                              disabled={r.key === embeddingProfile}
                               danger
                               type="text"
                               icon={<DeleteOutlined />}
@@ -650,8 +661,8 @@ export function SystemSettingsPage() {
                     </Form.Item>
                   </Col>
                   <Col span={6}>
-                    <Form.Item name={['notify', 'smtp_password']} label="SMTP 密码 / 授权码">
-                      <Input.Password />
+                    <Form.Item label="SMTP 密码">
+                      <Typography.Text type="secondary">通过启动配置文件设置</Typography.Text>
                     </Form.Item>
                   </Col>
                   <Col span={8}>

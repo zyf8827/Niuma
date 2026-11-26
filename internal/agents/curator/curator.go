@@ -92,10 +92,11 @@ func (c *Curator) ReflectRoleMemory(ctx context.Context, prj *domain.Project, ro
 		maxChars = 4000
 	}
 
-	var nums []string
+	var nums, ids []string
 	var summaryBuf strings.Builder
 	for _, t := range sampleTickets {
 		nums = append(nums, t.Number)
+		ids = append(ids, t.ID)
 		fmt.Fprintf(&summaryBuf, "- %s (%s/%s): %s | 人工结论: %s\n", t.Number, t.Status, t.HandlingMode, t.Title, t.HumanConclusionMD)
 	}
 
@@ -114,21 +115,21 @@ func (c *Curator) ReflectRoleMemory(ctx context.Context, prj *domain.Project, ro
 	}
 
 	proposed := memory.Render(role, maxChars, sec.Pinned, strings.TrimSpace(resp.Message.Content), time.Now().UTC())
-	commit, err := c.mem.SaveReflection(ctx, prj.Key, role, proposed, maxChars, nums)
+	commit, err := c.mem.SaveReflection(ctx, prj.Key, role, current, proposed, maxChars, nums)
 	if err != nil {
 		return "", err
 	}
-	_ = c.store.RecordMemoryChange(ctx, &domain.AgentMemoryChange{
+	err = c.store.RecordMemoryChange(ctx, &domain.AgentMemoryChange{
 		ID:              domain.NewID("mchg"),
 		ProjectID:       prj.ID,
 		Role:            role,
 		GitCommit:       commit,
-		SourceTicketIDs: nums,
+		SourceTicketIDs: ids,
 		Actor:           "reflection",
-		Summary:         fmt.Sprintf("定时反思更新 Learned 区块（基于 %d 单）", len(nums)),
+		Summary:         fmt.Sprintf("反思更新 Learned 区块（基于 %d 单）", len(nums)),
 		CreatedAt:       time.Now().UTC(),
 	})
-	return commit, nil
+	return commit, err
 }
 
 func extractJSONArray(s string) string {

@@ -21,7 +21,6 @@ type ToolDeps struct {
 	MediaCfg     config.MediaConfig
 	OCRProfile   string
 	ASRProfile   string
-	EmbedProfile string
 	ResolveFile  func(fileID string) (hostPath string, err error)
 	WorkspaceDir string
 }
@@ -134,7 +133,7 @@ func (t *visualSimilarSearchTool) Run(ctx context.Context, args json.RawMessage,
 	if err := json.Unmarshal(args, &in); err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
 	}
-	if t.deps.Gateway == nil || t.deps.MediaIndex == nil || t.deps.EmbedProfile == "" {
+	if t.deps.Gateway == nil || t.deps.MediaIndex == nil {
 		return tool.Result{Output: "多模态附图向量索引未启用"}, nil
 	}
 	embIn := llm.EmbedInput{Text: in.QueryText}
@@ -150,7 +149,7 @@ func (t *visualSimilarSearchTool) Run(ctx context.Context, args json.RawMessage,
 		embIn.ImageBase64 = base64.StdEncoding.EncodeToString(raw)
 		embIn.ImageMIME = mime.TypeByExtension(filepath.Ext(p))
 	}
-	vecs, err := t.deps.Gateway.EmbedMultimodal(ctx, t.deps.EmbedProfile, []llm.EmbedInput{embIn}, 0)
+	vecs, err := t.deps.Gateway.EmbedMultimodal(ctx, []llm.EmbedInput{embIn})
 	if err != nil || len(vecs) == 0 {
 		return tool.Result{Output: fmt.Sprintf("multimodal embed failed: %v", err), IsError: true}, nil
 	}

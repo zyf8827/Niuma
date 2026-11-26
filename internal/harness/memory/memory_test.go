@@ -29,12 +29,12 @@ func TestManager_PinnedProtectionAndBudget(t *testing.T) {
 		"- 新经验。",
 		time.Now(),
 	)
-	if _, err := mgr.SaveReflection(ctx, "ERP", domain.AgentRoleDispatcher, badReflect, 4000, []string{"ERP-1"}); !errors.Is(err, ErrPinnedModified) {
+	if _, err := mgr.SaveReflection(ctx, "ERP", domain.AgentRoleDispatcher, initial, badReflect, 4000, []string{"ERP-1"}); !errors.Is(err, ErrPinnedModified) {
 		t.Fatalf("expected ErrPinnedModified, got %v", err)
 	}
 
 	// Reflection exceeding max_chars must fail
-	if _, err := mgr.SaveReflection(ctx, "ERP", domain.AgentRoleDispatcher, initial, 10, []string{"ERP-1"}); !errors.Is(err, ErrExceedsMaxSize) {
+	if _, err := mgr.SaveReflection(ctx, "ERP", domain.AgentRoleDispatcher, initial, initial, 10, []string{"ERP-1"}); !errors.Is(err, ErrExceedsMaxSize) {
 		t.Fatalf("expected ErrExceedsMaxSize, got %v", err)
 	}
 
@@ -44,9 +44,13 @@ func TestManager_PinnedProtectionAndBudget(t *testing.T) {
 		"- 初始学习条目。\n- [来自 ERP-1] 页面白屏先请对方提供浏览器截图与时间点。",
 		time.Now(),
 	)
-	sha2, err := mgr.SaveReflection(ctx, "ERP", domain.AgentRoleDispatcher, goodReflect, 4000, []string{"ERP-1"})
+	sha2, err := mgr.SaveReflection(ctx, "ERP", domain.AgentRoleDispatcher, initial, goodReflect, 4000, []string{"ERP-1"})
 	if err != nil || sha2 == "" || sha2 == sha1 {
 		t.Fatalf("expected new commit from valid reflection, sha1=%q sha2=%q err=%v", sha1, sha2, err)
+	}
+
+	if _, err := mgr.SaveReflection(ctx, "ERP", domain.AgentRoleDispatcher, initial, goodReflect, 4000, nil); !errors.Is(err, ErrMemoryChanged) {
+		t.Fatalf("expected stale reflection to fail, got %v", err)
 	}
 
 	// History & Rollback work cleanly

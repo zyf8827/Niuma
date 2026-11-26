@@ -21,6 +21,7 @@ const (
 )
 
 var (
+	ErrMemoryChanged  = errors.New("memory changed during reflection")
 	ErrPinnedModified = errors.New("automated reflection cannot modify or delete the Pinned section")
 	ErrExceedsMaxSize = errors.New("memory content exceeds max_chars budget")
 )
@@ -125,23 +126,30 @@ func (m *Manager) SaveHuman(_ context.Context, projectKey string, role domain.Ag
 }
 
 // SaveReflection updates ONLY the Learned section, enforcing byte-identical Pinned protection and max_chars.
-func (m *Manager) SaveReflection(_ context.Context, projectKey string, role domain.AgentRole, proposedContent string, maxChars int, sourceTickets []string) (string, error) {
+func (m *Manager) SaveReflection(_ context.Context, projectKey string, role domain.AgentRole, expectedContent, proposedContent string, maxChars int, sourceTickets []string) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := m.ensureRepo(projectKey); err != nil {
 		return "", err
 	}
-	if maxChars > 0 && len([]rune(proposedContent)) > maxChars {
-		return "", fmt.Errorf("%w: %d > %d", ErrExceedsMaxSize, len([]rune(proposedContent)), maxChars)
-	}
 	existing, err := m.Read(projectKey, role)
 	if err != nil {
 		return "", err
+	}
+	if existing != expectedContent {
+		return "", ErrMemoryChanged
 	}
 	oldSec := Parse(existing)
 	newSec := Parse(proposedContent)
 	if oldSec.Pinned != newSec.Pinned {
 		return "", ErrPinnedModified
+	}
+	if before, _, ok := strings.Cut(existing, LearnedHeader); ok {
+		_, learned, _ := strings.Cut(proposedContent, LearnedHeader)
+		proposedContent = before + LearnedHeader + learned
+	}
+	if maxChars > 0 && len([]rune(proposedContent)) > maxChars {
+		return "", fmt.Errorf("%w: %d > %d", ErrExceedsMaxSize, len([]rune(proposedContent)), maxChars)
 	}
 	msg := fmt.Sprintf("memory(%s): auto reflection from [%s]", role, strings.Join(sourceTickets, ", "))
 	return m.writeAndCommit(projectKey, role, proposedContent, msg)

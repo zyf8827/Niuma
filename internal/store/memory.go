@@ -4,17 +4,27 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"mendora/internal/domain"
 )
 
 // MemoryStore is a concurrency-safe in-memory Store for unit tests and zero-dependency local dev.
+type ticketAgentLease struct {
+	token string
+	until time.Time
+	done  bool
+}
+
 type MemoryStore struct {
 	mu            sync.RWMutex
 	users         map[string]*domain.User
 	projects      map[string]*domain.Project
+	members       map[[2]string]struct{}
+	agentLeases   map[string]ticketAgentLease
 	tickets       map[string]*domain.Ticket
 	ticketSeq     map[string]int
 	ticketEvents  map[string][]*domain.TicketEvent
@@ -28,6 +38,8 @@ func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{
 		users:        make(map[string]*domain.User),
 		projects:     make(map[string]*domain.Project),
+		members:      make(map[[2]string]struct{}),
+		agentLeases:  make(map[string]ticketAgentLease),
 		tickets:      make(map[string]*domain.Ticket),
 		ticketSeq:    make(map[string]int),
 		ticketEvents: make(map[string][]*domain.TicketEvent),
@@ -135,15 +147,29 @@ func (m *MemoryStore) UpdateProject(_ context.Context, p *domain.Project) error 
 func (m *MemoryStore) NextTicketNumber(_ context.Context, projectID, projectKey string) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if _, initialized := m.ticketSeq[projectID]; !initialized {
+		for _, tk := range m.tickets {
+			if tk.ProjectID != projectID {
+				continue
+			}
+			suffix, ok := strings.CutPrefix(tk.Number, projectKey+"-")
+			if n, err := strconv.Atoi(suffix); ok && err == nil {
+				m.ticketSeq[projectID] = max(m.ticketSeq[projectID], n)
+			}
+		}
+	}
 	m.ticketSeq[projectID]++
 	return fmt.Sprintf("%s-%d", projectKey, m.ticketSeq[projectID]), nil
 }
 
-func (m *MemoryStore) CreateTicket(_ context.Context, t *domain.Ticket) error {
+func (m *MemoryStore) CreateTicket(_ context.Context, t *domain.Ticket, events ...*domain.TicketEvent) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	cp := *t
 	m.tickets[t.ID] = &cp
+	for _, event := range events {
+		m.appendTicketEvent(event)
+	}
 	return nil
 }
 
@@ -189,23 +215,35 @@ func (m *MemoryStore) ListTickets(_ context.Context, f TicketFilter) ([]*domain.
 	return out, nil
 }
 
-func (m *MemoryStore) UpdateTicket(_ context.Context, t *domain.Ticket) error {
+func (m *MemoryStore) UpdateTicket(_ context.Context, t *domain.Ticket, events ...*domain.TicketEvent) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if _, ok := m.tickets[t.ID]; !ok {
+	existing := m.tickets[t.ID]
+	if existing == nil {
 		return ErrNotFound
 	}
+	if existing.Revision != t.Revision {
+		return ErrConflict
+	}
+	t.Revision++
 	cp := *t
 	m.tickets[t.ID] = &cp
+	for _, event := range events {
+		m.appendTicketEvent(event)
+	}
 	return nil
 }
 
 func (m *MemoryStore) AppendTicketEvent(_ context.Context, ev *domain.TicketEvent) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.appendTicketEvent(ev)
+	return nil
+}
+
+func (m *MemoryStore) appendTicketEvent(ev *domain.TicketEvent) {
 	cp := *ev
 	m.ticketEvents[ev.TicketID] = append(m.ticketEvents[ev.TicketID], &cp)
-	return nil
 }
 
 func (m *MemoryStore) ListTicketEvents(_ context.Context, ticketID string) ([]*domain.TicketEvent, error) {
@@ -354,4 +392,91 @@ func (m *MemoryStore) ListKBImportJobs(_ context.Context, projectID string) ([]*
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
 	return out, nil
+}
+
+func (m *MemoryStore) ListUserProjectIDs(_ context.Context, userID string) ([]string, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	ids := []string{}
+	for pair := range m.members {
+		if pair[1] == userID {
+			ids = append(ids, pair[0])
+		}
+	}
+	sort.Strings(ids)
+	return ids, nil
+}
+
+func (m *MemoryStore) ListProjectMembers(_ context.Context, projectID string) ([]string, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	ids := []string{}
+	for pair := range m.members {
+		if pair[0] == projectID {
+			ids = append(ids, pair[1])
+		}
+	}
+	sort.Strings(ids)
+	return ids, nil
+}
+
+func (m *MemoryStore) SetProjectMember(_ context.Context, projectID, userID string, member bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	key := [2]string{projectID, userID}
+	if !member {
+		delete(m.members, key)
+		return nil
+	}
+	if m.projects[projectID] == nil || m.users[userID] == nil {
+		return ErrNotFound
+	}
+	m.members[key] = struct{}{}
+	return nil
+}
+
+func (m *MemoryStore) GetAgentRunProjectID(_ context.Context, runID string) (string, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if run := m.agentRuns[runID]; run != nil {
+		return run.ProjectID, nil
+	}
+	return "", ErrNotFound
+}
+
+func (m *MemoryStore) ClaimTicketAgentEvent(_ context.Context, now, until time.Time, token string) (*domain.TicketEvent, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var next *domain.TicketEvent
+	for _, events := range m.ticketEvents {
+		for _, ev := range events {
+			lease := m.agentLeases[ev.ID]
+			if ev.AgentTrigger == "" || lease.done {
+				continue
+			}
+			if !lease.until.After(now) && (next == nil || ev.CreatedAt.Before(next.CreatedAt) ||
+				(ev.CreatedAt.Equal(next.CreatedAt) && ev.ID < next.ID)) {
+				next = ev
+			}
+			break
+		}
+	}
+	if next == nil {
+		return nil, ErrNotFound
+	}
+	m.agentLeases[next.ID] = ticketAgentLease{token: token, until: until}
+	cp := *next
+	return &cp, nil
+}
+
+func (m *MemoryStore) CompleteTicketAgentEvent(_ context.Context, id, token string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	lease := m.agentLeases[id]
+	if lease.token == "" || lease.token != token || lease.done {
+		return ErrConflict
+	}
+	lease.done = true
+	m.agentLeases[id] = lease
+	return nil
 }

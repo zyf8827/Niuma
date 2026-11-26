@@ -9,6 +9,10 @@ export interface User {
   active: boolean;
 }
 
+export type NewUserInput = Pick<User, 'username' | 'display_name' | 'role' | 'dingtalk_user_id'> & {
+  password: string;
+};
+
 export type AgentRole = 'dispatcher' | 'ticket' | 'curator' | 'memory_reflect' | 'kb_migrator';
 
 export interface ProjectModelConfig {
@@ -20,7 +24,6 @@ export interface ProjectModelConfig {
   vision?: string;
   ocr?: string;
   asr?: string;
-  embedding?: string;
   rerank?: string;
 }
 
@@ -134,7 +137,6 @@ export interface SystemConfigPayload {
     smtp_host: string;
     smtp_port: number;
     smtp_username: string;
-    smtp_password?: string;
     smtp_from: string;
     default_dedupe_minutes: number;
     default_tech_assist_timeout_minutes: number;

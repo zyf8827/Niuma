@@ -5,6 +5,7 @@ import type {
   AgentRole,
   AgentRun,
   KBImportJob,
+  NewUserInput,
   Project,
   ProjectAgentConfig,
   SandboxCheckReport,
@@ -40,6 +41,17 @@ export const api = {
   logout: () => request<{ ok: boolean }>('/api/v1/auth/logout', { method: 'POST' }),
   me: () => request<{ user: User }>('/api/v1/me'),
 
+  listUsers: () => request<{ items: User[] }>('/api/v1/users'),
+  createUser: (body: NewUserInput) =>
+    request<User>('/api/v1/users', { method: 'POST', body: JSON.stringify(body) }),
+  listProjectMembers: (projectId: string) =>
+    request<{ user_ids: string[] }>(`/api/v1/projects/${projectId}/members`),
+  setProjectMember: (projectId: string, userId: string, member: boolean) =>
+    request<void>(`/api/v1/projects/${projectId}/members/${userId}`, {
+      method: 'PUT',
+      body: JSON.stringify({ member }),
+    }),
+
   // Projects
   listProjects: () => request<{ items: Project[] }>('/api/v1/projects'),
   createProject: (body: { key: string; name: string; description?: string; profile_md?: string }) =>
@@ -65,7 +77,7 @@ export const api = {
   listMemoryChanges: (projectId: string, role: AgentRole) =>
     request<{ items: AgentMemoryChange[] }>(`/api/v1/projects/${projectId}/agent-memory/${role}/changes`),
   triggerMemoryReflect: (projectId: string, role: AgentRole) =>
-    request<{ status: string; message: string }>(`/api/v1/projects/${projectId}/agent-memory/${role}/reflect`, {
+    request<{ status: 'completed'; git_commit: string; message: string }>(`/api/v1/projects/${projectId}/agent-memory/${role}/reflect`, {
       method: 'POST',
     }),
   rollbackAgentMemory: (projectId: string, role: AgentRole, commit: string) =>

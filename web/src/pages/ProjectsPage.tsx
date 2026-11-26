@@ -10,6 +10,7 @@ import {
   Input,
   InputNumber,
   List,
+  Modal,
   Popconfirm,
   Row,
   Select,
@@ -25,7 +26,7 @@ import type { UploadFile } from 'antd';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../api/client';
-import type { AgentRole, KBImportJob, KBImportStatus, ProjectAgentConfig } from '../types/domain';
+import type { AgentRole, KBImportJob, KBImportStatus, NewUserInput, ProjectAgentConfig } from '../types/domain';
 
 const ROLE_LABELS: Record<AgentRole, string> = {
   dispatcher: '调度 Agent (Dispatcher)',
@@ -44,12 +45,43 @@ const IMPORT_STATUS_TAG: Record<KBImportStatus, { color: string; label: string }
 
 export function ProjectsPage() {
   const qc = useQueryClient();
+  const { data: me } = useQuery({ queryKey: ['me'], queryFn: api.me });
   const { data: listData } = useQuery({ queryKey: ['projects'], queryFn: api.listProjects });
   const { data: sysCfg } = useQuery({ queryKey: ['system-config'], queryFn: api.getSystemConfig });
 
   const projects = listData?.items ?? [];
   const [selectedId, setSelectedId] = useState<string>('');
   const activeId = selectedId || projects[0]?.id || '';
+
+  const isSuperAdmin = me?.user.role === 'super_admin';
+  const canEditProject = isSuperAdmin || me?.user.role === 'project_admin';
+  const { data: users } = useQuery({ queryKey: ['users'], queryFn: api.listUsers, enabled: isSuperAdmin });
+  const { data: members } = useQuery({
+    queryKey: ['project-members', activeId],
+    queryFn: () => api.listProjectMembers(activeId),
+    enabled: isSuperAdmin && !!activeId,
+  });
+  const memberMut = useMutation({
+    mutationFn: ({ projectId, userId, member }: { projectId: string; userId: string; member: boolean }) =>
+      api.setProjectMember(projectId, userId, member),
+    onSuccess: (_, { projectId }) => qc.invalidateQueries({ queryKey: ['project-members', projectId] }),
+    onError: (e: Error) => message.error(e.message),
+  });
+
+  const [newUserOpen, setNewUserOpen] = useState(false);
+  const [newUserForm] = Form.useForm<NewUserInput>();
+  const createUserMut = useMutation({
+    mutationFn: api.createUser,
+    gcTime: 0,
+    onSuccess: () => {
+      setNewUserOpen(false);
+      newUserForm.resetFields();
+      qc.invalidateQueries({ queryKey: ['users'] });
+      message.success('账号已创建，可在项目成员列表中授权');
+      createUserMut.reset();
+    },
+    onError: (e: Error) => message.error(e.message),
+  });
 
   const { data: detail } = useQuery({
     queryKey: ['project', activeId],
@@ -150,8 +182,14 @@ export function ProjectsPage() {
   });
 
   const reflectMut = useMutation({
-    mutationFn: () => api.triggerMemoryReflect(activeId, memRole),
-    onSuccess: (res) => message.success(res.message),
+    mutationFn: ({ projectId, role }: { projectId: string; role: AgentRole }) =>
+      api.triggerMemoryReflect(projectId, role),
+    onSuccess: (res, { projectId, role }) => {
+      message.success(res.message);
+      qc.invalidateQueries({ queryKey: ['agent-memory', projectId, role] });
+      qc.invalidateQueries({ queryKey: ['agent-memory-changes', projectId, role] });
+    },
+    onError: (e: Error) => message.error(e.message),
   });
 
   const importKBMut = useMutation({
@@ -216,15 +254,40 @@ export function ProjectsPage() {
         {detail?.project && (
           <Card
             title={`${detail.project.key} · ${detail.project.name}`}
-            extra={
+            extra={canEditProject && (
               <Button type="primary" icon={<SaveOutlined />} loading={saveCfgMut.isPending} onClick={() => saveCfgMut.mutate()}>
                 保存 Project Agent 配置
               </Button>
-            }
+            )}
           >
-            <Form form={cfgForm} layout="vertical">
+            <Form form={cfgForm} layout="vertical" disabled={!canEditProject}>
               <Tabs
                 items={[
+                  ...(isSuperAdmin ? [{
+                    key: 'members',
+                    label: '项目成员',
+                    children: (
+                      <List
+                        header={<Button onClick={() => setNewUserOpen(true)}>新建账号</Button>}
+                        dataSource={(users?.items ?? []).filter((user) => user.role !== 'super_admin')}
+                        renderItem={(user) => (
+                          <List.Item
+                            actions={[
+                              <Switch
+                                key="membership"
+                                aria-label={`${user.username} 的项目访问权限`}
+                                checked={members?.user_ids.includes(user.id) ?? false}
+                                disabled={!members || memberMut.isPending}
+                                onChange={(member) => memberMut.mutate({ projectId: activeId, userId: user.id, member })}
+                              />,
+                            ]}
+                          >
+                            <List.Item.Meta title={user.display_name || user.username} description={user.username} />
+                          </List.Item>
+                        )}
+                      />
+                    ),
+                  }] : []),
                   {
                     key: 'models',
                     label: '模型选择',
@@ -277,11 +340,6 @@ export function ProjectsPage() {
                           </Col>
                           <Col span={8}>
                             <Form.Item name={['models', 'asr']} label="语音转写 (ASR)">
-                              <Select options={profileOptions} />
-                            </Form.Item>
-                          </Col>
-                          <Col span={8}>
-                            <Form.Item name={['models', 'embedding']} label="多模态/文本 Embedding">
                               <Select options={profileOptions} />
                             </Form.Item>
                           </Col>
@@ -542,11 +600,11 @@ export function ProjectsPage() {
                               />
                             </Space>
                           </Col>
-                          <Col>
-                            <Button icon={<SyncOutlined />} loading={reflectMut.isPending} onClick={() => reflectMut.mutate()}>
+                          {me?.user.role === 'super_admin' && <Col>
+                            <Button icon={<SyncOutlined />} loading={reflectMut.isPending} onClick={() => reflectMut.mutate({ projectId: activeId, role: memRole })}>
                               立即触发反思自学习
                             </Button>
-                          </Col>
+                          </Col>}
                         </Row>
 
                         <Alert
@@ -813,6 +871,41 @@ export function ProjectsPage() {
           </Card>
         )}
       </Col>
+      {isSuperAdmin && (
+        <Modal
+          title="新建账号"
+          open={newUserOpen}
+          okText="创建"
+          confirmLoading={createUserMut.isPending}
+          onOk={() => newUserForm.submit()}
+          onCancel={() => {
+            setNewUserOpen(false);
+            newUserForm.resetFields();
+          }}
+        >
+          <Form form={newUserForm} layout="vertical" initialValues={{ role: 'engineer' }} onFinish={createUserMut.mutate}>
+            <Form.Item name="username" label="账号" rules={[{ required: true }]}>
+              <Input autoComplete="off" />
+            </Form.Item>
+            <Form.Item name="display_name" label="姓名" rules={[{ required: true }]}>
+              <Input />
+            </Form.Item>
+            <Form.Item name="password" label="初始密码" extra="12 至 72 字节" rules={[{ required: true }]}>
+              <Input.Password autoComplete="new-password" />
+            </Form.Item>
+            <Form.Item name="role" label="角色" rules={[{ required: true }]}>
+              <Select options={[
+                { value: 'project_admin', label: '项目管理员' },
+                { value: 'engineer', label: '研发' },
+                { value: 'viewer', label: '只读' },
+              ]} />
+            </Form.Item>
+            <Form.Item name="dingtalk_user_id" label="钉钉用户 ID">
+              <Input />
+            </Form.Item>
+          </Form>
+        </Modal>
+      )}
     </Row>
   );
 }

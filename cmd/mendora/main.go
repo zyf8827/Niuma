@@ -71,7 +71,8 @@ func main() {
 		}
 		return err
 	})
-	sched.Start(schedCtx)
+	sched.Add("ticket_agent", time.Second, srv.ProcessTicketAgentEvent)
+	schedDone := sched.Start(schedCtx)
 
 	httpSrv := &http.Server{
 		Addr:              cfg.Server.Addr,
@@ -94,5 +95,10 @@ func main() {
 	logger.Info("shutting down mendora server...")
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	schedCancel()
 	_ = httpSrv.Shutdown(ctx)
+	select {
+	case <-schedDone:
+	case <-ctx.Done():
+	}
 }

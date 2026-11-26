@@ -33,13 +33,15 @@ func (s *Scheduler) Add(name string, interval time.Duration, fn func(ctx context
 	s.jobs = append(s.jobs, Job{Name: name, Interval: interval, Fn: fn})
 }
 
-func (s *Scheduler) Start(ctx context.Context) {
+func (s *Scheduler) Start(ctx context.Context) <-chan struct{} {
 	s.mu.Lock()
 	jobs := append([]Job(nil), s.jobs...)
 	s.mu.Unlock()
 
+	var workers sync.WaitGroup
 	for _, j := range jobs {
-		go func(job Job) {
+		job := j
+		workers.Go(func() {
 			ticker := time.NewTicker(job.Interval)
 			defer ticker.Stop()
 			for {
@@ -59,8 +61,14 @@ func (s *Scheduler) Start(ctx context.Context) {
 					}()
 				}
 			}
-		}(j)
+		})
 	}
+	done := make(chan struct{})
+	go func() {
+		workers.Wait()
+		close(done)
+	}()
+	return done
 }
 
 // AutoCloseAnswered closes answered tickets past autoCloseAfter (skipping confirmed_issue tickets).

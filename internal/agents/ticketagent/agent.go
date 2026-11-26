@@ -3,6 +3,7 @@ package ticketagent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -70,7 +71,13 @@ func (o *Orchestrator) BuildToolset(prj *domain.Project, tk *domain.Ticket) *too
 	)
 }
 
-func (o *Orchestrator) RunOnce(ctx context.Context, prj *domain.Project, tk *domain.Ticket, profileName, trigger, userPrompt string, env *tool.Env) (*domain.AgentRun, *runtime.RunResult, error) {
+type RunOptions struct {
+	MaxContext     int
+	BeforeToolCall runtime.BeforeToolCallHook
+	Publish        runtime.EventSink
+}
+
+func (o *Orchestrator) RunOnce(ctx context.Context, prj *domain.Project, tk *domain.Ticket, profileName, trigger, userPrompt string, env *tool.Env, opts RunOptions) (*domain.AgentRun, *runtime.RunResult, error) {
 	if tk.HandlingMode == domain.HandlingModeHuman {
 		return nil, nil, ticket.ErrAlreadyHumanMode
 	}
@@ -85,7 +92,9 @@ func (o *Orchestrator) RunOnce(ctx context.Context, prj *domain.Project, tk *dom
 		Status:    "running",
 		StartedAt: now,
 	}
-	_ = o.store.CreateAgentRun(ctx, run)
+	if err := o.store.CreateAgentRun(ctx, run); err != nil {
+		return nil, nil, err
+	}
 
 	if env == nil {
 		env = &tool.Env{}
@@ -93,7 +102,9 @@ func (o *Orchestrator) RunOnce(ctx context.Context, prj *domain.Project, tk *dom
 	env.ProjectID = prj.ID
 	env.TicketID = tk.ID
 	env.AgentID = run.ID
+	env.TicketRevision = &tk.Revision
 
+	var eventErr error
 	res, err := o.runner.Run(ctx, runtime.RunRequest{
 		RunID:       run.ID,
 		ProfileName: profileName,
@@ -104,10 +115,16 @@ func (o *Orchestrator) RunOnce(ctx context.Context, prj *domain.Project, tk *dom
 			MaxTokens:  prj.AgentConfig.TicketAgent.MaxTokensPerRun,
 			MaxElapsed: time.Duration(prj.AgentConfig.TicketAgent.MaxMinutesPerRun) * time.Minute,
 		},
-		Tools: o.BuildToolset(prj, tk),
-		Env:   env,
+		Tools:          o.BuildToolset(prj, tk),
+		Env:            env,
+		Compaction:     runtime.CompactionConfig{MaxContextTokens: opts.MaxContext},
+		BeforeToolCall: opts.BeforeToolCall,
 		OnEvent: func(ev *domain.AgentEvent) {
-			_ = o.store.AppendAgentEvent(ctx, ev)
+			if err := o.store.AppendAgentEvent(ctx, ev); err != nil {
+				eventErr = err
+			} else if opts.Publish != nil {
+				opts.Publish(ev)
+			}
 		},
 	})
 
@@ -118,13 +135,16 @@ func (o *Orchestrator) RunOnce(ctx context.Context, prj *domain.Project, tk *dom
 		run.TokensIn = res.TokensIn
 		run.TokensOut = res.TokensOut
 	}
-	if err != nil {
+	if ctx.Err() != nil {
+		run.Status = "cancelled"
+	} else if err != nil || eventErr != nil {
 		run.Status = "failed"
 	} else {
 		run.Status = "completed"
 	}
-	_ = o.store.UpdateAgentRun(ctx, run)
-	return run, res, err
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	return run, res, errors.Join(err, eventErr, o.store.UpdateAgentRun(saveCtx, run))
 }
 
 type kbSearchTool struct {
@@ -132,10 +152,12 @@ type kbSearchTool struct {
 	projectKey string
 }
 
-func (t *kbSearchTool) Name() string            { return "kb_search" }
-func (t *kbSearchTool) Description() string     { return "在当前 Project 公共知识库中检索相关条目" }
+func (t *kbSearchTool) Name() string { return "kb_search" }
+func (t *kbSearchTool) Description() string {
+	return "在当前 Project 公共知识库中检索相关条目"
+}
 func (t *kbSearchTool) Permission() tool.Permission { return tool.PermReadOnly }
-func (t *kbSearchTool) Yields() bool            { return false }
+func (t *kbSearchTool) Yields() bool                { return false }
 func (t *kbSearchTool) Schema() json.RawMessage {
 	return json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"},"top_k":{"type":"integer"}},"required":["query"]}`)
 }
@@ -160,15 +182,17 @@ type kbReadTool struct {
 	projectKey string
 }
 
-func (t *kbReadTool) Name() string            { return "kb_read" }
-func (t *kbReadTool) Description() string     { return "按路径读取知识库完整 Markdown 条目" }
+func (t *kbReadTool) Name() string                { return "kb_read" }
+func (t *kbReadTool) Description() string         { return "按路径读取知识库完整 Markdown 条目" }
 func (t *kbReadTool) Permission() tool.Permission { return tool.PermReadOnly }
-func (t *kbReadTool) Yields() bool            { return false }
+func (t *kbReadTool) Yields() bool                { return false }
 func (t *kbReadTool) Schema() json.RawMessage {
 	return json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}`)
 }
 func (t *kbReadTool) Run(_ context.Context, args json.RawMessage, _ *tool.Env) (tool.Result, error) {
-	var in struct{ Path string `json:"path"` }
+	var in struct {
+		Path string `json:"path"`
+	}
 	if err := json.Unmarshal(args, &in); err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
 	}
@@ -184,15 +208,19 @@ type ticketNoteTool struct {
 	ticketID string
 }
 
-func (t *ticketNoteTool) Name() string            { return "ticket_note" }
-func (t *ticketNoteTool) Description() string     { return "在工单时间线写入内部排查记录（仅 Web 研发可见）" }
+func (t *ticketNoteTool) Name() string { return "ticket_note" }
+func (t *ticketNoteTool) Description() string {
+	return "在工单时间线写入内部排查记录（仅 Web 研发可见）"
+}
 func (t *ticketNoteTool) Permission() tool.Permission { return tool.PermTicketMutate }
-func (t *ticketNoteTool) Yields() bool            { return false }
+func (t *ticketNoteTool) Yields() bool                { return false }
 func (t *ticketNoteTool) Schema() json.RawMessage {
 	return json.RawMessage(`{"type":"object","properties":{"markdown":{"type":"string"}},"required":["markdown"]}`)
 }
 func (t *ticketNoteTool) Run(ctx context.Context, args json.RawMessage, _ *tool.Env) (tool.Result, error) {
-	var in struct{ Markdown string `json:"markdown"` }
+	var in struct {
+		Markdown string `json:"markdown"`
+	}
 	if err := json.Unmarshal(args, &in); err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
 	}
@@ -208,25 +236,28 @@ type requestInfoTool struct {
 	ticketID string
 }
 
-func (t *requestInfoTool) Name() string            { return "request_info" }
-func (t *requestInfoTool) Description() string     { return "证据不足，向提问人请求补充信息（使用非技术语言）并休眠" }
+func (t *requestInfoTool) Name() string { return "request_info" }
+func (t *requestInfoTool) Description() string {
+	return "证据不足，向提问人请求补充信息（使用非技术语言）并休眠"
+}
 func (t *requestInfoTool) Permission() tool.Permission { return tool.PermTicketMutate }
-func (t *requestInfoTool) Yields() bool            { return true }
+func (t *requestInfoTool) Yields() bool                { return true }
 func (t *requestInfoTool) Schema() json.RawMessage {
 	return json.RawMessage(`{"type":"object","properties":{"questions":{"type":"array","items":{"type":"string"}},"why":{"type":"string"}},"required":["questions"]}`)
 }
-func (t *requestInfoTool) Run(ctx context.Context, args json.RawMessage, _ *tool.Env) (tool.Result, error) {
-	tk, err := t.store.GetTicket(ctx, t.ticketID)
+func (t *requestInfoTool) Run(ctx context.Context, args json.RawMessage, env *tool.Env) (tool.Result, error) {
+	tk, err := activeTicket(ctx, t.store, t.ticketID, env)
 	if err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
 	}
 	if err := ticket.Transition(tk, domain.TicketStatusWaitingInfo, time.Now().UTC()); err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
 	}
-	_ = t.store.UpdateTicket(ctx, tk)
-	_ = t.store.AppendTicketEvent(ctx, &domain.TicketEvent{
+	if err := t.store.UpdateTicket(ctx, tk, &domain.TicketEvent{
 		ID: domain.NewID("tevt"), TicketID: t.ticketID, Type: "agent_report", Actor: "agent:ticket", Payload: args, CreatedAt: time.Now().UTC(),
-	})
+	}); err != nil {
+		return tool.Result{}, err
+	}
 	return tool.Result{Output: "waiting for reporter info", Yields: true}, nil
 }
 
@@ -244,7 +275,7 @@ func (t *requestTechAssistTool) Yields() bool                { return true }
 func (t *requestTechAssistTool) Schema() json.RawMessage {
 	return json.RawMessage(`{"type":"object","properties":{"questions":{"type":"array","items":{"type":"string"}},"needed_files":{"type":"array","items":{"type":"string"}},"verified_facts":{"type":"array","items":{"type":"string"}},"prompt":{"type":"string"}},"required":["questions"]}`)
 }
-func (t *requestTechAssistTool) Run(ctx context.Context, args json.RawMessage, _ *tool.Env) (tool.Result, error) {
+func (t *requestTechAssistTool) Run(ctx context.Context, args json.RawMessage, env *tool.Env) (tool.Result, error) {
 	var in struct {
 		Questions     []string `json:"questions"`
 		NeededFiles   []string `json:"needed_files"`
@@ -254,7 +285,7 @@ func (t *requestTechAssistTool) Run(ctx context.Context, args json.RawMessage, _
 	if err := json.Unmarshal(args, &in); err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
 	}
-	tk, err := t.store.GetTicket(ctx, t.ticketID)
+	tk, err := activeTicket(ctx, t.store, t.ticketID, env)
 	if err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
 	}
@@ -266,10 +297,11 @@ func (t *requestTechAssistTool) Run(ctx context.Context, args json.RawMessage, _
 	} else {
 		tk.TechAssistPrompt = strings.Join(in.Questions, "；")
 	}
-	_ = t.store.UpdateTicket(ctx, tk)
-	_ = t.store.AppendTicketEvent(ctx, &domain.TicketEvent{
+	if err := t.store.UpdateTicket(ctx, tk, &domain.TicketEvent{
 		ID: domain.NewID("tevt"), TicketID: t.ticketID, Type: "tech_assist_requested", Actor: "agent:ticket", Payload: args, CreatedAt: time.Now().UTC(),
-	})
+	}); err != nil {
+		return tool.Result{}, err
+	}
 	return tool.Result{Output: "tech assist requested (HITL); sleeping until technician replies", Yields: true}, nil
 }
 
@@ -295,7 +327,7 @@ func (t *submitConclusionTool) Run(ctx context.Context, args json.RawMessage, en
 	if err := runtime.ValidateConclusion(&c, env); err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
 	}
-	tk, err := t.store.GetTicket(ctx, t.ticketID)
+	tk, err := activeTicket(ctx, t.store, t.ticketID, env)
 	if err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
 	}
@@ -311,10 +343,11 @@ func (t *submitConclusionTool) Run(ctx context.Context, args json.RawMessage, en
 			return tool.Result{Output: err.Error(), IsError: true}, nil
 		}
 	}
-	_ = t.store.UpdateTicket(ctx, tk)
-	_ = t.store.AppendTicketEvent(ctx, &domain.TicketEvent{
+	if err := t.store.UpdateTicket(ctx, tk, &domain.TicketEvent{
 		ID: domain.NewID("tevt"), TicketID: t.ticketID, Type: "conclusion_set", Actor: "agent:ticket", Payload: args, CreatedAt: time.Now().UTC(),
-	})
+	}); err != nil {
+		return tool.Result{}, err
+	}
 	return tool.Result{Output: fmt.Sprintf("conclusion accepted; ticket status=%s", tk.Status), Yields: true}, nil
 }
 
@@ -332,17 +365,32 @@ func (t *requestEscalationTool) Yields() bool                { return true }
 func (t *requestEscalationTool) Schema() json.RawMessage {
 	return json.RawMessage(`{"type":"object","properties":{"reason":{"type":"string"},"verified_facts":{"type":"array","items":{"type":"string"}}},"required":["reason"]}`)
 }
-func (t *requestEscalationTool) Run(ctx context.Context, args json.RawMessage, _ *tool.Env) (tool.Result, error) {
-	tk, err := t.store.GetTicket(ctx, t.ticketID)
+func (t *requestEscalationTool) Run(ctx context.Context, args json.RawMessage, env *tool.Env) (tool.Result, error) {
+	tk, err := activeTicket(ctx, t.store, t.ticketID, env)
 	if err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
 	}
 	if err := ticket.Transition(tk, domain.TicketStatusEscalated, time.Now().UTC()); err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
 	}
-	_ = t.store.UpdateTicket(ctx, tk)
-	_ = t.store.AppendTicketEvent(ctx, &domain.TicketEvent{
+	if err := t.store.UpdateTicket(ctx, tk, &domain.TicketEvent{
 		ID: domain.NewID("tevt"), TicketID: t.ticketID, Type: "agent_report", Actor: "agent:ticket", Payload: args, CreatedAt: time.Now().UTC(),
-	})
+	}); err != nil {
+		return tool.Result{}, err
+	}
 	return tool.Result{Output: "escalated to human; AI silenced", Yields: true}, nil
+}
+
+func activeTicket(ctx context.Context, st store.Store, ticketID string, env *tool.Env) (*domain.Ticket, error) {
+	tk, err := st.GetTicket(ctx, ticketID)
+	if err != nil {
+		return nil, err
+	}
+	if tk.HandlingMode == domain.HandlingModeHuman {
+		return nil, ticket.ErrAlreadyHumanMode
+	}
+	if env != nil && env.TicketRevision != nil && tk.Revision != *env.TicketRevision {
+		return nil, store.ErrConflict
+	}
+	return tk, nil
 }

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"time"
 
 	"mendora/internal/domain"
 )
@@ -33,19 +34,25 @@ type Store interface {
 	GetProject(ctx context.Context, id string) (*domain.Project, error)
 	ListProjects(ctx context.Context) ([]*domain.Project, error)
 	UpdateProject(ctx context.Context, p *domain.Project) error
+	ListUserProjectIDs(ctx context.Context, userID string) ([]string, error)
+	ListProjectMembers(ctx context.Context, projectID string) ([]string, error)
+	SetProjectMember(ctx context.Context, projectID, userID string, member bool) error
 
 	// Tickets & Timeline
-	CreateTicket(ctx context.Context, t *domain.Ticket) error
+	CreateTicket(ctx context.Context, t *domain.Ticket, events ...*domain.TicketEvent) error
 	GetTicket(ctx context.Context, id string) (*domain.Ticket, error)
 	ListTickets(ctx context.Context, f TicketFilter) ([]*domain.Ticket, error)
-	UpdateTicket(ctx context.Context, t *domain.Ticket) error
+	UpdateTicket(ctx context.Context, t *domain.Ticket, events ...*domain.TicketEvent) error
 	NextTicketNumber(ctx context.Context, projectID, projectKey string) (string, error)
 	AppendTicketEvent(ctx context.Context, ev *domain.TicketEvent) error
 	ListTicketEvents(ctx context.Context, ticketID string) ([]*domain.TicketEvent, error)
+	ClaimTicketAgentEvent(ctx context.Context, now, until time.Time, token string) (*domain.TicketEvent, error)
+	CompleteTicketAgentEvent(ctx context.Context, id, token string) error
 
 	// Agent Runs & Events
 	CreateAgentRun(ctx context.Context, r *domain.AgentRun) error
 	UpdateAgentRun(ctx context.Context, r *domain.AgentRun) error
+	GetAgentRunProjectID(ctx context.Context, runID string) (string, error)
 	ListAgentRuns(ctx context.Context, ticketID string) ([]*domain.AgentRun, error)
 	AppendAgentEvent(ctx context.Context, ev *domain.AgentEvent) error
 	ListAgentEvents(ctx context.Context, runID string) ([]*domain.AgentEvent, error)

@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +19,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
+	"mendora/internal/agents/curator"
 	"mendora/internal/agents/kbmigrator"
 	"mendora/internal/auth"
 	"mendora/internal/channel/dingtalk"
@@ -60,7 +64,7 @@ func (s *Server) Router() http.Handler {
 	r.Use(middleware.RequestID)
 	r.Use(middleware.RealIP)
 	r.Use(middleware.Recoverer)
-	r.Use(corsMiddleware)
+	r.Use(http.NewCrossOriginProtection().Handler)
 
 	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "time": time.Now().UTC()})
@@ -76,55 +80,61 @@ func (s *Server) Router() http.Handler {
 
 			r.Get("/me", s.handleMe)
 
+			admin, engineer, viewer := domain.RoleProjectAdmin, domain.RoleEngineer, domain.RoleViewer
+			r.With(requireSuperAdmin).Get("/users", s.handleListUsers)
+			r.With(requireSuperAdmin).Post("/users", s.handleCreateUser)
+			r.With(requireSuperAdmin).Get("/projects/{id}/members", s.handleListProjectMembers)
+			r.With(requireSuperAdmin).Put("/projects/{id}/members/{user_id}", s.handleSetProjectMember)
+
 			// Projects & Agent Settings
 			r.Get("/projects", s.handleListProjects)
-			r.Post("/projects", s.handleCreateProject)
-			r.Get("/projects/{id}", s.handleGetProject)
-			r.Put("/projects/{id}/profile", s.handleUpdateProjectProfile)
-			r.Put("/projects/{id}/agent-config", s.handleUpdateAgentConfig)
+			r.With(requireSuperAdmin).Post("/projects", s.handleCreateProject)
+			r.With(s.requireProjectAccess(projectResource, admin, engineer, viewer)).Get("/projects/{id}", s.handleGetProject)
+			r.With(s.requireProjectAccess(projectResource, admin)).Put("/projects/{id}/profile", s.handleUpdateProjectProfile)
+			r.With(s.requireProjectAccess(projectResource, admin)).Put("/projects/{id}/agent-config", s.handleUpdateAgentConfig)
 
 			// Agent Private Memory (Role Memory)
-			r.Get("/projects/{id}/agent-memory/{role}", s.handleGetAgentMemory)
-			r.Put("/projects/{id}/agent-memory/{role}", s.handlePutAgentMemory)
-			r.Get("/projects/{id}/agent-memory/{role}/changes", s.handleListMemoryChanges)
-			r.Post("/projects/{id}/agent-memory/{role}/reflect", s.handleTriggerMemoryReflect)
-			r.Post("/projects/{id}/agent-memory/{role}/rollback", s.handleRollbackAgentMemory)
+			r.With(s.requireProjectAccess(projectResource, admin, engineer, viewer), requireMemoryRole).Get("/projects/{id}/agent-memory/{role}", s.handleGetAgentMemory)
+			r.With(s.requireProjectAccess(projectResource, admin), requireMemoryRole).Put("/projects/{id}/agent-memory/{role}", s.handlePutAgentMemory)
+			r.With(s.requireProjectAccess(projectResource, admin, engineer, viewer), requireMemoryRole).Get("/projects/{id}/agent-memory/{role}/changes", s.handleListMemoryChanges)
+			r.With(requireSuperAdmin, requireMemoryRole).Post("/projects/{id}/agent-memory/{role}/reflect", s.handleTriggerMemoryReflect)
+			r.With(s.requireProjectAccess(projectResource, admin), requireMemoryRole).Post("/projects/{id}/agent-memory/{role}/rollback", s.handleRollbackAgentMemory)
 
 			// Builtin Knowledge Base (Markdown + Git)
-			r.Get("/projects/{id}/kb/tree", s.handleKBTree)
-			r.Get("/projects/{id}/kb/file", s.handleKBRead)
-			r.Put("/projects/{id}/kb/file", s.handleKBWrite)
-			r.Delete("/projects/{id}/kb/file", s.handleKBDelete)
-			r.Post("/projects/{id}/kb/search", s.handleKBSearch)
-			r.Get("/projects/{id}/kb/history", s.handleKBHistory)
-			r.Post("/projects/{id}/kb/rollback", s.handleKBRollback)
-			r.Post("/projects/{id}/kb/import", s.handleKBImport)
-			r.Get("/projects/{id}/kb/imports", s.handleListKBImports)
-			r.Get("/projects/{id}/kb/imports/{job_id}", s.handleGetKBImport)
+			r.With(s.requireProjectAccess(projectResource, admin, engineer, viewer)).Get("/projects/{id}/kb/tree", s.handleKBTree)
+			r.With(s.requireProjectAccess(projectResource, admin, engineer, viewer)).Get("/projects/{id}/kb/file", s.handleKBRead)
+			r.With(s.requireProjectAccess(projectResource, admin, engineer)).Put("/projects/{id}/kb/file", s.handleKBWrite)
+			r.With(s.requireProjectAccess(projectResource, admin, engineer)).Delete("/projects/{id}/kb/file", s.handleKBDelete)
+			r.With(s.requireProjectAccess(projectResource, admin, engineer, viewer)).Post("/projects/{id}/kb/search", s.handleKBSearch)
+			r.With(s.requireProjectAccess(projectResource, admin, engineer, viewer)).Get("/projects/{id}/kb/history", s.handleKBHistory)
+			r.With(s.requireProjectAccess(projectResource, admin, engineer)).Post("/projects/{id}/kb/rollback", s.handleKBRollback)
+			r.With(s.requireProjectAccess(projectResource, admin)).Post("/projects/{id}/kb/import", s.handleKBImport)
+			r.With(s.requireProjectAccess(projectResource, admin, engineer, viewer)).Get("/projects/{id}/kb/imports", s.handleListKBImports)
+			r.With(s.requireProjectAccess(projectResource, admin, engineer, viewer)).Get("/projects/{id}/kb/imports/{job_id}", s.handleGetKBImport)
 
 			// Tickets
 			r.Get("/tickets", s.handleListTickets)
-			r.Get("/projects/{id}/tickets", s.handleListProjectTickets)
-			r.Post("/projects/{id}/tickets", s.handleCreateTicket)
-			r.Get("/tickets/{id}", s.handleGetTicket)
-			r.Get("/tickets/{id}/timeline", s.handleListTicketEvents)
-			r.Post("/tickets/{id}/actions", s.handleTicketAction)
-			r.Post("/tickets/{id}/tech-assist", s.handleTechAssistReply)
-			r.Post("/tickets/{id}/mark-fixed", s.handleMarkFixed)
-			r.Put("/tickets/{id}/human-conclusion", s.handlePutHumanConclusion)
-			r.Get("/tickets/{id}/export", s.handleExportTicket)
+			r.With(s.requireProjectAccess(projectResource, admin, engineer, viewer)).Get("/projects/{id}/tickets", s.handleListProjectTickets)
+			r.With(s.requireProjectAccess(projectResource, admin, engineer)).Post("/projects/{id}/tickets", s.handleCreateTicket)
+			r.With(s.requireProjectAccess(ticketResource, admin, engineer, viewer)).Get("/tickets/{id}", s.handleGetTicket)
+			r.With(s.requireProjectAccess(ticketResource, admin, engineer, viewer)).Get("/tickets/{id}/timeline", s.handleListTicketEvents)
+			r.With(s.requireProjectAccess(ticketResource, admin, engineer)).Post("/tickets/{id}/actions", s.handleTicketAction)
+			r.With(s.requireProjectAccess(ticketResource, admin, engineer)).Post("/tickets/{id}/tech-assist", s.handleTechAssistReply)
+			r.With(s.requireProjectAccess(ticketResource, admin, engineer)).Post("/tickets/{id}/mark-fixed", s.handleMarkFixed)
+			r.With(s.requireProjectAccess(ticketResource, admin, engineer)).Put("/tickets/{id}/human-conclusion", s.handlePutHumanConclusion)
+			r.With(s.requireProjectAccess(ticketResource, admin, engineer, viewer)).Get("/tickets/{id}/export", s.handleExportTicket)
 
 			// Agent Runs & SSE
-			r.Get("/tickets/{id}/agent/runs", s.handleListAgentRuns)
-			r.Get("/agent-runs/{id}/events", s.handleListAgentEvents)
-			r.Get("/agent-runs/{id}/stream", s.handleStreamAgentEvents)
+			r.With(s.requireProjectAccess(ticketResource, admin, engineer, viewer)).Get("/tickets/{id}/agent/runs", s.handleListAgentRuns)
+			r.With(s.requireProjectAccess(runResource, admin, engineer, viewer)).Get("/agent-runs/{id}/events", s.handleListAgentEvents)
+			r.With(s.requireProjectAccess(runResource, admin, engineer, viewer)).Get("/agent-runs/{id}/stream", s.handleStreamAgentEvents)
 
 			// System defaults, full config & sandbox check
 			r.Get("/system/defaults", s.handleGetSystemDefaults)
-			r.Put("/system/defaults", s.handleUpdateSystemDefaults)
+			r.With(requireSuperAdmin).Put("/system/defaults", s.handleUpdateSystemDefaults)
 			r.Get("/system/config", s.handleGetSystemConfig)
-			r.Put("/system/config", s.handleUpdateSystemConfig)
-			r.Post("/system/config/reset", s.handleResetSystemConfig)
+			r.With(requireSuperAdmin).Put("/system/config", s.handleUpdateSystemConfig)
+			r.With(requireSuperAdmin).Post("/system/config/reset", s.handleResetSystemConfig)
 			r.Post("/system/sandboxes/check", s.handleCheckSandbox)
 		})
 	})
@@ -134,6 +144,16 @@ func (s *Server) Router() http.Handler {
 	}
 
 	return r
+}
+
+func requireSuperAdmin(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if auth.CurrentUser(r.Context()).Role != domain.RoleSuperAdmin {
+			writeErr(w, http.StatusForbidden, "此操作仅限超级管理员")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) handleDingTalkWebhook(w http.ResponseWriter, r *http.Request) {
@@ -190,8 +210,21 @@ func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	u := auth.CurrentUser(r.Context())
+	if u.Role != domain.RoleSuperAdmin {
+		projects, err := s.store.ListUserProjectIDs(r.Context(), u.ID)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "无法检查项目权限")
+			return
+		}
+		items = slices.DeleteFunc(items, func(p *domain.Project) bool {
+			return !slices.Contains(projects, p.ID)
+		})
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
+
+var projectKeyPattern = regexp.MustCompile(`^[A-Z0-9][A-Z0-9_-]*$`)
 
 func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 	var body struct {
@@ -215,6 +248,10 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 		Status:      "active",
 		CreatedAt:   now,
 		UpdatedAt:   now,
+	}
+	if !projectKeyPattern.MatchString(p.Key) || p.Name == "" {
+		writeErr(w, http.StatusBadRequest, "项目名称必填，项目代号须以字母或数字开头，可含短横线和下划线")
+		return
 	}
 	if err := s.store.CreateProject(r.Context(), p); err != nil {
 		if errors.Is(err, store.ErrConflict) {
@@ -292,7 +329,6 @@ func (s *Server) handleUpdateAgentConfig(w http.ResponseWriter, r *http.Request)
 		"vision":         cfg.Models.Vision,
 		"ocr":            cfg.Models.OCR,
 		"asr":            cfg.Models.ASR,
-		"embedding":      cfg.Models.Embedding,
 		"rerank":         cfg.Models.Rerank,
 	} {
 		if name != "" {
@@ -382,17 +418,48 @@ func (s *Server) handleListMemoryChanges(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleTriggerMemoryReflect(w http.ResponseWriter, r *http.Request) {
+	role := domain.AgentRole(chi.URLParam(r, "role"))
 	p, err := s.store.GetProject(r.Context(), chi.URLParam(r, "id"))
 	if err != nil {
-		writeErr(w, http.StatusNotFound, "project not found")
+		writeErr(w, http.StatusNotFound, "项目不存在")
 		return
 	}
-	role := domain.AgentRole(chi.URLParam(r, "role"))
-	writeJSON(w, http.StatusAccepted, map[string]any{
-		"status":     "queued",
-		"project_id": p.ID,
-		"role":       role,
-		"message":    "反思自学习任务已入队，将仅更新 Learned 区块并保护 Pinned 规则",
+	s.cfgMu.RLock()
+	llmCfg := s.cfg.LLM
+	s.cfgMu.RUnlock()
+	resolved, err := llm.ResolveModel(domain.AgentRoleMemoryReflect, p.AgentConfig.Models, llmCfg)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "请先配置可用的记忆反思模型")
+		return
+	}
+	if strings.TrimSpace(llmCfg.Providers[resolved.Profile.Provider].APIKey) == "" {
+		writeErr(w, http.StatusBadRequest, "请先配置记忆反思模型的供应商凭证")
+		return
+	}
+
+	samples, err := s.store.ListTickets(r.Context(), store.TicketFilter{ProjectID: p.ID})
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "无法读取工单样本")
+		return
+	}
+	if len(samples) == 0 {
+		writeErr(w, http.StatusConflict, "当前项目没有可供反思的工单")
+		return
+	}
+	const maxSamples = 20
+	commit, err := curator.New(s.store, s.kb, s.mem, llm.NewGateway(llmCfg, nil)).
+		ReflectRoleMemory(r.Context(), p, role, samples[:min(len(samples), maxSamples)], resolved.ProfileName)
+	if errors.Is(err, memory.ErrMemoryChanged) {
+		writeErr(w, http.StatusConflict, "反思期间记忆已被修改，请重试")
+		return
+	}
+	if err != nil {
+		s.logger.Error("memory reflection failed", "project_id", p.ID, "role", role)
+		writeErr(w, http.StatusInternalServerError, "记忆反思失败，请检查模型和记忆变更记录")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{
+		"status": "completed", "git_commit": commit, "message": "记忆反思已完成",
 	})
 }
 
@@ -441,6 +508,17 @@ func (s *Server) handleListTickets(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	u := auth.CurrentUser(r.Context())
+	if u.Role != domain.RoleSuperAdmin {
+		projects, err := s.store.ListUserProjectIDs(r.Context(), u.ID)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "无法检查项目权限")
+			return
+		}
+		items = slices.DeleteFunc(items, func(p *domain.Ticket) bool {
+			return !slices.Contains(projects, p.ProjectID)
+		})
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
@@ -479,7 +557,11 @@ func (s *Server) handleCreateTicket(w http.ResponseWriter, r *http.Request) {
 	if body.Priority == "" {
 		body.Priority = "P3"
 	}
-	num, _ := s.store.NextTicketNumber(r.Context(), p.ID, p.Key)
+	num, err := s.store.NextTicketNumber(r.Context(), p.ID, p.Key)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "无法分配工单编号")
+		return
+	}
 	now := time.Now().UTC()
 	tk := &domain.Ticket{
 		ID:             domain.NewID("tkt"),
@@ -498,11 +580,13 @@ func (s *Server) handleCreateTicket(w http.ResponseWriter, r *http.Request) {
 		CreatedAt:      now,
 		UpdatedAt:      now,
 	}
-	if err := s.store.CreateTicket(r.Context(), tk); err != nil {
+	ev := newTicketEvent(tk.ID, "status_changed", "system", map[string]any{"to": tk.Status, "reason": "ticket created"})
+	ev.AgentTrigger = "ticket.created"
+	if err := s.store.CreateTicket(r.Context(), tk, ev); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	s.appendEvent(r, tk.ID, "status_changed", "system", map[string]any{"to": tk.Status, "reason": "ticket created"})
+
 	writeJSON(w, http.StatusCreated, tk)
 }
 
@@ -573,17 +657,25 @@ func (s *Server) handleTicketAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.store.UpdateTicket(r.Context(), tk); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	s.appendEvent(r, tk.ID, "status_changed", "human:"+u.Username, map[string]any{
+	ev := newTicketEvent(tk.ID, "status_changed", "human:"+u.Username, map[string]any{
 		"action":        body.Action,
 		"from":          from,
 		"to":            tk.Status,
 		"handling_mode": tk.HandlingMode,
 		"reason":        body.Reason,
 	})
+	if tk.Status == domain.TicketStatusInvestigating {
+		ev.AgentTrigger = "ticket." + body.Action
+	}
+	if err := s.store.UpdateTicket(r.Context(), tk, ev); err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			writeErr(w, http.StatusConflict, "工单已更新，请刷新后重试")
+		} else {
+			writeErr(w, http.StatusInternalServerError, "保存工单失败")
+		}
+		return
+	}
+
 	writeJSON(w, http.StatusOK, tk)
 }
 
@@ -594,17 +686,37 @@ func (s *Server) handleTechAssistReply(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "ticket not found")
 		return
 	}
+	now := time.Now().UTC()
+	if err := ticket.ApplyTechAssistReply(tk, now); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	u := auth.CurrentUser(r.Context())
 
 	var contentMD string
 	var uploadedFiles []string
 
-	ct := r.Header.Get("Content-Type")
-	if strings.HasPrefix(ct, "multipart/form-data") {
-		if err := r.ParseMultipartForm(64 << 20); err != nil {
-			writeErr(w, http.StatusBadRequest, "failed to parse multipart form: "+err.Error())
+	var savedPaths []string
+	committed := false
+	defer func() {
+		if !committed {
+			for _, path := range savedPaths {
+				_ = os.Remove(path)
+			}
+		}
+	}()
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<20)
+	if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
+		if err := r.ParseMultipartForm(8 << 20); err != nil {
+			var tooLarge *http.MaxBytesError
+			if errors.As(err, &tooLarge) {
+				writeErr(w, http.StatusRequestEntityTooLarge, "协助内容超过 64 MiB")
+			} else {
+				writeErr(w, http.StatusBadRequest, "无法解析协助附件")
+			}
 			return
 		}
+		defer r.MultipartForm.RemoveAll()
 		contentMD = r.FormValue("content_md")
 		s.cfgMu.RLock()
 		dataDir := s.cfg.Storage.DataDir
@@ -612,22 +724,31 @@ func (s *Server) handleTechAssistReply(w http.ResponseWriter, r *http.Request) {
 		assistDir := filepath.Join(dataDir, "attachments", tk.ID, "tech_assist")
 		for _, fh := range r.MultipartForm.File["files"] {
 			if err := os.MkdirAll(assistDir, 0o755); err != nil {
-				writeErr(w, http.StatusInternalServerError, err.Error())
+				writeErr(w, http.StatusInternalServerError, "无法创建协助附件目录")
 				return
 			}
 			src, err := fh.Open()
 			if err != nil {
-				continue
+				writeErr(w, http.StatusBadRequest, "无法读取协助附件")
+				return
 			}
-			safeName := filepath.Base(fh.Filename)
-			dstPath := filepath.Join(assistDir, safeName)
-			dst, err := os.Create(dstPath)
-			if err == nil {
-				_, _ = io.Copy(dst, src)
-				_ = dst.Close()
-				uploadedFiles = append(uploadedFiles, safeName)
+			name := domain.NewID("file") + "_" + filepath.Base(fh.Filename)
+			path := filepath.Join(assistDir, name)
+			dst, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+			if err != nil {
+				_ = src.Close()
+				writeErr(w, http.StatusInternalServerError, "无法保存协助附件")
+				return
 			}
+			savedPaths = append(savedPaths, path)
+			_, copyErr := io.Copy(dst, src)
+			closeErr := dst.Close()
 			_ = src.Close()
+			if copyErr != nil || closeErr != nil {
+				writeErr(w, http.StatusInternalServerError, "无法写入协助附件")
+				return
+			}
+			uploadedFiles = append(uploadedFiles, name)
 		}
 	} else {
 		var body struct {
@@ -647,26 +768,28 @@ func (s *Server) handleTechAssistReply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	now := time.Now().UTC()
-	if err := ticket.ApplyTechAssistReply(tk, now); err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
 	tk.TechAssistPrompt = ""
-	if err := s.store.UpdateTicket(r.Context(), tk); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	s.appendEvent(r, tk.ID, "tech_assist_replied", "human:"+u.Username, map[string]any{
+	ev := newTicketEvent(tk.ID, "tech_assist_replied", "human:"+u.Username, map[string]any{
 		"user_name":     u.DisplayName,
 		"content_md":    contentMD,
 		"files":         uploadedFiles,
 		"resumes_agent": true,
 	})
+	ev.AgentTrigger = "ticket.tech_assist_replied"
+	if err := s.store.UpdateTicket(r.Context(), tk, ev); err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			writeErr(w, http.StatusConflict, "工单已更新，请刷新后重试")
+		} else {
+			writeErr(w, http.StatusInternalServerError, "保存工单失败")
+		}
+		return
+	}
+
+	committed = true
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ticket":         tk,
 		"uploaded_files": uploadedFiles,
-		"message":        "技术协助内容已提交，已唤醒工单 Agent 继续排查",
+		"message":        "技术协助内容已提交",
 	})
 }
 
@@ -695,16 +818,21 @@ func (s *Server) handleMarkFixed(w http.ResponseWriter, r *http.Request) {
 	if body.NoteMD != "" {
 		tk.HumanConclusionMD = body.NoteMD
 	}
-	if err := s.store.UpdateTicket(r.Context(), tk); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	s.appendEvent(r, tk.ID, "issue_fixed", "human:"+u.Username, map[string]any{
+	ev := newTicketEvent(tk.ID, "issue_fixed", "human:"+u.Username, map[string]any{
 		"fixed_version":   tk.FixedVersion,
 		"fix_ref":         tk.FixRef,
 		"note_md":         body.NoteMD,
 		"notify_reporter": body.NotifyReporter,
 	})
+	if err := s.store.UpdateTicket(r.Context(), tk, ev); err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			writeErr(w, http.StatusConflict, "工单已更新，请刷新后重试")
+		} else {
+			writeErr(w, http.StatusInternalServerError, "保存工单失败")
+		}
+		return
+	}
+
 	writeJSON(w, http.StatusOK, tk)
 }
 
@@ -724,11 +852,16 @@ func (s *Server) handlePutHumanConclusion(w http.ResponseWriter, r *http.Request
 	u := auth.CurrentUser(r.Context())
 	tk.HumanConclusionMD = body.ConclusionMD
 	tk.UpdatedAt = time.Now().UTC()
-	if err := s.store.UpdateTicket(r.Context(), tk); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+	ev := newTicketEvent(tk.ID, "conclusion_set", "human:"+u.Username, map[string]any{"kind": "human"})
+	if err := s.store.UpdateTicket(r.Context(), tk, ev); err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			writeErr(w, http.StatusConflict, "工单已更新，请刷新后重试")
+		} else {
+			writeErr(w, http.StatusInternalServerError, "保存工单失败")
+		}
 		return
 	}
-	s.appendEvent(r, tk.ID, "conclusion_set", "human:"+u.Username, map[string]any{"kind": "human"})
+
 	writeJSON(w, http.StatusOK, tk)
 }
 
@@ -776,30 +909,104 @@ func (s *Server) handleStreamAgentEvents(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	runID := chi.URLParam(r, "id")
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-
-	// Replay existing events first
-	if existing, err := s.store.ListAgentEvents(r.Context(), runID); err == nil {
-		for _, ev := range existing {
-			writeSSEEvent(w, flusher, ev)
-		}
+	projectID, err := s.store.GetAgentRunProjectID(r.Context(), runID)
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, http.StatusNotFound, "运行记录不存在")
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "无法读取运行记录")
+		return
 	}
 
-	ch, cancel := s.sse.Subscribe(runID)
-	defer cancel()
+	ch, unsubscribe := s.sse.Subscribe(runID)
+	defer unsubscribe()
+	existing, err := s.store.ListAgentEvents(r.Context(), runID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "无法读取运行事件")
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Accel-Buffering", "no")
+	flusher.Flush()
 
+	lastSeq := 0
+	for _, ev := range existing {
+		if ev.ID == r.Header.Get("Last-Event-ID") {
+			lastSeq = ev.Seq
+			break
+		}
+	}
+	send := func(ev *domain.AgentEvent) {
+		if ev.Seq > lastSeq {
+			writeSSEEvent(w, flusher, ev)
+			lastSeq = ev.Seq
+		}
+	}
+	for _, ev := range existing {
+		send(ev)
+	}
+
+	cookie, _ := r.Cookie(auth.CookieName)
+	heartbeat := time.NewTicker(10 * time.Second)
+	defer heartbeat.Stop()
 	for {
 		select {
 		case <-r.Context().Done():
 			return
-		case ev, ok := <-ch:
+		case <-heartbeat.C:
+			user, ok := s.auth.Resolve(r.Context(), cookie.Value)
 			if !ok {
 				return
 			}
-			writeSSEEvent(w, flusher, ev)
+			if user.Role != domain.RoleSuperAdmin {
+				projects, err := s.store.ListUserProjectIDs(r.Context(), user.ID)
+				if err != nil || !slices.Contains(projects, projectID) {
+					return
+				}
+			}
+			persisted, err := s.store.ListAgentEvents(r.Context(), runID)
+			if err != nil {
+				return
+			}
+			for _, ev := range persisted {
+				send(ev)
+			}
+			if _, err := fmt.Fprint(w, ": keep-alive\n\n"); err != nil {
+				return
+			}
+			flusher.Flush()
+		case ev := <-ch:
+			// A gap can occur if the subscriber buffer was full. Replay from the store.
+			if ev.Seq > lastSeq+1 {
+				persisted, err := s.store.ListAgentEvents(r.Context(), runID)
+				if err != nil {
+					return
+				}
+				for _, recorded := range persisted {
+					send(recorded)
+				}
+			}
+			send(ev)
 		}
+	}
+}
+
+const embeddingLockedMessage = "更换全局向量嵌入模型需要重建全部向量索引，系统设置暂不支持此操作"
+
+func sameEmbedding(current, updated config.LLMConfig) bool {
+	name := current.RoleDefaultProfiles[config.EmbeddingRole]
+	before := current.ModelProfiles[name]
+	after := updated.ModelProfiles[name]
+	return name == updated.RoleDefaultProfiles[config.EmbeddingRole] &&
+		before.Provider == after.Provider && before.Model == after.Model && before.Dims == after.Dims &&
+		current.Providers[before.Provider].BaseURL == updated.Providers[after.Provider].BaseURL
+}
+
+func preserveEmbeddingRole(roles map[string]string, current config.LLMConfig) {
+	if _, provided := roles[config.EmbeddingRole]; !provided {
+		roles[config.EmbeddingRole] = current.RoleDefaultProfiles[config.EmbeddingRole]
 	}
 }
 
@@ -824,12 +1031,20 @@ func (s *Server) handleUpdateSystemDefaults(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	s.cfgMu.Lock()
+	updated := s.cfg.LLM
 	if body.DefaultModelProfile != "" {
-		s.cfg.LLM.DefaultModelProfile = body.DefaultModelProfile
+		updated.DefaultModelProfile = body.DefaultModelProfile
 	}
 	if body.RoleDefaultProfiles != nil {
-		s.cfg.LLM.RoleDefaultProfiles = body.RoleDefaultProfiles
+		preserveEmbeddingRole(body.RoleDefaultProfiles, s.cfg.LLM)
+		updated.RoleDefaultProfiles = body.RoleDefaultProfiles
 	}
+	if !sameEmbedding(s.cfg.LLM, updated) {
+		s.cfgMu.Unlock()
+		writeErr(w, http.StatusConflict, embeddingLockedMessage)
+		return
+	}
+	s.cfg.LLM = updated
 	if body.DefaultSandboxImage != "" {
 		s.cfg.Sandbox.DefaultImage = body.DefaultSandboxImage
 	}
@@ -872,11 +1087,13 @@ func (s *Server) handleUpdateSystemConfig(w http.ResponseWriter, r *http.Request
 	}
 	s.cfgMu.Lock()
 	if body.LLM != nil {
+		updated := s.cfg.LLM
 		if body.LLM.DefaultModelProfile != "" {
-			s.cfg.LLM.DefaultModelProfile = body.LLM.DefaultModelProfile
+			updated.DefaultModelProfile = body.LLM.DefaultModelProfile
 		}
 		if body.LLM.RoleDefaultProfiles != nil {
-			s.cfg.LLM.RoleDefaultProfiles = body.LLM.RoleDefaultProfiles
+			preserveEmbeddingRole(body.LLM.RoleDefaultProfiles, s.cfg.LLM)
+			updated.RoleDefaultProfiles = body.LLM.RoleDefaultProfiles
 		}
 		if body.LLM.Providers != nil {
 			for k, p := range body.LLM.Providers {
@@ -887,11 +1104,17 @@ func (s *Server) handleUpdateSystemConfig(w http.ResponseWriter, r *http.Request
 				}
 				body.LLM.Providers[k] = p
 			}
-			s.cfg.LLM.Providers = body.LLM.Providers
+			updated.Providers = body.LLM.Providers
 		}
 		if body.LLM.ModelProfiles != nil {
-			s.cfg.LLM.ModelProfiles = body.LLM.ModelProfiles
+			updated.ModelProfiles = body.LLM.ModelProfiles
 		}
+		if !sameEmbedding(s.cfg.LLM, updated) {
+			s.cfgMu.Unlock()
+			writeErr(w, http.StatusConflict, embeddingLockedMessage)
+			return
+		}
+		s.cfg.LLM = updated
 	}
 	if body.Media != nil {
 		s.cfg.Media = *body.Media
@@ -906,6 +1129,7 @@ func (s *Server) handleUpdateSystemConfig(w http.ResponseWriter, r *http.Request
 		s.cfg.Harness = *body.Harness
 	}
 	if body.Notify != nil {
+		body.Notify.SMTPPassword = s.cfg.Notify.SMTPPassword
 		s.cfg.Notify = *body.Notify
 	}
 	if body.Retention != nil {
@@ -927,11 +1151,19 @@ func (s *Server) handleUpdateSystemConfig(w http.ResponseWriter, r *http.Request
 func (s *Server) handleResetSystemConfig(w http.ResponseWriter, _ *http.Request) {
 	def := config.Default()
 	s.cfgMu.Lock()
+	embedding := s.cfg.LLM.RoleDefaultProfiles[config.EmbeddingRole]
+	profile := s.cfg.LLM.ModelProfiles[embedding]
+	def.LLM.RoleDefaultProfiles[config.EmbeddingRole] = embedding
+	if embedding != "" {
+		def.LLM.ModelProfiles[embedding] = profile
+		def.LLM.Providers[profile.Provider] = s.cfg.LLM.Providers[profile.Provider]
+	}
 	s.cfg.LLM = def.LLM
 	s.cfg.Media = def.Media
 	s.cfg.Sandbox = def.Sandbox
 	s.cfg.Channel = def.Channel
 	s.cfg.Harness = def.Harness
+	def.Notify.SMTPPassword = s.cfg.Notify.SMTPPassword
 	s.cfg.Notify = def.Notify
 	s.cfg.Retention = def.Retention
 	resp := map[string]any{
@@ -1237,16 +1469,16 @@ func (s *Server) handleGetKBImport(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, job)
 }
 
-func (s *Server) appendEvent(r *http.Request, ticketID, typ, actor string, payload any) {
+func newTicketEvent(ticketID, typ, actor string, payload any) *domain.TicketEvent {
 	raw, _ := json.Marshal(payload)
-	_ = s.store.AppendTicketEvent(r.Context(), &domain.TicketEvent{
+	return &domain.TicketEvent{
 		ID:        domain.NewID("tevt"),
 		TicketID:  ticketID,
 		Type:      typ,
 		Actor:     actor,
 		Payload:   raw,
 		CreatedAt: time.Now().UTC(),
-	})
+	}
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -1257,21 +1489,4 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func writeErr(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
-}
-
-func corsMiddleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		origin := r.Header.Get("Origin")
-		if origin != "" {
-			w.Header().Set("Access-Control-Allow-Origin", origin)
-			w.Header().Set("Access-Control-Allow-Credentials", "true")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
-			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-		}
-		if r.Method == http.MethodOptions {
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
 }

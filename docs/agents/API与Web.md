@@ -13,9 +13,9 @@
 
 - `POST /auth/login` 校验 bcrypt 密码后生成随机 token（32 字节十六进制），存进**进程内存**的会话表，TTL 7 天；重启后所有会话失效。
 - Cookie 名 `mendora_session`，带 `HttpOnly`、`SameSite=Lax`、`Path=/`。
-- `RequireAuth` 中间件只判断"会话是否有效"。**没有角色校验，也没有项目成员的概念**：任何登录用户都能访问全部接口，包括系统配置。`domain.UserRole` 的四个角色目前只是展示字段。
+- `RequireAuth` 中间件只判断"会话是否有效"。系统配置写入与重置、私有记忆反思另要求超级管理员。超管可以创建项目与账号、查看用户列表和管理项目成员。其他账号按项目成员关系授权。项目管理员可修改所属项目配置与记忆，研发可处理工单与编辑知识库，只读角色可浏览和导出。
 - handler 里用 `auth.CurrentUser(r.Context())` 取当前用户；事件里的 actor 记为 `human:<用户名>`。
-- CORS 中间件原样回显请求的 `Origin` 并允许携带凭证，任何来源都放行。本地 Vite（5173）到后端（8080）的联调依赖它，对外部署前需要收紧。
+- 浏览器跨源写操作由 Go 的 `CrossOriginProtection` 拒绝。开发环境使用 Vite 同源代理。
 
 ## 3. 路由表
 
@@ -27,13 +27,16 @@
 | `POST /auth/login`、`POST /auth/logout` | 登录、登出，不需要登录 |
 | `POST /webhooks/dingtalk/{project_id}` | 钉钉机器人回调，不需要登录；目前只解析并打日志 |
 | `GET /me` | 当前用户 |
+| `GET /users`、`POST /users` | 超管读取账号列表或创建本地账号，密码只在创建请求中提交 |
+| `GET /projects/{id}/members` | 超管读取项目成员 ID |
+| `PUT /projects/{id}/members/{user_id}` | 超管为已有用户设置成员关系，接收 `{member: true/false}`，成功返回 204 |
 | `GET /projects`、`POST /projects` | 项目列表、创建（key 自动转大写） |
 | `GET /projects/{id}` | 项目详情，附 `resolved_models` |
 | `PUT /projects/{id}/profile` | 更新项目档案 `profile_md` |
 | `PUT /projects/{id}/agent-config` | **整体替换** `agent_config`；模型字段必须是系统已定义的档位名或留空，否则 400 |
 | `GET`、`PUT /projects/{id}/agent-memory/{role}` | 读取、人工编辑私有记忆（写 Git 提交与变更记录） |
 | `GET /projects/{id}/agent-memory/{role}/changes` | 记忆变更记录 |
-| `POST /projects/{id}/agent-memory/{role}/reflect` | 桩：直接返回 `queued` |
+| `POST /projects/{id}/agent-memory/{role}/reflect` | 仅超管。同步反思当前项目最近 20 张工单，成功返回 `200`、`status=completed`、`git_commit` 与 `message`。无样本或记忆并发修改返回 `409` |
 | `POST /projects/{id}/agent-memory/{role}/rollback` | `git revert` 指定提交 |
 | `GET /projects/{id}/kb/tree` | 知识库目录（含 frontmatter） |
 | `GET`、`PUT`、`DELETE /projects/{id}/kb/file` | 读、写、删知识条目；读与删用查询参数 `path`，写带 `path`、`content`、`reason` |
@@ -44,16 +47,16 @@
 | `GET /projects/{id}/kb/imports` | 项目知识库迁移任务列表 |
 | `GET /projects/{id}/kb/imports/{job_id}` | 单个知识库迁移任务详情（含写入条目、跳过项、警告与关联 `run_id`） |
 | `GET /tickets` | 全部工单；筛选参数 `project_id`、`status`、`mode`、`issue_kind`、`q` |
-| `GET`、`POST /projects/{id}/tickets` | 项目工单列表、创建（`title` 必填，`priority` 默认 P3；不触发 Agent） |
+| `GET`、`POST /projects/{id}/tickets` | 项目工单列表、创建（`title` 必填，`priority` 默认 P3；建单时同事务写入工单 Agent 事件） |
 | `GET /tickets/{id}`、`GET /tickets/{id}/timeline` | 工单详情、时间线 |
 | `POST /tickets/{id}/actions` | `{action, reason}`；`action` 取 `takeover`、`claim`、`close`、`reopen`、`return_to_ai` |
-| `POST /tickets/{id}/tech-assist` | 技术协助回复：`multipart/form-data`（`content_md` 加多个 `files`）或 JSON（`content_md`、`files`）；文件存到 `<data_dir>/attachments/<工单ID>/tech_assist/` |
+| `POST /tickets/{id}/tech-assist` | 技术协助回复：`multipart/form-data`（`content_md` 加多个 `files`）或 JSON（`content_md`、`files`）；上传文件以唯一文件名保存到 `<data_dir>/attachments/<工单ID>/tech_assist/`，请求上限 64 MiB。状态与唤醒事件同事务写入 |
 | `POST /tickets/{id}/mark-fixed` | `{fixed_version, fix_ref, note_md, notify_reporter}`；`note_md` 会覆盖人工结论 |
 | `PUT /tickets/{id}/human-conclusion` | 写人工结论 |
 | `GET /tickets/{id}/export` | 流式返回 zip（`ticket.json`、`README.md`、`timeline.jsonl`、`agent/`、`attachments/`） |
 | `GET /tickets/{id}/agent/runs` | 工单的 Agent 运行记录 |
 | `GET /agent-runs/{id}/events` | 运行事件 |
-| `GET /agent-runs/{id}/stream` | SSE；回放已有事件后挂起，没有实时推送 |
+| `GET /agent-runs/{id}/stream` | SSE，回放已落库事件并订阅实时事件。知识库迁移与工单 Agent 都发布实时事件 |
 | `GET`、`PUT /system/config`、`POST /system/config/reset` | 读写、重置系统配置（仅内存） |
 | `GET`、`PUT /system/defaults` | 模型默认档位与沙箱镜像的简版读写 |
 | `POST /system/sandboxes/check` | `{image}` 可选；沙箱环境自检 |
@@ -61,14 +64,15 @@
 ## 4. 配置接口的语义
 
 - `PUT /system/config` 里 `media / sandbox / channel / harness / notify / retention` 是**整段替换**；`llm` 是逐字段合并，且 provider 的 `api_key` 留空时保留原值。调用方必须回传完整段落。
-- `api_key` 与 `session_secret` 永远不出现在响应里（`json:"-"`），`api_key_env` 可见。
-- `reset` 把 `server`、`database`、`storage` 之外的段落恢复为 `config.Default()`。
+- `api_key`、`session_secret` 与 SMTP 密码 永远不出现在响应里（`json:"-"`），`api_key_env` 可见。
+- `reset` 把 `server`、`database`、`storage` 之外的段落恢复为 `config.Default()`，全局 Embedding 档位及所属供应商配置保留。
+- Embedding 从启动配置 `llm.role_default_profiles.embedding` 读取。系统配置写入若改变该档位、模型、维度、供应商或 Base URL，返回 `409`。
 - 修改只影响 `api.Server` 持有的那份配置，不落盘，也不通知其它组件。
 - 多数 handler 把 store 返回的任意错误都当成 404，数据库故障也会表现为 not found。
 
 ## 5. SSE（`api/sse.go`）
 
-`SSEBroker` 按 `run_id` 订阅；事件格式是 `id: <事件ID>`、`event: <类型>`、`data: <JSON>`。每个订阅的缓冲是 32 条，满了直接丢弃。`Publish` 没有调用方，接入实时推送时需要在写 `agent_events` 的地方调用它。
+`SSEBroker` 按 `run_id` 订阅；事件格式是 `id: <事件ID>`、`event: <类型>`、`data: <JSON>`。每个订阅的缓冲是 32 条，满了直接丢弃。两类 Agent 落库后调用 `Publish`。SSE 支持 `Last-Event-ID`，缓冲缺口从 Store 补齐，并在心跳时重新检查会话与成员权限。
 
 ## 6. Web 前端（`web/`）
 
@@ -95,7 +99,7 @@ web/src/
 - 样式只用 antd 组件与内联 `style={{}}`，没有 CSS 文件、CSS Modules 或 Tailwind；沿用这种方式，不引入新的样式方案。
 - 界面文案中文，全局 `ConfigProvider locale={zhCN}`。
 - `web/` 没有 ESLint / Prettier 配置，质量门禁只有 `tsc -b`（`noUnusedLocals` 与 `noUnusedParameters` 开启，未使用的变量会让构建失败）。
-- 工单详情页只在最近一次运行的状态是 `running` 时打开 SSE，收不到推送，实际看到的都是已落库的事件。
+- 工单详情在排查或运行期间刷新运行列表。最近一次运行进入 `running` 时订阅对应的 SSE。
 
 ### 内嵌构建
 

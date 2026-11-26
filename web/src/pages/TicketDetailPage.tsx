@@ -44,16 +44,19 @@ export function TicketDetailPage() {
   const { data: ticket } = useQuery({
     queryKey: ['ticket', id],
     queryFn: () => api.getTicket(id),
+    refetchInterval: (query) => query.state.data?.status === 'investigating' ? 1500 : false,
     enabled: !!id,
   });
   const { data: timeline } = useQuery({
     queryKey: ['ticket-timeline', id],
     queryFn: () => api.listTicketTimeline(id),
+    refetchInterval: ticket?.status === 'investigating' ? 1500 : false,
     enabled: !!id,
   });
   const { data: runs } = useQuery({
     queryKey: ['ticket-runs', id],
     queryFn: () => api.listAgentRuns(id),
+    refetchInterval: (query) => ticket?.status === 'investigating' || query.state.data?.items?.[0]?.status === 'running' ? 1500 : false,
     enabled: !!id,
   });
 
@@ -70,14 +73,17 @@ export function TicketDetailPage() {
     setLiveEvents([]);
     if (!latestRunId || latestRun?.status !== 'running') return;
     const es = new EventSource(`/api/v1/agent-runs/${latestRunId}/stream`, { withCredentials: true });
-    es.onmessage = (e) => {
+    function onEvent(e: MessageEvent<string>) {
       try {
         const parsed = JSON.parse(e.data) as AgentEvent;
         setLiveEvents((prev) => (prev.some((x) => x.id === parsed.id) ? prev : [...prev, parsed]));
       } catch {
         // ignore malformed heartbeat
       }
-    };
+    }
+    for (const type of ['llm_request', 'llm_response', 'tool_call', 'tool_result', 'compaction', 'inbox_message', 'error']) {
+      es.addEventListener(type, onEvent as EventListener);
+    }
     return () => es.close();
   }, [latestRunId, latestRun?.status]);
 
@@ -86,6 +92,7 @@ export function TicketDetailPage() {
   const refreshAll = () => {
     qc.invalidateQueries({ queryKey: ['ticket', id] });
     qc.invalidateQueries({ queryKey: ['ticket-timeline', id] });
+    qc.invalidateQueries({ queryKey: ['ticket-runs', id] });
     qc.invalidateQueries({ queryKey: ['tickets'] });
   };
 
@@ -184,7 +191,7 @@ export function TicketDetailPage() {
           <Space direction="vertical" size={16} style={{ width: '100%' }}>
             {ticket.handling_mode === 'ai' && ticket.status !== 'closed' && (
               <Card
-                title="技术协助区（Human-in-the-Loop · 提交后唤醒 AI 继续排查）"
+                title="技术协助区"
                 styles={{ header: { background: ticket.status === 'waiting_tech_assist' ? '#f9f0ff' : undefined } }}
               >
                 {ticket.tech_assist_prompt && (

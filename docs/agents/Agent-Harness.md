@@ -133,7 +133,7 @@ type Tool interface {
 | 方法 | 端点（相对 provider 的 `base_url`） | 用途 |
 | --- | --- | --- |
 | `Chat` | `POST /chat/completions` | 对话与工具调用，非流式 |
-| `EmbedMultimodal` | `POST /embeddings` | 文本或图文输入，可传 `dimensions` |
+| `EmbedMultimodal` | `POST /embeddings` | 文本或图文输入，模型与维度只取系统 Embedding 档位 |
 | `Rerank` | `POST /rerank` | 重排，兼容 `relevance_score` 与 `score` 两种返回字段 |
 | `TranscribeAudio` | `POST /audio/transcriptions` | multipart 上传，请求 `verbose_json` |
 | `OCRImage` | `POST /chat/completions` | 带 `image_url` 的视觉识别 |

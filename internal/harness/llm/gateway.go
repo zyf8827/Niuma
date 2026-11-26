@@ -180,7 +180,7 @@ func (g *OpenAICompatGateway) Chat(ctx context.Context, req ChatRequest) (*ChatR
 		return nil, err
 	}
 	if resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("llm provider %s returned %d: %s", prof.Provider, resp.StatusCode, string(respBytes))
+		return nil, fmt.Errorf("llm provider %s returned HTTP %d", prof.Provider, resp.StatusCode)
 	}
 
 	var parsed struct {

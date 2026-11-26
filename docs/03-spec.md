@@ -466,7 +466,6 @@ models:                      # 每项均可留空（inherit），按：Project �
   memory_reflect: null       # 留空继承（默认同 curator）
   vision: null               # 留空继承系统默认
   asr: null
-  embedding: null
   rerank: null
 sandbox:
   image: null                # 留空继承系统默认镜像（mendora-agent-runtime:3.12）
@@ -506,6 +505,8 @@ memory:                      # Agent 私有记忆自学习配置（可按角色�
 ```
 
 ### 8.2 Model Profile（系统级）
+
+所有 Project 共用一个系统级 Embedding 档位。更换模型、维度或供应商地址前，必须通过全量重建切换所有向量索引。
 
 ```yaml
 default_model_profile: strong     # 系统全局统一默认 LLM（各角色未单独指定时生效）

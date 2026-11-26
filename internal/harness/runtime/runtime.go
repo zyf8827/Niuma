@@ -93,14 +93,13 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (*RunResult, error) {
 			return
 		}
 		emitMu.Lock()
+		defer emitMu.Unlock()
 		seq++
-		curSeq := seq
-		emitMu.Unlock()
 		raw, _ := json.Marshal(payload)
 		req.OnEvent(&domain.AgentEvent{
 			ID:        domain.NewID("aevt"),
 			RunID:     req.RunID,
-			Seq:       curSeq,
+			Seq:       seq,
 			Type:      typ,
 			Payload:   raw,
 			CreatedAt: time.Now().UTC(),

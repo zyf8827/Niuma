@@ -70,7 +70,7 @@ func TestTicketAgent_BlocksGuessingThenConfirmsBug(t *testing.T) {
 	_ = st.CreateTicket(ctx, tk)
 
 	orch := NewOrchestrator(st, kb, mem, &scriptedProvider{})
-	run, res, err := orch.RunOnce(ctx, prj, tk, "strong", "ticket.created", "用户反馈导出订单失败", nil)
+	run, res, err := orch.RunOnce(ctx, prj, tk, "strong", "ticket.created", "用户反馈导出订单失败", nil, RunOptions{})
 	if err != nil {
 		t.Fatalf("RunOnce failed: %v", err)
 	}
