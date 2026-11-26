@@ -20,6 +20,7 @@ import {
   message,
 } from 'antd';
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { api } from '../api/client';
 import type { AgentRole, ProjectAgentConfig } from '../types/domain';
 
@@ -173,42 +174,46 @@ export function ProjectsPage() {
                 items={[
                   {
                     key: 'models',
-                    label: '模型分配',
+                    label: '模型选择',
                     children: (
                       <Space direction="vertical" style={{ width: '100%' }} size={16}>
                         <Alert
                           type="info"
                           showIcon
-                          message="每类 Agent 均可留空继承默认，或单独覆写模型档位（Project 角色 > Project 默认 > 系统角色默认 > 系统全局默认）。"
+                          message={
+                            <span>
+                              所有模型与供应商均统一在 <Link to="/system">系统设置 → LLM 供应商与模型</Link> 中维护；此处仅选择本项目各角色使用的模型（留空则继承系统默认）。
+                            </span>
+                          }
                         />
                         <Row gutter={16}>
                           <Col span={8}>
-                            <Form.Item name={['models', 'default']} label="Project 级默认 LLM">
+                            <Form.Item name={['models', 'default']} label="Project 级默认模型">
                               <Select options={profileOptions} />
                             </Form.Item>
                           </Col>
                           <Col span={8}>
-                            <Form.Item name={['models', 'dispatcher']} label="调度 Agent LLM">
+                            <Form.Item name={['models', 'dispatcher']} label="调度 Agent 模型">
                               <Select options={profileOptions} />
                             </Form.Item>
                           </Col>
                           <Col span={8}>
-                            <Form.Item name={['models', 'ticket']} label="工单 Agent LLM">
+                            <Form.Item name={['models', 'ticket']} label="工单 Agent 模型">
                               <Select options={profileOptions} />
                             </Form.Item>
                           </Col>
                           <Col span={8}>
-                            <Form.Item name={['models', 'curator']} label="总结 Agent LLM">
+                            <Form.Item name={['models', 'curator']} label="总结 Agent 模型">
                               <Select options={profileOptions} />
                             </Form.Item>
                           </Col>
                           <Col span={8}>
-                            <Form.Item name={['models', 'memory_reflect']} label="记忆反思 LLM">
+                            <Form.Item name={['models', 'memory_reflect']} label="记忆反思模型">
                               <Select options={profileOptions} />
                             </Form.Item>
                           </Col>
                           <Col span={8}>
-                            <Form.Item name={['models', 'vision']} label="视觉模型 (Vision)">
+                            <Form.Item name={['models', 'vision']} label="视觉理解 (Vision)">
                               <Select options={profileOptions} />
                             </Form.Item>
                           </Col>
@@ -224,6 +229,11 @@ export function ProjectsPage() {
                           </Col>
                           <Col span={8}>
                             <Form.Item name={['models', 'embedding']} label="多模态/文本 Embedding">
+                              <Select options={profileOptions} />
+                            </Form.Item>
+                          </Col>
+                          <Col span={8}>
+                            <Form.Item name={['models', 'rerank']} label="检索重排 (Rerank)">
                               <Select options={profileOptions} />
                             </Form.Item>
                           </Col>

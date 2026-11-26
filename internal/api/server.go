@@ -274,6 +274,29 @@ func (s *Server) handleUpdateAgentConfig(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusBadRequest, "invalid agent config")
 		return
 	}
+	// Enforce: all models are defined centrally in System Settings; projects may only select existing system model profiles.
+	s.cfgMu.RLock()
+	validProfiles := s.cfg.LLM.ModelProfiles
+	s.cfgMu.RUnlock()
+	for field, name := range map[string]string{
+		"default":        cfg.Models.Default,
+		"dispatcher":     cfg.Models.Dispatcher,
+		"ticket":         cfg.Models.Ticket,
+		"curator":        cfg.Models.Curator,
+		"memory_reflect": cfg.Models.MemoryReflect,
+		"vision":         cfg.Models.Vision,
+		"ocr":            cfg.Models.OCR,
+		"asr":            cfg.Models.ASR,
+		"embedding":      cfg.Models.Embedding,
+		"rerank":         cfg.Models.Rerank,
+	} {
+		if name != "" {
+			if _, ok := validProfiles[name]; !ok {
+				writeErr(w, http.StatusBadRequest, "模型 "+field+" 引用了未在系统配置中定义的模型档位: "+name)
+				return
+			}
+		}
+	}
 	p.AgentConfig = cfg
 	p.UpdatedAt = time.Now().UTC()
 	if err := s.store.UpdateProject(r.Context(), p); err != nil {
