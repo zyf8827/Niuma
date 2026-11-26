@@ -231,12 +231,12 @@ stateDiagram-v2
                     + Python: numpy / pandas / scipy / polars / pyarrow / duckdb / orjson / PyYAML / ruamel.yaml / lxml / beautifulsoup4 / sqlparse / sqlglot / chardet / charset-normalizer / matplotlib
                     + Node.js LTS（node / npm / npx / pnpm，挂链 /node_modules）
   - 中文字体与区域：fonts-noto-cjk / fonts-dejavu-core / zh_CN.UTF-8，matplotlib 默认优先 Noto Sans CJK SC 避免中文方框
-挂载：
-  /repos/<name>                只读  ← 工单快照 commit 的 git worktree
-  /attachments                 只读  ← 本工单附件（含解压目录、派生物）
-  /attachments/tech_assist     只读  ← 技术人员在 Web 提交的技术协助文件
-  /kb                          只读  ← 本 project 知识库
-  /workspace                   读写  ← 本工单工作区（磁盘配额监控，默认 5GB）
+挂载（仅 /workspace 可读写，其余根目录与外部文件全部只读）：
+  /workspace                     读写  ← 每个 Agent 独立工作区（可自由读写、写脚本、解压分析）
+  /readonly/repos/<name>         只读  ← 工单快照 commit 的 git worktree（源码只读）
+  /readonly/attachments          只读  ← 本工单附件（含解压目录、派生物与 tech_assist/ 技术协助文件）
+  /readonly/kb                   只读  ← 本 project 公共知识库
+  /readonly/external/<name>      只读  ← 其余所有需 Agent 读取的外部文件统一挂载于此
 网络：none（默认完全断网；绝不依赖运行时联网装包）
 资源：2 CPU、4GB 内存、pids 512（可按 project 配）
 命名：mendora-<project>-<ticket>

@@ -50,10 +50,10 @@ RUN set -eux; \
     ln -sfn /usr/local/lib/node_modules /node_modules; \
     npm cache clean --force && rm -rf /root/.npm /root/.cache /tmp/*
 
-# 非 root 运行身份 10001:10001
+# 非 root 运行身份 10001:10001；仅 /workspace 可读写，所有源码与外部文件统一只读挂载至 /readonly
 RUN groupadd --gid "${APP_GID}" --system agent \
     && useradd --uid "${APP_UID}" --gid "${APP_GID}" --system --create-home --home-dir /home/agent --shell /bin/bash agent \
-    && mkdir -p /workspace /repos /attachments /kb \
+    && mkdir -p /workspace /readonly/repos /readonly/attachments /readonly/kb /readonly/external \
     && chown "${APP_UID}:${APP_GID}" /workspace
 
 COPY requirements.txt /tmp/requirements.txt

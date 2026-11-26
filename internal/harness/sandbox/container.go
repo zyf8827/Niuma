@@ -1,45 +1,89 @@
 package sandbox
 
 import (
-	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"mendora/internal/domain"
 )
 
 const (
+	// WorkspaceDir is the ONLY persistent read-write directory inside the sandbox container.
+	// Each agent instance gets its own isolated host workspace directory mounted here.
+	ContainerWorkspaceDir = "/workspace"
+
+	// ContainerReadOnlyRoot is the single fixed read-only root under which all source code,
+	// attachments, knowledge base, and external read-only files are mounted.
+	ContainerReadOnlyRoot = "/readonly"
+
 	MaxInlineOutputBytes = 16 * 1024
+	MaxInlineOutputLines = 400
 	SpillHeadBytes       = 4 * 1024
 	SpillTailBytes       = 4 * 1024
 )
 
+var (
+	ErrWriteOutsideWorkspace = errors.New("write rejected: agent may only write inside its isolated /workspace directory")
+	ErrInvalidMountName      = errors.New("invalid read-only mount name")
+)
+
+type ReadOnlyMount struct {
+	HostPath string // Absolute host path (file or directory)
+	Name     string // Mounted under /readonly/external/<Name>
+}
+
 type MountSpec struct {
-	ReposDir      string // Host path mounted read-only at /repos
-	AttachDir     string // Host path mounted read-only at /attachments (includes tech_assist/)
-	KBDir         string // Host path mounted read-only at /kb
-	WorkspaceDir  string // Host path mounted read-write at /workspace
+	// Per-agent isolated host workspace -> mounted rw at /workspace
+	WorkspaceDir string
+
+	// All read-only inputs mounted strictly under /readonly/...:ro
+	ReposDir      string          // -> /readonly/repos:ro
+	AttachDir     string          // -> /readonly/attachments:ro (includes tech_assist/)
+	KBDir         string          // -> /readonly/kb:ro
+	ExtraReadOnly []ReadOnlyMount // -> /readonly/external/<Name>:ro
 }
 
 type ContainerSpec struct {
-	ProjectKey   string
-	TicketNumber string
-	Image        string
-	RunAs        string
-	CPUs         int
-	MemoryMB     int
-	Mounts       MountSpec
+	ProjectKey string
+	AgentID    string // Unique per-agent identifier (e.g. ticket number ERP-102 or agent instance ID)
+	Image      string
+	RunAs      string
+	CPUs       int
+	MemoryMB   int
+	Mounts     MountSpec
 }
 
 func (s ContainerSpec) Name() string {
-	return fmt.Sprintf("mendora-%s-%s", s.ProjectKey, s.TicketNumber)
+	return fmt.Sprintf("mendora-%s-%s", s.ProjectKey, s.AgentID)
 }
 
-// BuildRunArgs produces fixed, hardened Docker arguments (network=none, read-only rootfs, non-root, resource caps).
-func BuildRunArgs(s ContainerSpec) []string {
+// ValidateWorkspaceWritePath guarantees that any file write/edit operation stays strictly inside /workspace.
+func ValidateWorkspaceWritePath(containerPath string) (string, error) {
+	cleaned := path.Clean(containerPath)
+	if !strings.HasPrefix(cleaned, "/") {
+		cleaned = path.Clean(path.Join(ContainerWorkspaceDir, cleaned))
+	}
+	if cleaned != ContainerWorkspaceDir && !strings.HasPrefix(cleaned, ContainerWorkspaceDir+"/") {
+		return "", fmt.Errorf("%w: %s", ErrWriteOutsideWorkspace, containerPath)
+	}
+	return cleaned, nil
+}
+
+// BuildRunArgs produces fixed, hardened Docker arguments:
+// - Root filesystem is --read-only; ONLY /workspace is writable (per-agent isolated).
+// - All source code and external files are mounted strictly read-only under /readonly/...
+// - --network=none, non-root 10001:10001, CPU/memory/pids caps.
+func BuildRunArgs(s ContainerSpec) ([]string, error) {
+	if strings.TrimSpace(s.Mounts.WorkspaceDir) == "" {
+		return nil, fmt.Errorf("per-agent WorkspaceDir is required")
+	}
 	img := s.Image
 	if img == "" {
 		img = "mendora-agent-runtime:3.12"
@@ -67,22 +111,30 @@ func BuildRunArgs(s ContainerSpec) []string {
 		"--cpus", fmt.Sprintf("%d", cpus),
 		"--memory", fmt.Sprintf("%dm", mem),
 		"--pids-limit", "512",
-		"-w", "/workspace",
+		"-w", ContainerWorkspaceDir,
+		"-v", s.Mounts.WorkspaceDir + ":" + ContainerWorkspaceDir + ":rw",
 	}
+
 	if s.Mounts.ReposDir != "" {
-		args = append(args, "-v", s.Mounts.ReposDir+":/repos:ro")
+		args = append(args, "-v", s.Mounts.ReposDir+":"+ContainerReadOnlyRoot+"/repos:ro")
 	}
 	if s.Mounts.AttachDir != "" {
-		args = append(args, "-v", s.Mounts.AttachDir+":/attachments:ro")
+		args = append(args, "-v", s.Mounts.AttachDir+":"+ContainerReadOnlyRoot+"/attachments:ro")
 	}
 	if s.Mounts.KBDir != "" {
-		args = append(args, "-v", s.Mounts.KBDir+":/kb:ro")
+		args = append(args, "-v", s.Mounts.KBDir+":"+ContainerReadOnlyRoot+"/kb:ro")
 	}
-	if s.Mounts.WorkspaceDir != "" {
-		args = append(args, "-v", s.Mounts.WorkspaceDir+":/workspace:rw")
+	for _, extra := range s.Mounts.ExtraReadOnly {
+		cleanName := path.Clean("/" + strings.TrimSpace(extra.Name))
+		cleanName = strings.TrimPrefix(cleanName, "/")
+		if cleanName == "" || cleanName == "." || strings.Contains(cleanName, "..") {
+			return nil, fmt.Errorf("%w: %q", ErrInvalidMountName, extra.Name)
+		}
+		args = append(args, "-v", extra.HostPath+":"+ContainerReadOnlyRoot+"/external/"+cleanName+":ro")
 	}
+
 	args = append(args, img, "sleep", "infinity")
-	return args
+	return args, nil
 }
 
 func (m *Manager) StartContainer(ctx context.Context, spec ContainerSpec) error {
@@ -93,14 +145,19 @@ func (m *Manager) StartContainer(ctx context.Context, spec ContainerSpec) error 
 		spec.RunAs = m.cfg.RunAs
 	}
 	if spec.Mounts.WorkspaceDir != "" {
-		_ = os.MkdirAll(spec.Mounts.WorkspaceDir, 0o755)
+		if err := os.MkdirAll(spec.Mounts.WorkspaceDir, 0o755); err != nil {
+			return err
+		}
 	}
-	// If already exists, start it (resume from hibernation)
 	if _, err := runCmd(ctx, "docker", "inspect", spec.Name()); err == nil {
 		_, err = runCmd(ctx, "docker", "start", spec.Name())
 		return err
 	}
-	_, err := runCmd(ctx, "docker", BuildRunArgs(spec)...)
+	args, err := BuildRunArgs(spec)
+	if err != nil {
+		return err
+	}
+	_, err = runCmd(ctx, "docker", args...)
 	return err
 }
 
@@ -114,7 +171,7 @@ func (m *Manager) RemoveContainer(ctx context.Context, name string) error {
 	return err
 }
 
-// Exec runs a bash command inside the sandbox container with timeout and 16KB spill-to-disk truncation.
+// Exec runs a bash command inside the sandbox container with timeout and line/UTF-8 safe truncation.
 func (m *Manager) Exec(ctx context.Context, containerName, hostWorkspaceDir, command string, timeout time.Duration) (string, error) {
 	if timeout <= 0 {
 		timeout = 120 * time.Second
@@ -130,22 +187,95 @@ func (m *Manager) Exec(ctx context.Context, containerName, hostWorkspaceDir, com
 	return truncated, err
 }
 
-// TruncateOrSpill keeps outputs <= 16KB inline; larger outputs are written to /workspace/.out/<id>.txt
-// and replaced with head 4KB + tail 4KB + path hint (03-spec §5.3).
+// TruncateOrSpill follows pi's truncate.ts discipline:
+// - Dual threshold: MaxInlineOutputLines (400 lines) OR MaxInlineOutputBytes (16KB).
+// - Strictly aligns on complete lines and valid UTF-8 boundaries (never splits a CJK rune or mid-line).
+// - Spills full output to /workspace/.out/<id>.txt when truncated.
 func TruncateOrSpill(output, hostWorkspaceDir string) string {
-	b := []byte(output)
-	if len(b) <= MaxInlineOutputBytes {
+	totalBytes := len(output)
+	lines := strings.Split(output, "\n")
+	totalLines := len(lines)
+	if totalBytes <= MaxInlineOutputBytes && totalLines <= MaxInlineOutputLines {
 		return output
 	}
+
 	id := domain.NewID("out") + ".txt"
-	containerPath := "/workspace/.out/" + id
+	containerPath := ContainerWorkspaceDir + "/.out/" + id
 	if hostWorkspaceDir != "" {
 		outDir := filepath.Join(hostWorkspaceDir, ".out")
 		if os.MkdirAll(outDir, 0o755) == nil {
-			_ = os.WriteFile(filepath.Join(outDir, id), b, 0o644)
+			_ = os.WriteFile(filepath.Join(outDir, id), []byte(output), 0o644)
 		}
 	}
-	lines := bytes.Count(b, []byte("\n")) + 1
+
+	head := takeHeadLinesUTF8(lines, SpillHeadBytes)
+	tail := takeTailLinesUTF8(lines, SpillTailBytes)
 	return fmt.Sprintf("%s\n\n... [output truncated: %d bytes / %d lines; full output saved to %s] ...\n\n%s",
-		string(b[:SpillHeadBytes]), len(b), lines, containerPath, string(b[len(b)-SpillTailBytes:]))
+		head, totalBytes, totalLines, containerPath, tail)
+}
+
+func takeHeadLinesUTF8(lines []string, maxBytes int) string {
+	var out []string
+	used := 0
+	for i, line := range lines {
+		add := len(line)
+		if i > 0 {
+			add++
+		}
+		if used+add > maxBytes {
+			if i == 0 {
+				return safeUTF8Prefix(line, maxBytes)
+			}
+			break
+		}
+		out = append(out, line)
+		used += add
+	}
+	return strings.Join(out, "\n")
+}
+
+func takeTailLinesUTF8(lines []string, maxBytes int) string {
+	var rev []string
+	used := 0
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := lines[i]
+		add := len(line)
+		if len(rev) > 0 {
+			add++
+		}
+		if used+add > maxBytes {
+			if len(rev) == 0 {
+				return safeUTF8Suffix(line, maxBytes)
+			}
+			break
+		}
+		rev = append(rev, line)
+		used += add
+	}
+	for i, j := 0, len(rev)-1; i < j; i, j = i+1, j-1 {
+		rev[i], rev[j] = rev[j], rev[i]
+	}
+	return strings.Join(rev, "\n")
+}
+
+func safeUTF8Prefix(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	n := maxBytes
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
+func safeUTF8Suffix(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	start := len(s) - maxBytes
+	for start < len(s) && !utf8.RuneStart(s[start]) {
+		start++
+	}
+	return s[start:]
 }

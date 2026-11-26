@@ -50,10 +50,11 @@ type ChatRequest struct {
 }
 
 type ChatResponse struct {
-	Message   Message
-	TokensIn  int
-	TokensOut int
-	Model     string
+	Message      Message
+	FinishReason string // stop | tool_calls | length | content_filter
+	TokensIn     int
+	TokensOut    int
+	Model        string
 }
 
 // Redactor is a pre-reserved hook for future PII/secret redaction before outbound LLM calls (D26).
@@ -185,7 +186,8 @@ func (g *OpenAICompatGateway) Chat(ctx context.Context, req ChatRequest) (*ChatR
 	var parsed struct {
 		Model   string `json:"model"`
 		Choices []struct {
-			Message Message `json:"message"`
+			Message      Message `json:"message"`
+			FinishReason string  `json:"finish_reason"`
 		} `json:"choices"`
 		Usage struct {
 			PromptTokens     int `json:"prompt_tokens"`
@@ -199,9 +201,10 @@ func (g *OpenAICompatGateway) Chat(ctx context.Context, req ChatRequest) (*ChatR
 		return nil, fmt.Errorf("llm returned zero choices")
 	}
 	return &ChatResponse{
-		Message:   parsed.Choices[0].Message,
-		TokensIn:  parsed.Usage.PromptTokens,
-		TokensOut: parsed.Usage.CompletionTokens,
-		Model:     parsed.Model,
+		Message:      parsed.Choices[0].Message,
+		FinishReason: parsed.Choices[0].FinishReason,
+		TokensIn:     parsed.Usage.PromptTokens,
+		TokensOut:    parsed.Usage.CompletionTokens,
+		Model:        parsed.Model,
 	}, nil
 }

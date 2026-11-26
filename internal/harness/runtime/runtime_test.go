@@ -126,3 +126,51 @@ func TestRunner_YieldsAndEmitsEvents(t *testing.T) {
 		t.Fatalf("expected 4 emitted events, got %d", len(events))
 	}
 }
+
+type lengthThenDoneProvider struct{ calls int }
+
+func (p *lengthThenDoneProvider) Chat(_ context.Context, req llm.ChatRequest) (*llm.ChatResponse, error) {
+	p.calls++
+	if p.calls == 1 {
+		return &llm.ChatResponse{
+			Model:        "fake",
+			FinishReason: "length",
+			Message: llm.Message{
+				Role: "assistant",
+				ToolCalls: []llm.ToolCall{{
+					ID:       "tc_trunc",
+					Type:     "function",
+					Function: llm.ToolCallFunction{Name: "yield_done", Arguments: `{"ok":true`},
+				}},
+			},
+		}, nil
+	}
+	return &llm.ChatResponse{
+		Model:        "fake",
+		FinishReason: "stop",
+		Message:      llm.Message{Role: "assistant", Content: "recovered"},
+	}, nil
+}
+
+func TestRunner_TruncatedLengthAndFollowUpInbox(t *testing.T) {
+	runner := NewRunner(&lengthThenDoneProvider{})
+	inbox := make(chan InboxMessage, 2)
+	inbox <- InboxMessage{Mode: InboxFollowUp, Content: "follow-up question"}
+
+	res, err := runner.Run(context.Background(), RunRequest{
+		RunID:       "run_trunc",
+		ProfileName: "strong",
+		System:      "sys",
+		InitialUser: "start",
+		Tools:       tool.NewRegistry(yieldTool{}),
+		Inbox:       inbox,
+	})
+	if err != nil {
+		t.Fatalf("run failed: %v", err)
+	}
+	// Step 1: length-truncated tool call rejected (did NOT yield!)
+	// Step 2: natural stop triggers follow_up inbox -> Step 3 completes
+	if res.Steps != 3 || res.StopReason != "end_turn" {
+		t.Fatalf("expected 3 steps (trunc reject -> end -> follow_up -> end), got %+v", res)
+	}
+}
