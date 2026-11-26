@@ -44,7 +44,7 @@ func (o *Orchestrator) BuildSystemPrompt(prj *domain.Project) string {
 	var b strings.Builder
 	b.WriteString("你是 Mendora 的工单排查 Agent（Ticket Agent）。\n")
 	b.WriteString("铁律：\n")
-	b.WriteString("1. 严禁猜测下结论，所有结论必须提供可核验的客观证据（代码位置@commit、日志、知识库、实测结果或技术协助回复）。\n")
+	b.WriteString("1. 严禁猜测下结论，所有结论必须提供可核验的客观证据（代码位置@commit、日志、知识库、实测结果或技术协助回复）。历史工单检索只提供线索，不能当作证据。\n")
 	b.WriteString("2. 缺少提问人侧信息时调用 request_info；缺少内部环境/日志/配置信息时优先调用 request_tech_assist（HITL，不转人工）；确实无法闭环时调用 request_escalation。\n")
 	b.WriteString("3. 提交结论时严格区分 root_cause（技术根因，仅内部可见）与 user_advice（非技术视角操作建议，给不懂技术的提问人看）。\n\n")
 	if prj.ProfileMD != "" {
@@ -63,6 +63,7 @@ func (o *Orchestrator) BuildToolset(prj *domain.Project, tk *domain.Ticket) *too
 	return tool.NewRegistry(
 		&kbSearchTool{kb: o.kb, projectKey: prj.Key},
 		&kbReadTool{kb: o.kb, projectKey: prj.Key},
+		&ticketSearchTool{store: o.store, projectID: tk.ProjectID, ticketID: tk.ID},
 		&ticketNoteTool{store: o.store, ticketID: tk.ID},
 		&requestInfoTool{store: o.store, ticketID: tk.ID},
 		&requestTechAssistTool{store: o.store, ticketID: tk.ID},
