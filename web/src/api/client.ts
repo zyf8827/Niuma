@@ -12,6 +12,7 @@ import type {
   ProjectAgentConfig,
   SandboxCheckReport,
   SystemConfigPayload,
+  TechAssistFile,
   Ticket,
   TicketEvent,
   User,
@@ -111,6 +112,29 @@ export const api = {
       method: 'POST',
       body: fd,
     });
+  },
+  listTechAssistFiles: (id: string) =>
+    request<{ items: TechAssistFile[] }>(`/api/v1/tickets/${id}/tech-assist/files`),
+  techAssistFileURL: (id: string, name: string) =>
+    `/api/v1/tickets/${id}/tech-assist/file?name=${encodeURIComponent(name)}`,
+  readTechAssistText: async (id: string, name: string) => {
+    const res = await fetch(`/api/v1/tickets/${id}/tech-assist/file?name=${encodeURIComponent(name)}`, {
+      credentials: 'include',
+      headers: { Range: 'bytes=0-262143' },
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error((data as { error?: string }).error || `请求失败 (${res.status})`);
+    }
+    const contentType = res.headers.get('content-type') ?? '';
+    if (!contentType.startsWith('text/plain')) {
+      throw new Error('该文件不能预览');
+    }
+    const preview = await res.text();
+    const range = res.headers.get('content-range')?.match(/^bytes 0-(\d+)\/(\d+)$/);
+    return range && Number(range[1]) + 1 < Number(range[2])
+      ? `${preview}\n\n（仅显示文件开头的 256 KiB）`
+      : preview;
   },
   markFixed: (id: string, body: { fixed_version: string; fix_ref?: string; note_md?: string; notify_reporter?: boolean }) =>
     request<Ticket>(`/api/v1/tickets/${id}/mark-fixed`, {

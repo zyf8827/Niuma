@@ -37,7 +37,7 @@
 - 根 `README.md` 的状态图用的是 `open`、`waiting_user` 这类名称，与代码常量不一致，以上表为准。
 - `confirmed_issue` 也能用通用的 `close` 动作直接关闭，状态机层不要求 `fixed_version`；只有 `MarkConfirmedIssueFixed` 强制要求。
 - 从 `closed` 重开到 `human_handling` 时同样 `reopened_count+1`。
-- 等待补充、等待技术协助都没有超时流转，只能靠人工操作或 Agent 工具推进。
+- 等待补充可按项目配置超时关单。技术协助在项目配置为 `escalate` 时超时转人工。
 
 ## 2. 工单 Agent（`agents/ticketagent`）
 
@@ -52,12 +52,13 @@
 
 Web 建单、重开、交回 AI 和技术协助回复会将工单变化及时间线任务同时持久化。默认调度器每秒认领，单进程串行执行，运行上限 20 分钟。租约 21 分钟，同工单按顺序认领，旧租约不能确认后来重领的任务。重启后使用工单资料和最近 20 条时间线重新组装上下文。人工接管或工单版本变化会取消旧运行，旧版本无权提交状态变更。
 
-工具集（`BuildToolset`）只有下面 7 个，全部在主机侧执行；文件工具与媒体工具**没有**装进来：
+工具集（`BuildToolset`）包含下面 8 个，全部在主机侧执行；文件工具与媒体工具**没有**装进来：
 
 | 工具 | 权限 | 让出 | 行为 |
 | --- | --- | --- | --- |
 | `kb_search` | 只读 | 否 | 检索公共知识库，默认排除 `deprecated` |
 | `kb_read` | 只读 | 否 | 按路径读完整条目 |
+| `ticket_search` | 只读 | 否 | 按字面关键词检索本项目其他已关闭工单，排除当前工单。默认 5 条、最多 10 条；编号、标题、摘要、结论和解决版本按字段截断。有人工结论时返回人工结论，否则返回 AI 结论摘要。不返回上报人联系方式、完整运行和私有技术材料。结果只是排查线索，不能当作结论证据 |
 | `ticket_note` | 改工单 | 否 | 写 `agent_note` 事件到时间线 |
 | `request_info` | 改工单 | 是 | 迁往 `waiting_info`，写 `agent_report` 事件 |
 | `request_tech_assist` | 改工单 | 是 | 迁往 `waiting_tech_assist`，把问题写进 `tech_assist_prompt`，写 `tech_assist_requested` 事件 |
@@ -70,6 +71,7 @@ Web 建单、重开、交回 AI 和技术协助回复会将工单变化及时间
 - 终结工具直接调 `ticket.Transition`，状态机不允许的迁移会以工具错误的形式返回给模型（例如工单还在 `waiting_info` 时直接 `submit_conclusion`）。
 - `submit_conclusion` 会用结论里的 `category` 覆盖工单的 `category`，模型漏填时会被置空。
 - `profileName`（已解析的模型档位）与证据校验钩子由调用方负责传入；Web 工单 worker 从系统解析档位，并核对结论证据的引用来源及原文。
+- `ticket_search` 的命中只作为排查线索，不能当作 `submit_conclusion` 的证据。Web 工单 worker 的结论证据白名单仍只有知识库条目和当前工单的技术协助回复。
 
 ## 3. 调度 Agent（`agents/dispatcher`）
 
@@ -129,4 +131,5 @@ Web 建单、重开、交回 AI 和技术协助回复会将工单变化及时间
 ## 7. 定时任务（`scheduler`）
 
 - 进程内 ticker 调度器，每个任务一个 goroutine，panic 与错误只打日志。
-- 目前只注册了 `autoclose_answered`：每 10 分钟把 `answered` 超过 **72 小时**的工单关闭（`resolution=auto_closed`）。阈值写死在 `main.go`，不读 Project 的 `lifecycle.answered_autoclose_days`。
+- `autoclose_answered` 每 10 分钟扫描已答复工单。按项目的 `lifecycle.answered_autoclose_days` 判断，默认 3 天。关闭时同事务写入时间线，已确认缺陷保持原状态。
+- `waiting_ticket_timeouts` 每分钟检查等待补充和等待技术协助。等待补充按 `waiting_info_autoclose_hours` 关单。技术协助配置为 `escalate` 时按 `tech_assist_timeout_minutes` 转人工并写入时间线，`remind_only` 的通知尚未接线。

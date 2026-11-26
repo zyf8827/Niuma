@@ -11,9 +11,10 @@
 
 ## 2. 鉴权与会话（`internal/auth`）
 
-- `POST /auth/login` 校验 bcrypt 密码后生成随机 token（32 字节十六进制），存进**进程内存**的会话表，TTL 7 天；重启后所有会话失效。
+- `POST /auth/login` 支持内部账号（bcrypt）以及启用后的 LDAP 账号。两种登录共享会话机制。会话保存在进程内存，TTL 7 天，重启后失效。
+- LDAP 先使用服务账号在 Base DN 下搜索单一匹配，再使用用户凭证绑定。采用 LDAPS 或 StartTLS 并校验服务端证书。LDAP 首次登录建普通账号，与同名内部账号分别存储。
 - Cookie 名 `mendora_session`，带 `HttpOnly`、`SameSite=Lax`、`Path=/`。
-- `RequireAuth` 中间件只判断"会话是否有效"。系统配置写入与重置、私有记忆反思另要求超级管理员。超管可以创建项目与账号、查看用户列表和管理项目成员。其他账号按项目成员关系授权。项目管理员可修改所属项目配置与记忆，研发可处理工单与编辑知识库，只读角色可浏览和导出。
+- 已登录账号可访问所有项目、处理工单与编辑知识库。管理员可创建项目和内部账号、修改后台与 Project 配置，以及管理角色记忆。历史项目管理员、研发和只读角色均获得普通账号的权限。已有成员数据保留，当前授权不读取成员记录。
 - handler 里用 `auth.CurrentUser(r.Context())` 取当前用户；事件里的 actor 记为 `human:<用户名>`。
 - 浏览器跨源写操作由 Go 的 `CrossOriginProtection` 拒绝。开发环境使用 Vite 同源代理。
 
@@ -24,16 +25,15 @@
 | 方法与路径 | 说明 |
 | --- | --- |
 | `GET /healthz` | 存活检查，不需要登录 |
-| `POST /auth/login`、`POST /auth/logout` | 登录、登出，不需要登录 |
+| `GET /auth/login-options` | 无需登录，只返回 LDAP 可用标志和演示账号提示标志 |
+| `POST /auth/login`、`POST /auth/logout` | 登录、登出。登录可传 `source=local\|ldap`，默认 `local` |
 | `POST /webhooks/dingtalk/{project_id}` | 钉钉机器人回调，不需要登录；目前只解析并打日志 |
 | `GET /me` | 当前用户 |
 | `GET /users`、`POST /users` | 超管读取账号列表或创建本地账号，密码只在创建请求中提交 |
-| `GET /projects/{id}/members` | 超管读取项目成员 ID |
-| `PUT /projects/{id}/members/{user_id}` | 超管为已有用户设置成员关系，接收 `{member: true/false}`，成功返回 204 |
 | `GET /projects`、`POST /projects` | 项目列表、创建（key 自动转大写） |
 | `GET /projects/{id}` | 项目详情，附 `resolved_models` |
 | `PUT /projects/{id}/profile` | 更新项目档案 `profile_md` |
-| `PUT /projects/{id}/agent-config` | **整体替换** `agent_config`；模型字段必须是系统已定义的档位名或留空，否则 400 |
+| `PUT /projects/{id}/agent-config` | **整体替换** `agent_config`；模型字段必须是系统已定义的档位名或留空，否则 400。Webhook 地址只写不回显，省略原字段时保留已有值 |
 | `GET`、`PUT /projects/{id}/agent-memory/{role}` | 读取、人工编辑私有记忆（写 Git 提交与变更记录） |
 | `GET /projects/{id}/agent-memory/{role}/changes` | 记忆变更记录 |
 | `POST /projects/{id}/agent-memory/{role}/reflect` | 仅超管。同步反思当前项目最近 20 张工单，成功返回 `200`、`status=completed`、`git_commit` 与 `message`。无样本或记忆并发修改返回 `409` |
@@ -51,12 +51,15 @@
 | `GET /tickets/{id}`、`GET /tickets/{id}/timeline` | 工单详情、时间线 |
 | `POST /tickets/{id}/actions` | `{action, reason}`；`action` 取 `takeover`、`claim`、`close`、`reopen`、`return_to_ai` |
 | `POST /tickets/{id}/tech-assist` | 技术协助回复：`multipart/form-data`（`content_md` 加多个 `files`）或 JSON（`content_md`、`files`）；上传文件以唯一文件名保存到 `<data_dir>/attachments/<工单ID>/tech_assist/`，请求上限 64 MiB。状态与唤醒事件同事务写入 |
+| `GET /tickets/{id}/tech-assist/files` | 已登录即可。列出该工单 `tech_assist/` 下的普通文件，兼容旧文件名与 `file_<唯一ID>_原名`。不含目录、符号链接和其他非普通文件；目录不存在时 `items` 为空 |
+| `GET /tickets/{id}/tech-assist/file?name=` | 已登录即可。按单个文件名读取上述目录中的一个普通文件。txt、text、log、md、markdown、json、yaml、yml、csv、toml、ini、conf、cfg 以 `text/plain` 内联；png、jpeg、gif、webp 以内联光栅图返回。HTML、SVG 及其他类型仅以 `application/octet-stream` 附件下载，并设置 `X-Content-Type-Options: nosniff` 与 `Content-Security-Policy: sandbox`，避免活动内容同源内联。拒绝目录外路径、目录和符号链接。详情页文本预览最多读取前 256 KiB |
 | `POST /tickets/{id}/mark-fixed` | `{fixed_version, fix_ref, note_md, notify_reporter}`；`note_md` 会覆盖人工结论 |
 | `PUT /tickets/{id}/human-conclusion` | 写人工结论 |
 | `GET /tickets/{id}/export` | 流式返回 zip（`ticket.json`、`README.md`、`timeline.jsonl`、`agent/`、`attachments/`） |
 | `GET /tickets/{id}/agent/runs` | 工单的 Agent 运行记录 |
 | `GET /agent-runs/{id}/events` | 运行事件 |
 | `GET /agent-runs/{id}/stream` | SSE，回放已落库事件并订阅实时事件。知识库迁移与工单 Agent 都发布实时事件 |
+| `GET`、`PUT /system/ldap` | 管理员读取或应用 LDAP 设置。绑定密码仅可写，响应只返回是否已设置。保存即时生效，重启后读取启动配置 |
 | `GET`、`PUT /system/config`、`POST /system/config/reset` | 读写、重置系统配置（仅内存） |
 | `GET`、`PUT /system/defaults` | 模型默认档位与沙箱镜像的简版读写 |
 | `POST /system/sandboxes/check` | `{image}` 可选；沙箱环境自检 |
@@ -72,7 +75,7 @@
 
 ## 5. SSE（`api/sse.go`）
 
-`SSEBroker` 按 `run_id` 订阅；事件格式是 `id: <事件ID>`、`event: <类型>`、`data: <JSON>`。每个订阅的缓冲是 32 条，满了直接丢弃。两类 Agent 落库后调用 `Publish`。SSE 支持 `Last-Event-ID`，缓冲缺口从 Store 补齐，并在心跳时重新检查会话与成员权限。
+`SSEBroker` 按 `run_id` 订阅；事件格式是 `id: <事件ID>`、`event: <类型>`、`data: <JSON>`。每个订阅的缓冲是 32 条，满了直接丢弃。两类 Agent 落库后调用 `Publish`。SSE 支持 `Last-Event-ID`，缓冲缺口从 Store 补齐，并在心跳时重新检查会话。
 
 ## 6. Web 前端（`web/`）
 

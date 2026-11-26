@@ -246,6 +246,12 @@ export interface Ticket {
   updated_at: string;
 }
 
+export interface TechAssistFile {
+  name: string;
+  size: number;
+  preview: 'text' | 'image' | 'download';
+}
+
 export interface TicketEvent {
   id: string;
   ticket_id: string;

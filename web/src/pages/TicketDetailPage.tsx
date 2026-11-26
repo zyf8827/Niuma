@@ -33,11 +33,18 @@ import { api } from '../api/client';
 import { HandlingModeTag, IssueKindTag, TicketStatusTag } from '../components/TicketBadges';
 import type { AgentEvent } from '../types/domain';
 
+function formatFileSize(size: number): string {
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
+  return `${(size / 1024 / 1024).toFixed(1)} MB`;
+}
+
 export function TicketDetailPage() {
   const { id = '' } = useParams();
   const qc = useQueryClient();
   const [assistText, setAssistText] = useState('');
   const [assistFiles, setAssistFiles] = useState<UploadFile[]>([]);
+  const [textPreviewName, setTextPreviewName] = useState('');
   const [fixModalOpen, setFixModalOpen] = useState(false);
   const [fixForm] = Form.useForm();
 
@@ -58,6 +65,17 @@ export function TicketDetailPage() {
     queryFn: () => api.listAgentRuns(id),
     refetchInterval: (query) => ticket?.status === 'investigating' || query.state.data?.items?.[0]?.status === 'running' ? 1500 : false,
     enabled: !!id,
+  });
+  const { data: assistFileList, error: assistFileError, isLoading: assistFilesLoading } = useQuery({
+    queryKey: ['ticket-tech-assist-files', id],
+    queryFn: () => api.listTechAssistFiles(id),
+    enabled: !!id,
+  });
+  const textPreviewFile = assistFileList?.items.find((file) => file.name === textPreviewName && file.preview === 'text');
+  const textPreview = useQuery({
+    queryKey: ['ticket-tech-assist-text', id, textPreviewName],
+    queryFn: () => api.readTechAssistText(id, textPreviewName),
+    enabled: !!id && !!textPreviewFile,
   });
 
   const latestRun = runs?.items?.[0];
@@ -93,6 +111,8 @@ export function TicketDetailPage() {
     qc.invalidateQueries({ queryKey: ['ticket', id] });
     qc.invalidateQueries({ queryKey: ['ticket-timeline', id] });
     qc.invalidateQueries({ queryKey: ['ticket-runs', id] });
+    qc.invalidateQueries({ queryKey: ['ticket-tech-assist-files', id] });
+    qc.invalidateQueries({ queryKey: ['ticket-tech-assist-text', id] });
     qc.invalidateQueries({ queryKey: ['tickets'] });
   };
 
@@ -229,6 +249,54 @@ export function TicketDetailPage() {
                 </div>
               </Card>
             )}
+
+            <Card title="技术协助文件">
+              {assistFileError instanceof Error ? (
+                <Typography.Text type="danger">{assistFileError.message}</Typography.Text>
+              ) : assistFilesLoading ? (
+                <Typography.Text type="secondary">正在读取协助文件…</Typography.Text>
+              ) : (assistFileList?.items ?? []).length === 0 ? (
+                <Typography.Text type="secondary">暂无技术协助文件</Typography.Text>
+              ) : (
+                <Space direction="vertical" size={12} style={{ width: '100%' }}>
+                  {assistFileList?.items.map((file) => (
+                    <div key={file.name}>
+                      <Space wrap>
+                        <Typography.Text style={{ wordBreak: 'break-all' }}>{file.name}</Typography.Text>
+                        <Typography.Text type="secondary">{formatFileSize(file.size)}</Typography.Text>
+                        {file.preview === 'text' && (
+                          <Button size="small" onClick={() => setTextPreviewName((current) => (current === file.name ? '' : file.name))}>
+                            {textPreviewName === file.name ? '收起' : '预览'}
+                          </Button>
+                        )}
+                        <Button size="small" icon={<DownloadOutlined />} href={api.techAssistFileURL(id, file.name)} download={file.name}>
+                          下载
+                        </Button>
+                      </Space>
+                      {file.preview === 'image' && (
+                        <img
+                          alt={file.name}
+                          loading="lazy"
+                          src={api.techAssistFileURL(id, file.name)}
+                          style={{ display: 'block', maxWidth: '100%', maxHeight: 360, marginTop: 8, objectFit: 'contain' }}
+                        />
+                      )}
+                      {file.name === textPreviewName && file.preview === 'text' && (
+                        textPreview.isFetching ? (
+                          <Typography.Text type="secondary">正在加载预览…</Typography.Text>
+                        ) : textPreview.error instanceof Error ? (
+                          <Typography.Text type="danger">{textPreview.error.message}</Typography.Text>
+                        ) : (
+                          <pre style={{ fontSize: 12, background: '#fafafa', padding: 8, borderRadius: 6, marginTop: 8, overflowX: 'auto', whiteSpace: 'pre-wrap' }}>
+                            {textPreview.data}
+                          </pre>
+                        )
+                      )}
+                    </div>
+                  ))}
+                </Space>
+              )}
+            </Card>
 
             <Card title="工单时间线">
               <Timeline

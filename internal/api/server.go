@@ -117,6 +117,8 @@ func (s *Server) Router() http.Handler {
 			r.Get("/tickets/{id}/timeline", s.handleListTicketEvents)
 			r.Post("/tickets/{id}/actions", s.handleTicketAction)
 			r.Post("/tickets/{id}/tech-assist", s.handleTechAssistReply)
+			r.Get("/tickets/{id}/tech-assist/files", s.handleListTechAssistFiles)
+			r.Get("/tickets/{id}/tech-assist/file", s.handleGetTechAssistFile)
 			r.Post("/tickets/{id}/mark-fixed", s.handleMarkFixed)
 			r.Put("/tickets/{id}/human-conclusion", s.handlePutHumanConclusion)
 			r.Get("/tickets/{id}/export", s.handleExportTicket)

@@ -630,7 +630,7 @@ max_chars: 4000
 
 ## 10. Web API（摘要）
 
-前缀 `/api/v1`，JSON；认证：登录后 HttpOnly Cookie 会话；权限按角色 + project 成员校验。
+前缀 `/api/v1`，JSON；认证：登录后 HttpOnly Cookie 会话；登录支持内部账号与可选 LDAP。普通账号可访问全部项目，后台与项目配置由管理员修改。
 
 | 资源 | 接口 |
 |------|------|
