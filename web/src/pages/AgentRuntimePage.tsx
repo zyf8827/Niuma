@@ -12,7 +12,7 @@ const statusTone: Record<AgentRuntimeStatus, { label: string; color: string; bg:
   waiting_human: { label: '待技术协助', color: '#531dab', bg: '#f9f0ff', border: '#d3adf7' },
   waiting_info: { label: '待补充', color: '#ad6800', bg: '#fffbe6', border: '#ffe58f' },
   idle: { label: '空闲', color: '#595959', bg: '#fafafa', border: '#d9d9d9' },
-  silenced: { label: '已静默', color: '#a8071a', bg: '#fff1f0', border: '#ffa39e' },
+  silenced: { label: '人工处理', color: '#a8071a', bg: '#fff1f0', border: '#ffa39e' },
   failed: { label: '失败', color: '#a8071a', bg: '#fff2f0', border: '#ffccc7' },
   offline: { label: '未接线', color: '#8c8c8c', bg: '#fafafa', border: '#d9d9d9' },
   standby: { label: '待命', color: '#595959', bg: '#fafafa', border: '#d9d9d9' },
@@ -23,7 +23,7 @@ const kindLabel: Record<AgentRuntimeKind, string> = {
   dingtalk: 'IM 渠道',
   web: '建单入口',
   dispatcher: '调度',
-  ticket: '工单 Agent',
+  ticket: '工单',
   curator: '知识整理',
   memory_reflect: '记忆反思',
   kb_migrator: '知识库迁移',
@@ -171,8 +171,8 @@ function ProjectTopology({ project, onOpen }: { project: AgentRuntimeSnapshot['p
       </div>
       <FlowStem />
       <div style={{ borderTop: `2px solid ${linkColor}`, paddingTop: 16, display: 'flex', flexDirection: 'column', gap: 16 }}>
-        <AgentGrid title="工单 Agent" nodes={tickets} empty="没有未关闭的工单" onOpen={onOpen} />
-        <AgentGrid title="其他执行 Agent" nodes={others} onOpen={onOpen} />
+        <AgentGrid title="工单处理" nodes={tickets} empty="当前没有活跃的工单 Agent" onOpen={onOpen} />
+        <AgentGrid title="后台任务" nodes={others} onOpen={onOpen} />
       </div>
     </Card>
   );
@@ -183,7 +183,6 @@ export function AgentRuntimePage() {
   const { data, isLoading, isError, error, dataUpdatedAt } = useQuery({
     queryKey: ['agent-runtime'],
     queryFn: api.agentRuntime,
-    refetchInterval: 4000,
   });
 
   if (isLoading) {
@@ -194,7 +193,7 @@ export function AgentRuntimePage() {
     );
   }
   if (isError || !data) {
-    return <Alert type="error" showIcon message={error instanceof Error ? error.message : '无法读取 Agent 运行状态'} />;
+    return <Alert type="error" showIcon message={error instanceof Error ? error.message : '无法读取运行状态'} />;
   }
 
   const summary = data.summary;
@@ -206,7 +205,6 @@ export function AgentRuntimePage() {
     { label: '排队', value: summary.queued, color: '#2f54eb' },
     { label: '待技术协助', value: summary.waiting_human, color: '#722ed1' },
     { label: '待补充', value: summary.waiting_info, color: '#d48806' },
-    { label: '已静默', value: summary.silenced, color: '#cf1322' },
     { label: '失败', value: summary.failed, color: '#cf1322' },
   ];
 
@@ -215,13 +213,13 @@ export function AgentRuntimePage() {
       <div style={{ display: 'flex', justifyContent: 'space-between', gap: 16, alignItems: 'flex-end', flexWrap: 'wrap' }}>
         <div>
           <Typography.Title level={4} style={{ margin: 0 }}>
-            Agent 运行
+            运行状态
           </Typography.Title>
           <Typography.Text type="secondary">
-            每个项目从 IM 渠道进入调度 Agent，再分到工单 Agent 和其他执行 Agent。工单卡片对应当前未关闭工单。
+            查看各项目的工单处理与后台任务运行状态
           </Typography.Text>
         </div>
-        <Typography.Text type="secondary">每 4 秒刷新{refreshed ? ` · ${refreshed}` : ''}</Typography.Text>
+        <Typography.Text type="secondary">实时更新{refreshed ? ` · ${refreshed}` : ''}</Typography.Text>
       </div>
 
       <Row gutter={[12, 12]}>

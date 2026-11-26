@@ -19,11 +19,21 @@ export interface User {
   role: UserRole;
   dingtalk_user_id?: string;
   active: boolean;
+  created_at?: string;
+  updated_at?: string;
 }
 
 export type NewUserInput = Pick<User, 'username' | 'display_name' | 'role' | 'dingtalk_user_id'> & {
   password: string;
 };
+
+export interface UpdateUserInput {
+  display_name?: string;
+  role?: UserRole;
+  dingtalk_user_id?: string;
+  active?: boolean;
+  password?: string;
+}
 
 export type AgentRole = 'dispatcher' | 'ticket' | 'curator' | 'memory_reflect' | 'kb_migrator';
 
@@ -95,15 +105,75 @@ export interface ProjectAgentConfig {
     issue_confirmed_webhook_url?: string;
     notify_emails?: string;
   };
+  external_sources?: ExternalSourceConfig[];
+}
+
+export interface ExternalSourceConfig {
+  id: string;
+  kind: 'mcp' | 'sql' | 'dingtalk_doc';
+  name: string;
+  description?: string;
+  enabled: boolean;
+  endpoint?: string;
+  dsn?: string;
+  has_dsn?: boolean;
+  headers?: Record<string, string>;
+  has_headers?: boolean;
+  allow_tools?: string[];
+  allow_tables?: string[];
+  max_rows?: number;
+  timeout_sec?: number;
+  config_dir?: string;
+  space_id?: string;
+}
+
+export type ModelKind = 'llm' | 'vision' | 'ocr' | 'asr' | 'embedding' | 'rerank';
+
+export interface ProviderConfig {
+  name?: string;
+  base_url: string;
+  api_key_env?: string;
+  api_key?: string;
+  has_api_key?: boolean;
+}
+
+export interface ModelProfile {
+  kind: ModelKind;
+  provider: string;
+  model: string;
+  max_context?: number;
+  supports_vision?: boolean;
+  dims?: number;
+  params?: Record<string, unknown>;
+  fallback?: string[];
+}
+
+export interface ModelTestRequest {
+  provider_key: string;
+  provider?: ProviderConfig;
+  profile: ModelProfile;
+}
+
+export interface ModelTestResponse {
+  ok: boolean;
+  latency_ms: number;
+  model?: string;
+  message?: string;
+  error?: string;
 }
 
 export interface SystemConfigPayload {
+  server: {
+    public_base_url: string;
+  };
   llm: {
     default_model_profile: string;
     role_default_profiles: Record<string, string>;
-    providers: Record<string, { base_url: string; api_key_env: string }>;
-    model_profiles: Record<string, { provider: string; model: string; max_context?: number; dims?: number; fallback?: string[] }>;
+    providers: Record<string, ProviderConfig>;
+    model_profiles: Record<string, ModelProfile>;
   };
+  embedding_changed?: boolean;
+  warnings?: string[];
   media: {
     auto_preprocess_enabled: boolean;
     image_vlm_desc_enabled: boolean;
@@ -127,6 +197,7 @@ export interface SystemConfigPayload {
     max_global_concurrent_agents: number;
   };
   channel: {
+    dws_config_dir?: string;
     dingtalk_poll_interval_sec: number;
     mention_immediate_pull_timeout_sec: number;
     unattributed_retention_days: number;
@@ -170,6 +241,33 @@ export interface Project {
   status: string;
   created_at: string;
   updated_at: string;
+}
+
+export type RepoAuthType = 'none' | 'http_basic' | 'token';
+
+export interface ProjectRepo {
+  id: string;
+  project_id: string;
+  name: string;
+  description: string;
+  url: string;
+  prod_branch: string;
+  auth_type: RepoAuthType;
+  username?: string;
+  has_secret: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ProjectRepoInput {
+  name: string;
+  description?: string;
+  url: string;
+  prod_branch?: string;
+  auth_type: RepoAuthType;
+  username?: string;
+  secret?: string;
+  clear_secret?: boolean;
 }
 
 export type TicketStatus =
@@ -235,6 +333,7 @@ export interface Ticket {
   fix_ref?: string;
   fixed_at?: string;
   fixed_by?: string;
+  conversation_id?: string;
   reporter_name: string;
   assignee_name?: string;
   ai_conclusion?: Conclusion;

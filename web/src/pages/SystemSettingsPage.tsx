@@ -1,11 +1,15 @@
 import {
+  ApiOutlined,
   CheckCircleOutlined,
   CloseCircleOutlined,
+  CopyOutlined,
   DeleteOutlined,
+  EditOutlined,
   PlusOutlined,
   ReloadOutlined,
   SafetyCertificateOutlined,
   SaveOutlined,
+  ThunderboltOutlined,
 } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -14,11 +18,15 @@ import {
   Card,
   Col,
   Descriptions,
+  Drawer,
+  Dropdown,
   Form,
   Input,
   InputNumber,
+  Modal,
   Popconfirm,
   Row,
+  Segmented,
   Select,
   Space,
   Switch,
@@ -30,16 +38,125 @@ import {
 } from 'antd';
 import { useEffect, useState } from 'react';
 import { api } from '../api/client';
+import { AccountsPanel } from '../components/AccountsPanel';
+import { CodeEditor } from '../components/CodeEditor';
 import { LDAPSettingsButton } from '../components/LDAPSettingsButton';
-import type { SandboxCheckReport, SystemConfigPayload } from '../types/domain';
+import type {
+  ModelKind,
+  ModelProfile,
+  ModelTestResponse,
+  SandboxCheckReport,
+  SystemConfigPayload,
+} from '../types/domain';
+
+interface ProviderRow {
+  key: string;
+  name: string;
+  base_url: string;
+  api_key_env: string;
+  api_key: string;
+  has_api_key: boolean;
+}
+
+interface ProfileRow {
+  key: string;
+  kind: ModelKind;
+  provider: string;
+  model: string;
+  max_context?: number;
+  supports_vision?: boolean;
+  dims?: number;
+  params?: Record<string, unknown>;
+}
+
+const PROVIDER_PRESETS: Array<{ key: string; name: string; base_url: string; api_key_env: string }> = [
+  { key: 'dashscope', name: '阿里云百炼 (DashScope)', base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1', api_key_env: 'DASHSCOPE_API_KEY' },
+  { key: 'deepseek', name: 'DeepSeek', base_url: 'https://api.deepseek.com/v1', api_key_env: 'DEEPSEEK_API_KEY' },
+  { key: 'glm_coding', name: '智谱 GLM Coding Plan', base_url: 'https://open.bigmodel.cn/api/coding/paas/v4', api_key_env: 'GLM_API_KEY' },
+  { key: 'mimo', name: '小米 MiMo', base_url: 'https://api.xiaomimimo.com/v1', api_key_env: 'MIMO_API_KEY' },
+  { key: 'kimi', name: 'Kimi (Moonshot)', base_url: 'https://api.moonshot.cn/v1', api_key_env: 'MOONSHOT_API_KEY' },
+];
+
+const MODEL_KIND_META: Array<{ kind: ModelKind; label: string; hint: string }> = [
+  { kind: 'llm', label: '对话大模型', hint: '用于调度、工单排查、知识总结与记忆反思，默认支持多模态视觉理解。' },
+  { kind: 'vision', label: '视觉理解', hint: '可选。未配置时默认直接使用主对话大模型。' },
+  { kind: 'ocr', label: 'OCR 识别', hint: '可选。未配置时默认使用内置离线 OCR。' },
+  { kind: 'asr', label: '语音转写', hint: '可选。未配置时不启用语音转写。' },
+  { kind: 'embedding', label: '向量嵌入', hint: '可选。未配置时默认不启用向量召回，仅使用词法检索。' },
+  { kind: 'rerank', label: '检索重排', hint: '可选。未配置时不做检索重排。' },
+];
+
+const PARAM_PRESETS: Array<{ key: string; label: string; value: Record<string, unknown> }> = [
+  {
+    key: 'qwen_thinking',
+    label: '阿里云百炼 · Qwen 思考模式',
+    value: { enable_thinking: true, thinking_budget: 8192, temperature: 0.6 },
+  },
+  {
+    key: 'deepseek_glm_thinking',
+    label: 'DeepSeek / 智谱 GLM · 思考模式',
+    value: { thinking: { type: 'enabled' }, reasoning_effort: 'high' },
+  },
+  {
+    key: 'openai_reasoning',
+    label: 'OpenAI / 通用 · 推理深度',
+    value: { reasoning_effort: 'medium' },
+  },
+  {
+    key: 'vllm_thinking',
+    label: 'vLLM / SGLang · 思考开关',
+    value: { chat_template_kwargs: { enable_thinking: true }, temperature: 0.6, top_p: 0.95 },
+  },
+  {
+    key: 'low_temp',
+    label: '稳健排查（低随机性）',
+    value: { temperature: 0.2, top_p: 0.9 },
+  },
+];
+
+function formatParamsJSON(params?: Record<string, unknown>): string {
+  if (!params || Object.keys(params).length === 0) return '{}';
+  return JSON.stringify(params, null, 2);
+}
+
+function parseParamsJSON(raw: string): { ok: true; value?: Record<string, unknown> } | { ok: false; error: string } {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === '{}') return { ok: true, value: undefined };
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ok: false, error: '请求参数必须是一个 JSON 对象，例如 {"temperature": 0.2}' };
+    }
+    return { ok: true, value: parsed as Record<string, unknown> };
+  } catch (e) {
+    return { ok: false, error: `JSON 格式错误：${e instanceof Error ? e.message : String(e)}` };
+  }
+}
 
 export function SystemSettingsPage() {
   const qc = useQueryClient();
   const { data, isLoading } = useQuery({ queryKey: ['system-config'], queryFn: api.getSystemConfig });
   const [form] = Form.useForm();
   const [checkReport, setCheckReport] = useState<SandboxCheckReport | null>(null);
-  const [providers, setProviders] = useState<Array<{ key: string; base_url: string; api_key_env: string }>>([]);
-  const [profiles, setProfiles] = useState<Array<{ key: string; provider: string; model: string; max_context: number }>>([]);
+  const [providers, setProviders] = useState<ProviderRow[]>([]);
+  const [profiles, setProfiles] = useState<ProfileRow[]>([]);
+  const [activeKind, setActiveKind] = useState<ModelKind>('llm');
+
+  // Model Drawer editor state
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [editingIdx, setEditingIdx] = useState<number | null>(null);
+  const [draft, setDraft] = useState<ProfileRow>({
+    key: '',
+    kind: 'llm',
+    provider: 'dashscope',
+    model: '',
+    max_context: 128000,
+    supports_vision: true,
+  });
+  const [draftParamsText, setDraftParamsText] = useState('{}');
+  const [draftParamsErr, setDraftParamsErr] = useState<string | null>(null);
+  const [drawerTestRes, setDrawerTestRes] = useState<ModelTestResponse | null>(null);
+  const [testingRowIdx, setTestingRowIdx] = useState<number | null>(null);
 
   useEffect(() => {
     if (!data) return;
@@ -54,6 +171,7 @@ export function SystemSettingsPage() {
       role_asr: data.llm.role_default_profiles?.asr ?? '',
       role_embedding: data.llm.role_default_profiles?.embedding ?? '',
       role_rerank: data.llm.role_default_profiles?.rerank ?? '',
+      server: { public_base_url: data.server?.public_base_url ?? '' },
       media: data.media,
       sandbox: data.sandbox,
       channel: data.channel,
@@ -61,78 +179,155 @@ export function SystemSettingsPage() {
       notify: data.notify,
       retention: data.retention,
     });
-    setProviders(Object.entries(data.llm.providers ?? {}).map(([key, v]) => ({ key, ...v })));
+    setProviders(
+      Object.entries(data.llm.providers ?? {}).map(([key, v]) => ({
+        key,
+        name: v.name ?? '',
+        base_url: v.base_url ?? '',
+        api_key_env: v.api_key_env ?? '',
+        api_key: '',
+        has_api_key: Boolean(v.has_api_key),
+      })),
+    );
     setProfiles(
       Object.entries(data.llm.model_profiles ?? {}).map(([key, v]) => ({
         key,
+        kind: (v.kind || 'llm') as ModelKind,
         provider: v.provider,
         model: v.model,
-        max_context: v.max_context ?? 128000,
+        max_context: v.max_context ?? (v.kind === 'llm' || !v.kind ? 128000 : undefined),
+        supports_vision: v.supports_vision ?? true,
+        dims: v.dims,
+        params: v.params,
       })),
     );
   }, [data, form]);
 
-  const embeddingProfile = data?.llm.role_default_profiles?.embedding;
-  const embeddingProvider = embeddingProfile ? data?.llm.model_profiles[embeddingProfile]?.provider : undefined;
+  const toModelProfile = (p: ProfileRow): ModelProfile => {
+    const base = data?.llm.model_profiles[p.key.trim()];
+    const next: ModelProfile = {
+      ...(base?.fallback ? { fallback: base.fallback } : {}),
+      kind: p.kind,
+      provider: p.provider.trim(),
+      model: p.model.trim(),
+    };
+    if (p.kind === 'llm') {
+      next.max_context = Number(p.max_context) || 128000;
+      next.supports_vision = p.supports_vision ?? true;
+    } else if (p.kind === 'embedding') {
+      if (p.dims && p.dims > 0) next.dims = Number(p.dims);
+    } else if (p.max_context && p.max_context > 0) {
+      next.max_context = Number(p.max_context);
+    }
+    if (p.params && Object.keys(p.params).length > 0) {
+      next.params = p.params;
+    }
+    return next;
+  };
+
+  const buildPayload = async (): Promise<Partial<SystemConfigPayload>> => {
+    const v = await form.validateFields();
+    const provMap: SystemConfigPayload['llm']['providers'] = {};
+    for (const p of providers) {
+      const k = p.key.trim();
+      if (!k) continue;
+      provMap[k] = {
+        name: p.name.trim(),
+        base_url: p.base_url.trim(),
+        api_key_env: p.api_key_env.trim(),
+        ...(p.api_key.trim() ? { api_key: p.api_key.trim() } : {}),
+      };
+    }
+    const profMap: Record<string, ModelProfile> = {};
+    for (const p of profiles) {
+      const k = p.key.trim();
+      if (!k) continue;
+      profMap[k] = toModelProfile(p);
+    }
+    return {
+      server: { public_base_url: (v.server?.public_base_url ?? '').trim() },
+      llm: {
+        default_model_profile: v.llm_default ?? '',
+        role_default_profiles: {
+          dispatcher: v.role_dispatcher ?? '',
+          ticket: v.role_ticket ?? '',
+          curator: v.role_curator ?? '',
+          memory_reflect: v.role_memory_reflect ?? '',
+          vision: v.role_vision ?? '',
+          ocr: v.role_ocr ?? '',
+          asr: v.role_asr ?? '',
+          embedding: v.role_embedding ?? '',
+          rerank: v.role_rerank ?? '',
+        },
+        providers: provMap,
+        model_profiles: profMap,
+      },
+      media: v.media,
+      sandbox: v.sandbox,
+      channel: v.channel,
+      harness: v.harness,
+      notify: v.notify,
+      retention: v.retention,
+    };
+  };
+
+  const isEmbeddingChanged = (nextLLM: NonNullable<Partial<SystemConfigPayload>['llm']>): boolean => {
+    if (!data) return false;
+    const prevName = (data.llm.role_default_profiles?.embedding ?? '').trim();
+    const nextName = (nextLLM.role_default_profiles?.embedding ?? '').trim();
+    if (prevName !== nextName) return true;
+    if (!prevName) return false;
+    const prevProf = data.llm.model_profiles[prevName];
+    const nextProf = nextLLM.model_profiles[nextName];
+    if (!prevProf || !nextProf) return true;
+    return (
+      prevProf.provider !== nextProf.provider ||
+      prevProf.model !== nextProf.model ||
+      (prevProf.dims ?? 0) !== (nextProf.dims ?? 0) ||
+      (data.llm.providers[prevProf.provider]?.base_url ?? '') !== (nextLLM.providers[nextProf.provider]?.base_url ?? '')
+    );
+  };
 
   const saveMut = useMutation({
-    mutationFn: async () => {
-      const v = await form.validateFields();
-      const provMap: SystemConfigPayload['llm']['providers'] = {};
-      for (const p of providers) {
-        if (p.key.trim()) provMap[p.key.trim()] = { base_url: p.base_url.trim(), api_key_env: p.api_key_env.trim() };
+    mutationFn: (payload: Partial<SystemConfigPayload>) => api.updateSystemConfig(payload),
+    onSuccess: (res) => {
+      message.success('系统配置已保存');
+      if (res.warnings && res.warnings.length > 0) {
+        message.warning(res.warnings.join('；'), 6);
       }
-      const profMap: SystemConfigPayload['llm']['model_profiles'] = {};
-      for (const p of profiles) {
-        if (p.key.trim()) {
-          profMap[p.key.trim()] = {
-            ...data?.llm.model_profiles[p.key.trim()],
-            provider: p.provider.trim(),
-            model: p.model.trim(),
-            max_context: Number(p.max_context) || 128000,
-          };
-        }
-      }
-      return api.updateSystemConfig({
-        llm: {
-          default_model_profile: v.llm_default,
-          role_default_profiles: {
-            dispatcher: v.role_dispatcher ?? '',
-            ticket: v.role_ticket ?? '',
-            curator: v.role_curator ?? '',
-            memory_reflect: v.role_memory_reflect ?? '',
-            vision: v.role_vision ?? '',
-            ocr: v.role_ocr ?? '',
-            asr: v.role_asr ?? '',
-            embedding: v.role_embedding ?? '',
-            rerank: v.role_rerank ?? '',
-          },
-          providers: provMap,
-          model_profiles: profMap,
-        },
-        media: v.media,
-        sandbox: v.sandbox,
-        channel: v.channel,
-        harness: v.harness,
-        notify: v.notify,
-        retention: v.retention,
-      });
-    },
-    onSuccess: () => {
-      message.success('系统配置已保存并立即生效');
       qc.invalidateQueries({ queryKey: ['system-config'] });
       qc.invalidateQueries({ queryKey: ['system-defaults'] });
     },
     onError: (e: Error) => message.error(e.message),
   });
 
+  const handleSave = async () => {
+    try {
+      const payload = await buildPayload();
+      if (payload.llm && isEmbeddingChanged(payload.llm)) {
+        Modal.confirm({
+          title: '确认修改向量嵌入模型？',
+          content: '修改或清空全局向量嵌入模型后，已有向量索引将失效并需要重新构建。确认保存此变更吗？',
+          okText: '确认保存',
+          cancelText: '取消',
+          onOk: () => saveMut.mutate(payload),
+        });
+        return;
+      }
+      saveMut.mutate(payload);
+    } catch {
+      // form validation error already displayed
+    }
+  };
+
   const resetMut = useMutation({
     mutationFn: api.resetSystemConfig,
     onSuccess: () => {
-      message.success('已恢复常规系统配置的推荐默认值');
+      message.success('已恢复默认配置');
       qc.invalidateQueries({ queryKey: ['system-config'] });
       qc.invalidateQueries({ queryKey: ['system-defaults'] });
     },
+    onError: (e: Error) => message.error(e.message),
   });
 
   const checkMut = useMutation({
@@ -141,590 +336,961 @@ export function SystemSettingsPage() {
     onError: (e: Error) => message.error(e.message),
   });
 
-  const profileOpts = profiles
-    .filter((p) => p.key.trim())
-    .map((p) => ({ value: p.key, label: `${p.key} (${p.provider} / ${p.model})` }));
-  const optionalProfileOpts = [{ value: '', label: '继承全局统一默认 LLM' }, ...profileOpts];
+  const runConnectivityTest = async (row: ProfileRow) => {
+    const prov = providers.find((p) => p.key.trim() === row.provider.trim());
+    return api.testModel({
+      provider_key: row.provider.trim(),
+      provider: prov
+        ? {
+            name: prov.name.trim(),
+            base_url: prov.base_url.trim(),
+            api_key_env: prov.api_key_env.trim(),
+            ...(prov.api_key.trim() ? { api_key: prov.api_key.trim() } : {}),
+          }
+        : undefined,
+      profile: toModelProfile(row),
+    });
+  };
+
+  const drawerTestMut = useMutation({
+    mutationFn: async () => {
+      const parsed = parseParamsJSON(draftParamsText);
+      if (!parsed.ok) {
+        setDraftParamsErr(parsed.error);
+        throw new Error(parsed.error);
+      }
+      setDraftParamsErr(null);
+      return runConnectivityTest({ ...draft, params: parsed.value });
+    },
+    onSuccess: (res) => setDrawerTestRes(res),
+    onError: (e: Error) => setDrawerTestRes({ ok: false, latency_ms: 0, error: e.message }),
+  });
+
+  const handleRowTest = async (row: ProfileRow, idx: number) => {
+    setTestingRowIdx(idx);
+    try {
+      const res = await runConnectivityTest(row);
+      if (res.ok) {
+        message.success(`${row.key} 连通正常（${res.latency_ms}ms）：${res.message || res.model}`);
+      } else {
+        message.error(`${row.key} 测试失败（${res.latency_ms}ms）：${res.error}`);
+      }
+    } catch (e) {
+      message.error(e instanceof Error ? e.message : '测试失败');
+    } finally {
+      setTestingRowIdx(null);
+    }
+  };
+
+  const openAddDrawer = (kind: ModelKind) => {
+    const defaultProvider = providers[0]?.key || 'dashscope';
+    const seq = profiles.filter((p) => p.kind === kind).length + 1;
+    const next: ProfileRow = {
+      key: `${kind}_${seq}`,
+      kind,
+      provider: defaultProvider,
+      model: '',
+      ...(kind === 'llm' ? { max_context: 128000, supports_vision: true } : {}),
+      ...(kind === 'embedding' ? { dims: 1024 } : {}),
+    };
+    setEditingIdx(null);
+    setDraft(next);
+    setDraftParamsText('{}');
+    setDraftParamsErr(null);
+    setDrawerTestRes(null);
+    setDrawerOpen(true);
+  };
+
+  const openEditDrawer = (row: ProfileRow, idx: number) => {
+    setEditingIdx(idx);
+    setDraft({ ...row });
+    setDraftParamsText(formatParamsJSON(row.params));
+    setDraftParamsErr(null);
+    setDrawerTestRes(null);
+    setDrawerOpen(true);
+  };
+
+  const duplicateProfile = (row: ProfileRow) => {
+    const copyKey = `${row.key}_copy`;
+    setProfiles((arr) => [...arr, { ...row, key: copyKey, params: row.params ? { ...row.params } : undefined }]);
+    message.success(`已复制为 ${copyKey}`);
+  };
+
+  const commitDrawer = () => {
+    const trimmedKey = draft.key.trim();
+    if (!trimmedKey) {
+      message.error('请填写配置名');
+      return;
+    }
+    if (!draft.model.trim()) {
+      message.error('请填写模型 ID');
+      return;
+    }
+    const duplicate = profiles.some((p, idx) => idx !== editingIdx && p.key.trim() === trimmedKey);
+    if (duplicate) {
+      message.error(`配置名 ${trimmedKey} 已存在`);
+      return;
+    }
+    const parsed = parseParamsJSON(draftParamsText);
+    if (!parsed.ok) {
+      setDraftParamsErr(parsed.error);
+      return;
+    }
+    const saved: ProfileRow = {
+      ...draft,
+      key: trimmedKey,
+      model: draft.model.trim(),
+      params: parsed.value,
+    };
+    if (editingIdx === null) {
+      setProfiles((arr) => [...arr, saved]);
+    } else {
+      setProfiles((arr) => arr.map((item, idx) => (idx === editingIdx ? saved : item)));
+    }
+    setActiveKind(saved.kind);
+    setDrawerOpen(false);
+    message.info('已更新模型配置，请点击右上角「保存配置」生效');
+  };
+
+  const optionsForKind = (kind: ModelKind, includeVisionLLM = false) =>
+    profiles
+      .filter((p) => p.key.trim() && (p.kind === kind || (includeVisionLLM && p.kind === 'llm' && (p.supports_vision ?? true))))
+      .map((p) => ({ value: p.key, label: `${p.key} (${p.provider} / ${p.model || '未填模型'})` }));
+
+  const llmOpts = optionsForKind('llm');
+  const llmOptionalOpts = [{ value: '', label: '继承全局默认对话模型' }, ...llmOpts];
+  const visionOpts = [{ value: '', label: '默认使用主对话模型' }, ...optionsForKind('vision', true)];
+  const ocrOpts = [{ value: '', label: '默认使用内置 OCR' }, ...optionsForKind('ocr')];
+  const asrOpts = [{ value: '', label: '不配置（未启用）' }, ...optionsForKind('asr')];
+  const embeddingOpts = [{ value: '', label: '不配置（不走向量召回）' }, ...optionsForKind('embedding')];
+  const rerankOpts = [{ value: '', label: '不配置（不做重排）' }, ...optionsForKind('rerank')];
+
+  const addPresetProvider = (presetKey: string) => {
+    const preset = PROVIDER_PRESETS.find((p) => p.key === presetKey);
+    if (!preset) {
+      setProviders((arr) => [...arr, { key: 'custom_provider', name: '自定义供应商', base_url: 'https://', api_key_env: '', api_key: '', has_api_key: false }]);
+      return;
+    }
+    if (providers.some((p) => p.key === preset.key)) {
+      message.info(`供应商 ${preset.name} 已存在`);
+      return;
+    }
+    setProviders((arr) => [...arr, { ...preset, api_key: '', has_api_key: false }]);
+  };
+
+  const indexedProfiles = profiles
+    .map((row, idx) => ({ row, idx }))
+    .filter(({ row }) => row.kind === activeKind);
+
+  const currentKindMeta = MODEL_KIND_META.find((m) => m.kind === activeKind)!;
 
   if (isLoading) return <Card loading />;
 
   return (
-    <Card
-      title="系统配置中心"
-      extra={
-        <Space>
-          <LDAPSettingsButton />
-          <Popconfirm title="确定将常规系统配置恢复为推荐默认值吗？" onConfirm={() => resetMut.mutate()}>
-            <Button icon={<ReloadOutlined />} loading={resetMut.isPending}>
-              恢复推荐默认值
+    <>
+      <Card
+        title="系统设置"
+        extra={
+          <Space>
+            <LDAPSettingsButton />
+            <Popconfirm title="确定将系统配置恢复为默认值吗？" onConfirm={() => resetMut.mutate()}>
+              <Button icon={<ReloadOutlined />} loading={resetMut.isPending}>
+                恢复默认
+              </Button>
+            </Popconfirm>
+            <Button type="primary" icon={<SaveOutlined />} loading={saveMut.isPending} onClick={handleSave}>
+              保存配置
             </Button>
-          </Popconfirm>
-          <Button type="primary" icon={<SaveOutlined />} loading={saveMut.isPending} onClick={() => saveMut.mutate()}>
-            保存全部配置
-          </Button>
-        </Space>
-      }
-    >
-      <Form form={form} layout="vertical">
-        <Tabs
-          items={[
-            {
-              key: 'llm',
-              label: 'LLM 供应商与模型',
-              children: (
-                <Space direction="vertical" size={16} style={{ width: '100%' }}>
-                  <Alert
-                    type="info"
-                    showIcon
-                    message="四级继承顺序：Project 角色覆写 > Project 默认 > 系统角色默认 > 系统全局统一默认。任一角色留空即自动继承上一级。"
-                  />
+          </Space>
+        }
+      >
+        <Form form={form} layout="vertical">
+          <Tabs
+            items={[
+              {
+                key: 'llm',
+                label: '模型配置',
+                children: (
+                  <Space direction="vertical" size={16} style={{ width: '100%' }}>
+                    <Card
+                      size="small"
+                      title="模型供应商"
+                      extra={
+                        <Dropdown
+                          menu={{
+                            items: [
+                              ...PROVIDER_PRESETS.map((p) => ({
+                                key: p.key,
+                                label: p.name,
+                                onClick: () => addPresetProvider(p.key),
+                              })),
+                              { type: 'divider' },
+                              {
+                                key: 'custom',
+                                label: '自定义 OpenAI 兼容供应商',
+                                onClick: () => addPresetProvider('custom'),
+                              },
+                            ],
+                          }}
+                        >
+                          <Button size="small" icon={<PlusOutlined />}>
+                            添加供应商
+                          </Button>
+                        </Dropdown>
+                      }
+                    >
+                      <Table
+                        size="small"
+                        pagination={false}
+                        rowKey={(_, i) => String(i)}
+                        dataSource={providers}
+                        columns={[
+                          {
+                            title: '标识',
+                            width: 120,
+                            render: (_, r, i) => (
+                              <Input
+                                value={r.key}
+                                onChange={(e) => setProviders((arr) => arr.map((x, idx) => (idx === i ? { ...x, key: e.target.value } : x)))}
+                              />
+                            ),
+                          },
+                          {
+                            title: '显示名称',
+                            width: 170,
+                            render: (_, r, i) => (
+                              <Input
+                                value={r.name}
+                                placeholder="如 DeepSeek"
+                                onChange={(e) => setProviders((arr) => arr.map((x, idx) => (idx === i ? { ...x, name: e.target.value } : x)))}
+                              />
+                            ),
+                          },
+                          {
+                            title: 'Base URL',
+                            render: (_, r, i) => (
+                              <Input
+                                value={r.base_url}
+                                onChange={(e) => setProviders((arr) => arr.map((x, idx) => (idx === i ? { ...x, base_url: e.target.value } : x)))}
+                              />
+                            ),
+                          },
+                          {
+                            title: '环境变量名',
+                            width: 170,
+                            render: (_, r, i) => (
+                              <Input
+                                value={r.api_key_env}
+                                placeholder="如 DEEPSEEK_API_KEY"
+                                onChange={(e) => setProviders((arr) => arr.map((x, idx) => (idx === i ? { ...x, api_key_env: e.target.value } : x)))}
+                              />
+                            ),
+                          },
+                          {
+                            title: 'API Key（可选直填）',
+                            width: 220,
+                            render: (_, r, i) => (
+                              <Space size={4} style={{ width: '100%' }}>
+                                <Input.Password
+                                  autoComplete="new-password"
+                                  value={r.api_key}
+                                  placeholder={r.has_api_key ? '已配置（留空保持不变）' : '留空则读取环境变量'}
+                                  onChange={(e) => setProviders((arr) => arr.map((x, idx) => (idx === i ? { ...x, api_key: e.target.value } : x)))}
+                                />
+                                {r.has_api_key && <Tag color="green">已配置</Tag>}
+                              </Space>
+                            ),
+                          },
+                          {
+                            title: '操作',
+                            width: 60,
+                            render: (_, __, i) => (
+                              <Button
+                                danger
+                                type="text"
+                                icon={<DeleteOutlined />}
+                                onClick={() => setProviders((arr) => arr.filter((_, idx) => idx !== i))}
+                              />
+                            ),
+                          },
+                        ]}
+                      />
+                    </Card>
+
+                    <Card
+                      size="small"
+                      title="模型定义（按类型分开管理）"
+                      extra={
+                        <Button size="small" type="primary" icon={<PlusOutlined />} onClick={() => openAddDrawer(activeKind)}>
+                          添加{currentKindMeta.label}
+                        </Button>
+                      }
+                    >
+                      <Space direction="vertical" size={12} style={{ width: '100%' }}>
+                        <Segmented
+                          value={activeKind}
+                          onChange={(val) => setActiveKind(val as ModelKind)}
+                          options={MODEL_KIND_META.map((m) => ({
+                            value: m.kind,
+                            label: `${m.label} (${profiles.filter((p) => p.kind === m.kind).length})`,
+                          }))}
+                        />
+                        <Typography.Text type="secondary">{currentKindMeta.hint}</Typography.Text>
+
+                        <Table
+                          size="small"
+                          pagination={false}
+                          locale={{ emptyText: `暂未配置${currentKindMeta.label}` }}
+                          rowKey={(item) => String(item.idx)}
+                          dataSource={indexedProfiles}
+                          columns={[
+                            {
+                              title: '配置名',
+                              width: 150,
+                              render: (_, { row }) => <Typography.Text strong>{row.key}</Typography.Text>,
+                            },
+                            {
+                              title: '供应商',
+                              width: 180,
+                              render: (_, { row }) => {
+                                const pr = providers.find((p) => p.key === row.provider);
+                                return pr?.name ? `${pr.name} (${pr.key})` : row.provider;
+                              },
+                            },
+                            {
+                              title: '模型 ID',
+                              render: (_, { row }) => <code>{row.model || '-'}</code>,
+                            },
+                            {
+                              title: '规格与请求参数',
+                              render: (_, { row }) => {
+                                const paramCount = row.params ? Object.keys(row.params).length : 0;
+                                return (
+                                  <Space wrap size={4}>
+                                    {row.kind === 'llm' && row.max_context ? <Tag>{Math.round(row.max_context / 1000)}k 上下文</Tag> : null}
+                                    {row.kind === 'llm' && (row.supports_vision ?? true) ? <Tag color="blue">支持视觉</Tag> : null}
+                                    {row.kind === 'embedding' && row.dims ? <Tag>{row.dims} 维</Tag> : null}
+                                    {paramCount > 0 ? (
+                                      <Tag color="geekblue">自定义参数 {paramCount} 项</Tag>
+                                    ) : (
+                                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>默认参数</Typography.Text>
+                                    )}
+                                  </Space>
+                                );
+                              },
+                            },
+                            {
+                              title: '操作',
+                              width: 210,
+                              render: (_, { row, idx }) => (
+                                <Space size={4}>
+                                  <Button
+                                    size="small"
+                                    icon={<ApiOutlined />}
+                                    loading={testingRowIdx === idx}
+                                    onClick={() => handleRowTest(row, idx)}
+                                  >
+                                    测试
+                                  </Button>
+                                  <Button size="small" icon={<EditOutlined />} onClick={() => openEditDrawer(row, idx)}>
+                                    编辑
+                                  </Button>
+                                  <Button size="small" icon={<CopyOutlined />} onClick={() => duplicateProfile(row)} />
+                                  <Popconfirm
+                                    title={`确定删除模型配置 ${row.key} 吗？`}
+                                    onConfirm={() => setProfiles((arr) => arr.filter((_, i) => i !== idx))}
+                                  >
+                                    <Button size="small" danger type="text" icon={<DeleteOutlined />} />
+                                  </Popconfirm>
+                                </Space>
+                              ),
+                            },
+                          ]}
+                        />
+                      </Space>
+                    </Card>
+
+                    <Card size="small" title="默认模型分配">
+                      <Row gutter={16}>
+                        <Col span={8}>
+                          <Form.Item name="llm_default" label="全局默认对话模型">
+                            <Select options={llmOpts} placeholder="请选择主对话模型" />
+                          </Form.Item>
+                        </Col>
+                        <Col span={8}>
+                          <Form.Item name="role_dispatcher" label="调度 Agent">
+                            <Select options={llmOptionalOpts} />
+                          </Form.Item>
+                        </Col>
+                        <Col span={8}>
+                          <Form.Item name="role_ticket" label="工单排查 Agent">
+                            <Select options={llmOptionalOpts} />
+                          </Form.Item>
+                        </Col>
+                        <Col span={8}>
+                          <Form.Item name="role_curator" label="知识总结 Agent">
+                            <Select options={llmOptionalOpts} />
+                          </Form.Item>
+                        </Col>
+                        <Col span={8}>
+                          <Form.Item name="role_memory_reflect" label="记忆反思">
+                            <Select options={llmOptionalOpts} />
+                          </Form.Item>
+                        </Col>
+                      </Row>
+
+                      <Row gutter={16} style={{ marginTop: 8 }}>
+                        <Col span={8}>
+                          <Form.Item name="role_vision" label="视觉理解" extra="留空时默认使用主对话模型">
+                            <Select options={visionOpts} />
+                          </Form.Item>
+                        </Col>
+                        <Col span={8}>
+                          <Form.Item name="role_ocr" label="OCR 识别" extra="留空时默认使用内置离线 OCR">
+                            <Select options={ocrOpts} />
+                          </Form.Item>
+                        </Col>
+                        <Col span={8}>
+                          <Form.Item name="role_asr" label="语音转写" extra="留空时不启用">
+                            <Select options={asrOpts} />
+                          </Form.Item>
+                        </Col>
+                        <Col span={8}>
+                          <Form.Item
+                            name="role_embedding"
+                            label="全局向量嵌入"
+                            extra="留空时不走向量召回；更换模型将使已有向量索引失效"
+                          >
+                            <Select options={embeddingOpts} />
+                          </Form.Item>
+                        </Col>
+                        <Col span={8}>
+                          <Form.Item name="role_rerank" label="检索重排" extra="留空时不启用重排">
+                            <Select options={rerankOpts} />
+                          </Form.Item>
+                        </Col>
+                      </Row>
+                    </Card>
+                  </Space>
+                ),
+              },
+              {
+                key: 'accounts',
+                label: '账号管理',
+                children: <AccountsPanel />,
+              },
+              {
+                key: 'media',
+                label: '多模态与音视频',
+                children: (
                   <Row gutter={16}>
                     <Col span={8}>
-                      <Form.Item name="llm_default" label="全局统一默认 LLM" extra="所有未单独指定模型的 Agent 均使用此档位">
-                        <Select options={profileOpts} />
-                      </Form.Item>
-                    </Col>
-                    <Col span={8}>
-                      <Form.Item name="role_dispatcher" label="调度 Agent 默认" extra="推荐快速模型，保障 ≤15s 首次响应">
-                        <Select options={optionalProfileOpts} />
-                      </Form.Item>
-                    </Col>
-                    <Col span={8}>
-                      <Form.Item name="role_ticket" label="工单 Agent 默认" extra="推荐强推理/工具调用稳定模型">
-                        <Select options={optionalProfileOpts} />
-                      </Form.Item>
-                    </Col>
-                    <Col span={8}>
-                      <Form.Item name="role_curator" label="总结 Agent 默认">
-                        <Select options={optionalProfileOpts} />
-                      </Form.Item>
-                    </Col>
-                    <Col span={8}>
-                      <Form.Item name="role_memory_reflect" label="记忆反思任务默认">
-                        <Select options={optionalProfileOpts} />
-                      </Form.Item>
-                    </Col>
-                    <Col span={8}>
-                      <Form.Item name="role_vision" label="视觉理解 (Vision)">
-                        <Select options={optionalProfileOpts} />
-                      </Form.Item>
-                    </Col>
-                    <Col span={8}>
-                      <Form.Item name="role_ocr" label="高精度 OCR 模型 (OpenAI/vLLM)" extra="如 DeepSeek-OCR / PaddleOCR-VL / Qwen-VL-OCR；留空降级离线 RapidOCR">
-                        <Select options={optionalProfileOpts} />
-                      </Form.Item>
-                    </Col>
-                    <Col span={8}>
-                      <Form.Item name="role_asr" label="语音转写 (ASR · /v1/audio/transcriptions)" extra="如 Qwen3-ASR / SenseVoice / Whisper">
-                        <Select options={optionalProfileOpts} />
-                      </Form.Item>
-                    </Col>
-                    <Col span={8}>
-                      <Form.Item name="role_embedding" label="全局向量嵌入模型" extra="更换模型需全量重建向量索引">
-                        <Select disabled options={optionalProfileOpts} />
-                      </Form.Item>
-                    </Col>
-                    <Col span={8}>
-                      <Form.Item name="role_rerank" label="检索重排 (Rerank)">
-                        <Select options={optionalProfileOpts} />
-                      </Form.Item>
-                    </Col>
-                  </Row>
-
-                  <Card
-                    size="small"
-                    title="OpenAI 兼容供应商"
-                    extra={
-                      <Button
-                        size="small"
-                        icon={<PlusOutlined />}
-                        onClick={() => setProviders((p) => [...p, { key: 'new_provider', base_url: 'https://', api_key_env: '' }])}
-                      >
-                        添加供应商
-                      </Button>
-                    }
-                  >
-                    <Table
-                      size="small"
-                      pagination={false}
-                      rowKey={(_, i) => String(i)}
-                      dataSource={providers}
-                      columns={[
-                        {
-                          title: '标识',
-                          width: 150,
-                          render: (_, r, i) => (
-                            <Input
-                              disabled={r.key === embeddingProvider}
-                              value={r.key}
-                              onChange={(e) => setProviders((arr) => arr.map((x, idx) => (idx === i ? { ...x, key: e.target.value } : x)))}
-                            />
-                          ),
-                        },
-                        {
-                          title: 'Base URL',
-                          render: (_, r, i) => (
-                            <Input
-                              disabled={r.key === embeddingProvider}
-                              value={r.base_url}
-                              onChange={(e) => setProviders((arr) => arr.map((x, idx) => (idx === i ? { ...x, base_url: e.target.value } : x)))}
-                            />
-                          ),
-                        },
-                        {
-                          title: 'API Key 环境变量名',
-                          width: 220,
-                          render: (_, r, i) => (
-                            <Input
-                              value={r.api_key_env}
-                              onChange={(e) => setProviders((arr) => arr.map((x, idx) => (idx === i ? { ...x, api_key_env: e.target.value } : x)))}
-                            />
-                          ),
-                        },
-                        {
-                          title: '操作',
-                          width: 70,
-                          render: (_, r, i) => (
-                            <Button
-                              disabled={r.key === embeddingProvider}
-                              danger
-                              type="text"
-                              icon={<DeleteOutlined />}
-                              onClick={() => setProviders((arr) => arr.filter((_, idx) => idx !== i))}
-                            />
-                          ),
-                        },
-                      ]}
-                    />
-                  </Card>
-
-                  <Card
-                    size="small"
-                    title="模型档位 (Model Profiles)"
-                    extra={
-                      <Button
-                        size="small"
-                        icon={<PlusOutlined />}
-                        onClick={() =>
-                          setProfiles((p) => [...p, { key: 'custom', provider: providers[0]?.key || 'dashscope', model: '', max_context: 128000 }])
-                        }
-                      >
-                        添加档位
-                      </Button>
-                    }
-                  >
-                    <Table
-                      size="small"
-                      pagination={false}
-                      rowKey={(_, i) => String(i)}
-                      dataSource={profiles}
-                      columns={[
-                        {
-                          title: '档位名',
-                          width: 140,
-                          render: (_, r, i) => (
-                            <Input
-                              disabled={r.key === embeddingProfile}
-                              value={r.key}
-                              onChange={(e) => setProfiles((arr) => arr.map((x, idx) => (idx === i ? { ...x, key: e.target.value } : x)))}
-                            />
-                          ),
-                        },
-                        {
-                          title: '供应商',
-                          width: 150,
-                          render: (_, r, i) => (
-                            <Select
-                              style={{ width: '100%' }}
-                              disabled={r.key === embeddingProfile}
-                              value={r.provider}
-                              options={providers.map((pr) => ({ value: pr.key, label: pr.key }))}
-                              onChange={(val) => setProfiles((arr) => arr.map((x, idx) => (idx === i ? { ...x, provider: val } : x)))}
-                            />
-                          ),
-                        },
-                        {
-                          title: '模型 ID',
-                          render: (_, r, i) => (
-                            <Input
-                              disabled={r.key === embeddingProfile}
-                              value={r.model}
-                              onChange={(e) => setProfiles((arr) => arr.map((x, idx) => (idx === i ? { ...x, model: e.target.value } : x)))}
-                            />
-                          ),
-                        },
-                        {
-                          title: '上下文窗口',
-                          width: 140,
-                          render: (_, r, i) => (
-                            <InputNumber
-                              style={{ width: '100%' }}
-                              min={4096}
-                              step={8192}
-                              value={r.max_context}
-                              onChange={(val) => setProfiles((arr) => arr.map((x, idx) => (idx === i ? { ...x, max_context: Number(val) || 128000 } : x)))}
-                            />
-                          ),
-                        },
-                        {
-                          title: '操作',
-                          width: 70,
-                          render: (_, r, i) => (
-                            <Button
-                              disabled={r.key === embeddingProfile}
-                              danger
-                              type="text"
-                              icon={<DeleteOutlined />}
-                              onClick={() => setProfiles((arr) => arr.filter((_, idx) => idx !== i))}
-                            />
-                          ),
-                        },
-                      ]}
-                    />
-                  </Card>
-                </Space>
-              ),
-            },
-            {
-              key: 'media',
-              label: '多模态与音视频',
-              children: (
-                <Space direction="vertical" size={16} style={{ width: '100%' }}>
-                  <Alert
-                    type="info"
-                    showIcon
-                    message="入库自动轻量预处理（离线 RapidOCR + 轻量 VLM + 场景突变抽帧 + ASR），排查期开放多工具供 Agent 按需深挖；长音频按配置自动截断与分段切片，兼容 vLLM ASR 窗口限制。"
-                  />
-                  <Row gutter={16}>
-                    <Col span={8}>
-                      <Form.Item name={['media', 'auto_preprocess_enabled']} label="启用入库自动多模态预处理" valuePropName="checked">
+                      <Form.Item name={['media', 'auto_preprocess_enabled']} label="启用附件自动预处理" valuePropName="checked">
                         <Switch />
                       </Form.Item>
                     </Col>
                     <Col span={8}>
-                      <Form.Item name={['media', 'image_vlm_desc_enabled']} label="入库生成图片 VLM 结构化摘要" valuePropName="checked">
+                      <Form.Item name={['media', 'image_vlm_desc_enabled']} label="自动生成图片描述" valuePropName="checked">
                         <Switch />
                       </Form.Item>
                     </Col>
                     <Col span={8}>
-                      <Form.Item name={['media', 'multimodal_embed_enabled']} label="启用工单附图多模态向量索引（以图搜图）" valuePropName="checked">
+                      <Form.Item name={['media', 'multimodal_embed_enabled']} label="启用图片向量检索" valuePropName="checked">
                         <Switch />
                       </Form.Item>
                     </Col>
                     <Col span={8}>
-                      <Form.Item
-                        name={['media', 'audio_max_minutes']}
-                        label="长音频最大处理时长 (分钟)"
-                        extra="超出此时长自动截断并提示，默认 10 分钟"
-                      >
+                      <Form.Item name={['media', 'audio_max_minutes']} label="音频最大处理时长 (分钟)">
                         <InputNumber min={1} max={120} style={{ width: '100%' }} />
                       </Form.Item>
                     </Col>
                     <Col span={8}>
-                      <Form.Item
-                        name={['media', 'audio_segment_seconds']}
-                        label="音频分段切片时长 (秒)"
-                        extra="兼容 vLLM ASR 单请求上限，推荐 180 秒（3 分钟）"
-                      >
+                      <Form.Item name={['media', 'audio_segment_seconds']} label="音频分段时长 (秒)">
                         <InputNumber min={30} max={600} step={30} style={{ width: '100%' }} />
                       </Form.Item>
                     </Col>
                     <Col span={8}>
-                      <Form.Item
-                        name={['media', 'video_scene_threshold']}
-                        label="视频场景突变抽帧阈值"
-                        extra="ffmpeg scene 阈值，推荐 0.15（越小抽帧越密）"
-                      >
+                      <Form.Item name={['media', 'video_scene_threshold']} label="视频抽帧场景阈值">
                         <InputNumber min={0.05} max={0.8} step={0.05} style={{ width: '100%' }} />
                       </Form.Item>
                     </Col>
                     <Col span={8}>
-                      <Form.Item
-                        name={['media', 'video_fallback_interval_sec']}
-                        label="视频保底抽帧间隔 (秒)"
-                        extra="无画面突变时保底间隔，默认 2 秒"
-                      >
+                      <Form.Item name={['media', 'video_fallback_interval_sec']} label="视频保底抽帧间隔 (秒)">
                         <InputNumber min={1} max={30} style={{ width: '100%' }} />
                       </Form.Item>
                     </Col>
                     <Col span={8}>
-                      <Form.Item
-                        name={['media', 'video_max_keyframes']}
-                        label="单视频入库最大关键帧数"
-                        extra="默认 16 帧（Agent 排查期可对可疑时段加密重抽）"
-                      >
+                      <Form.Item name={['media', 'video_max_keyframes']} label="单视频最大关键帧数">
                         <InputNumber min={4} max={64} style={{ width: '100%' }} />
                       </Form.Item>
                     </Col>
                   </Row>
-                </Space>
-              ),
-            },
-            {
-              key: 'sandbox',
-              label: '执行沙箱',
-              children: (
-                <Space direction="vertical" size={16} style={{ width: '100%' }}>
-                  <Alert
-                    type="info"
-                    showIcon
-                    message="沙箱默认断网、根文件系统只读；每个 Agent 仅在独立 /workspace 可读写，源码与外部文件统一只读挂载至 /readonly/。"
-                  />
+                ),
+              },
+              {
+                key: 'sandbox',
+                label: '执行沙箱',
+                children: (
+                  <Space direction="vertical" size={16} style={{ width: '100%' }}>
+                    <Row gutter={16}>
+                      <Col span={12}>
+                        <Form.Item name={['sandbox', 'default_image']} label="默认执行镜像">
+                          <Input />
+                        </Form.Item>
+                      </Col>
+                      <Col span={12}>
+                        <Form.Item name={['sandbox', 'run_as']} label="运行身份 (UID:GID)">
+                          <Input />
+                        </Form.Item>
+                      </Col>
+                      <Col span={6}>
+                        <Form.Item name={['sandbox', 'default_cpu']} label="CPU 核数">
+                          <InputNumber min={1} max={16} style={{ width: '100%' }} />
+                        </Form.Item>
+                      </Col>
+                      <Col span={6}>
+                        <Form.Item name={['sandbox', 'default_memory_mb']} label="内存上限 (MB)">
+                          <InputNumber min={512} max={32768} step={512} style={{ width: '100%' }} />
+                        </Form.Item>
+                      </Col>
+                      <Col span={6}>
+                        <Form.Item name={['sandbox', 'default_pids_limit']} label="进程数上限">
+                          <InputNumber min={64} max={4096} style={{ width: '100%' }} />
+                        </Form.Item>
+                      </Col>
+                      <Col span={6}>
+                        <Form.Item name={['sandbox', 'workspace_quota_mb']} label="工作区配额 (MB)">
+                          <InputNumber min={256} max={51200} step={256} style={{ width: '100%' }} />
+                        </Form.Item>
+                      </Col>
+                      <Col span={6}>
+                        <Form.Item name={['sandbox', 'bash_default_timeout_sec']} label="命令默认超时 (秒)">
+                          <InputNumber min={10} max={600} style={{ width: '100%' }} />
+                        </Form.Item>
+                      </Col>
+                      <Col span={6}>
+                        <Form.Item name={['sandbox', 'bash_max_timeout_sec']} label="命令最大超时 (秒)">
+                          <InputNumber min={60} max={1800} style={{ width: '100%' }} />
+                        </Form.Item>
+                      </Col>
+                      <Col span={6}>
+                        <Form.Item name={['sandbox', 'container_keep_days_on_close']} label="关闭后保留天数">
+                          <InputNumber min={1} max={90} style={{ width: '100%' }} />
+                        </Form.Item>
+                      </Col>
+                      <Col span={6}>
+                        <Form.Item name={['sandbox', 'max_global_concurrent_agents']} label="最大并发容器数">
+                          <InputNumber min={1} max={50} style={{ width: '100%' }} />
+                        </Form.Item>
+                      </Col>
+                    </Row>
+                    <Button icon={<SafetyCertificateOutlined />} loading={checkMut.isPending} onClick={() => checkMut.mutate()}>
+                      检查沙箱环境
+                    </Button>
+                    {checkReport && (
+                      <Alert
+                        type={checkReport.error ? 'warning' : 'success'}
+                        showIcon
+                        icon={checkReport.error ? <CloseCircleOutlined /> : <CheckCircleOutlined />}
+                        message={checkReport.error ? `环境检查未通过：${checkReport.error}` : '沙箱环境可用'}
+                        description={
+                          <Descriptions size="small" column={2} style={{ marginTop: 8 }}>
+                            <Descriptions.Item label="Docker">
+                              {checkReport.docker_ok ? <Tag color="green">可用</Tag> : <Tag color="red">不可用</Tag>}
+                            </Descriptions.Item>
+                            <Descriptions.Item label="本地镜像">
+                              {checkReport.image_exists ? <Tag color="green">已就绪</Tag> : <Tag color="orange">未就绪</Tag>}
+                            </Descriptions.Item>
+                            {Object.entries(checkReport.tools ?? {}).map(([k, v]) => (
+                              <Descriptions.Item key={k} label={k}>
+                                <code>{v}</code>
+                              </Descriptions.Item>
+                            ))}
+                          </Descriptions>
+                        }
+                      />
+                    )}
+                  </Space>
+                ),
+              },
+              {
+                key: 'channel',
+                label: 'IM 与附件',
+                children: (
                   <Row gutter={16}>
-                    <Col span={12}>
-                      <Form.Item name={['sandbox', 'default_image']} label="默认离线执行镜像" extra="默认 mendora-agent-runtime:3.12（运行时不拉取）">
-                        <Input />
+                    <Col span={24}>
+                      <Form.Item
+                        name={['server', 'public_base_url']}
+                        label="对外地址"
+                        extra="部署在反向代理后面时，填写外部能访问到的根地址，例如 https://mendora.example.com。不要带路径。各项目的钉钉回调地址按这个地址生成；留空则不生成。这里的修改只留在内存里，重启后回到配置文件或环境变量 MENDORA_PUBLIC_BASE_URL。"
+                        rules={[
+                          {
+                            validator: async (_, value: string) => {
+                              const raw = (value ?? '').trim();
+                              if (!raw) return;
+                              let url: URL;
+                              try {
+                                url = new URL(raw);
+                              } catch {
+                                throw new Error('须是 http 或 https 根地址');
+                              }
+                              if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+                                throw new Error('须是 http 或 https 根地址');
+                              }
+                              if (url.username || url.password || url.search || url.hash || (url.pathname !== '/' && url.pathname !== '')) {
+                                throw new Error('不能带账号、路径、参数或锚点');
+                              }
+                            },
+                          },
+                        ]}
+                      >
+                        <Input placeholder="https://mendora.example.com" allowClear />
                       </Form.Item>
                     </Col>
-                    <Col span={12}>
-                      <Form.Item name={['sandbox', 'run_as']} label="非 root 运行身份 (UID:GID)" extra="默认 10001:10001">
-                        <Input />
+                    <Col span={8}>
+                      <Form.Item name={['channel', 'dingtalk_poll_interval_sec']} label="钉钉群轮询间隔 (秒)">
+                        <InputNumber min={10} max={300} style={{ width: '100%' }} />
                       </Form.Item>
                     </Col>
-                    <Col span={6}>
-                      <Form.Item name={['sandbox', 'default_cpu']} label="单容器 CPU 核数" extra="推荐 2">
-                        <InputNumber min={1} max={16} style={{ width: '100%' }} />
+                    <Col span={8}>
+                      <Form.Item name={['channel', 'mention_immediate_pull_timeout_sec']} label="@ 触发拉取超时 (秒)">
+                        <InputNumber min={1} max={10} style={{ width: '100%' }} />
                       </Form.Item>
                     </Col>
-                    <Col span={6}>
-                      <Form.Item name={['sandbox', 'default_memory_mb']} label="单容器内存 (MB)" extra="推荐 4096 (4GB)">
-                        <InputNumber min={512} max={32768} step={512} style={{ width: '100%' }} />
+                    <Col span={8}>
+                      <Form.Item name={['channel', 'unattributed_retention_days']} label="未归属消息保留天数">
+                        <InputNumber min={1} max={365} style={{ width: '100%' }} />
                       </Form.Item>
                     </Col>
-                    <Col span={6}>
-                      <Form.Item name={['sandbox', 'default_pids_limit']} label="进程数上限 (PIDs)" extra="防 fork 炸弹，推荐 512">
+                    <Col span={8}>
+                      <Form.Item name={['channel', 'bot_disconnect_alert_minutes']} label="机器人断连告警阈值 (分钟)">
+                        <InputNumber min={1} max={60} style={{ width: '100%' }} />
+                      </Form.Item>
+                    </Col>
+                    <Col span={8}>
+                      <Form.Item name={['channel', 'repo_fetch_interval_minutes']} label="代码库同步间隔 (分钟)">
+                        <InputNumber min={1} max={120} style={{ width: '100%' }} />
+                      </Form.Item>
+                    </Col>
+                    <Col span={8}>
+                      <Form.Item name={['channel', 'max_archive_extract_mb']} label="压缩包最大解压体积 (MB)">
                         <InputNumber min={64} max={4096} style={{ width: '100%' }} />
                       </Form.Item>
                     </Col>
-                    <Col span={6}>
-                      <Form.Item name={['sandbox', 'workspace_quota_mb']} label="Workspace 配额 (MB)" extra="推荐 5120 (5GB)">
-                        <InputNumber min={256} max={51200} step={256} style={{ width: '100%' }} />
+                    <Col span={8}>
+                      <Form.Item name={['channel', 'max_archive_extract_files']} label="压缩包最大文件数">
+                        <InputNumber min={100} max={50000} style={{ width: '100%' }} />
                       </Form.Item>
                     </Col>
-                    <Col span={6}>
-                      <Form.Item name={['sandbox', 'bash_default_timeout_sec']} label="Bash 默认超时 (秒)" extra="推荐 120">
-                        <InputNumber min={10} max={600} style={{ width: '100%' }} />
-                      </Form.Item>
-                    </Col>
-                    <Col span={6}>
-                      <Form.Item name={['sandbox', 'bash_max_timeout_sec']} label="Bash 最大超时 (秒)" extra="推荐 600">
-                        <InputNumber min={60} max={1800} style={{ width: '100%' }} />
-                      </Form.Item>
-                    </Col>
-                    <Col span={6}>
-                      <Form.Item name={['sandbox', 'container_keep_days_on_close']} label="关闭后保留天数" extra="便于工单重开，推荐 7 天">
-                        <InputNumber min={1} max={90} style={{ width: '100%' }} />
-                      </Form.Item>
-                    </Col>
-                    <Col span={6}>
-                      <Form.Item name={['sandbox', 'max_global_concurrent_agents']} label="全局最大并发容器数" extra="推荐 5">
-                        <InputNumber min={1} max={50} style={{ width: '100%' }} />
+                    <Col span={8}>
+                      <Form.Item name={['channel', 'max_archive_compression_ratio']} label="压缩包最大压缩比">
+                        <InputNumber min={10} max={500} style={{ width: '100%' }} />
                       </Form.Item>
                     </Col>
                   </Row>
-                  <Button icon={<SafetyCertificateOutlined />} loading={checkMut.isPending} onClick={() => checkMut.mutate()}>
-                    检查执行环境（验证 Docker、本地镜像与离线工具链）
+                ),
+              },
+              {
+                key: 'harness',
+                label: '运行与上下文',
+                children: (
+                  <Row gutter={16}>
+                    <Col span={8}>
+                      <Form.Item name={['harness', 'compaction_trigger_ratio']} label="上下文压缩触发比例">
+                        <InputNumber min={0.4} max={0.9} step={0.05} style={{ width: '100%' }} />
+                      </Form.Item>
+                    </Col>
+                    <Col span={8}>
+                      <Form.Item name={['harness', 'compaction_keep_recent_tokens']} label="压缩保留最近 Token 数">
+                        <InputNumber min={4000} max={64000} step={2000} style={{ width: '100%' }} />
+                      </Form.Item>
+                    </Col>
+                    <Col span={8}>
+                      <Form.Item name={['harness', 'max_inline_output_kb']} label="工具输出内联上限 (KB)">
+                        <InputNumber min={8} max={128} style={{ width: '100%' }} />
+                      </Form.Item>
+                    </Col>
+                    <Col span={8}>
+                      <Form.Item name={['harness', 'max_inline_output_lines']} label="工具输出内联上限 (行)">
+                        <InputNumber min={100} max={5000} style={{ width: '100%' }} />
+                      </Form.Item>
+                    </Col>
+                    <Col span={8}>
+                      <Form.Item name={['harness', 'tool_retry_max']} label="工具重试上限">
+                        <InputNumber min={0} max={5} style={{ width: '100%' }} />
+                      </Form.Item>
+                    </Col>
+                    <Col span={8}>
+                      <Form.Item name={['harness', 'llm_retry_max']} label="模型重试上限">
+                        <InputNumber min={0} max={10} style={{ width: '100%' }} />
+                      </Form.Item>
+                    </Col>
+                    <Col span={8}>
+                      <Form.Item name={['harness', 'llm_timeout_sec']} label="单次模型调用超时 (秒)">
+                        <InputNumber min={15} max={600} style={{ width: '100%' }} />
+                      </Form.Item>
+                    </Col>
+                  </Row>
+                ),
+              },
+              {
+                key: 'notify',
+                label: '通知与邮件',
+                children: (
+                  <Row gutter={16}>
+                    <Col span={8}>
+                      <Form.Item name={['notify', 'smtp_host']} label="SMTP 服务器">
+                        <Input placeholder="smtp.exmail.qq.com" />
+                      </Form.Item>
+                    </Col>
+                    <Col span={4}>
+                      <Form.Item name={['notify', 'smtp_port']} label="SMTP 端口">
+                        <InputNumber min={1} max={65535} style={{ width: '100%' }} />
+                      </Form.Item>
+                    </Col>
+                    <Col span={6}>
+                      <Form.Item name={['notify', 'smtp_username']} label="SMTP 用户名">
+                        <Input />
+                      </Form.Item>
+                    </Col>
+                    <Col span={6}>
+                      <Form.Item label="SMTP 密码">
+                        <Typography.Text type="secondary">通过启动配置文件设置</Typography.Text>
+                      </Form.Item>
+                    </Col>
+                    <Col span={8}>
+                      <Form.Item name={['notify', 'smtp_from']} label="发件人地址">
+                        <Input placeholder="mendora@corp.com" />
+                      </Form.Item>
+                    </Col>
+                    <Col span={8}>
+                      <Form.Item name={['notify', 'default_dedupe_minutes']} label="通知去重窗口 (分钟)">
+                        <InputNumber min={1} max={120} style={{ width: '100%' }} />
+                      </Form.Item>
+                    </Col>
+                    <Col span={8}>
+                      <Form.Item name={['notify', 'default_tech_assist_timeout_minutes']} label="技术协助默认超时 (分钟)">
+                        <InputNumber min={5} max={480} style={{ width: '100%' }} />
+                      </Form.Item>
+                    </Col>
+                    <Col span={12}>
+                      <Form.Item name={['notify', 'default_tech_assist_on_timeout']} label="技术协助超时策略">
+                        <Select
+                          options={[
+                            { value: 'remind_only', label: '仅发送催办提醒（推荐）' },
+                            { value: 'escalate', label: '自动转人工处理' },
+                          ]}
+                        />
+                      </Form.Item>
+                    </Col>
+                  </Row>
+                ),
+              },
+              {
+                key: 'retention',
+                label: '数据保留',
+                children: (
+                  <Row gutter={16}>
+                    <Col span={8}>
+                      <Form.Item name={['retention', 'agent_events_days']} label="执行明细保留天数">
+                        <InputNumber min={7} max={3650} style={{ width: '100%' }} />
+                      </Form.Item>
+                    </Col>
+                    <Col span={8}>
+                      <Form.Item name={['retention', 'audit_logs_days']} label="审计日志保留天数">
+                        <InputNumber min={30} max={3650} style={{ width: '100%' }} />
+                      </Form.Item>
+                    </Col>
+                  </Row>
+                ),
+              },
+            ]}
+          />
+        </Form>
+      </Card>
+
+      <Drawer
+        title={editingIdx === null ? '添加模型配置' : `编辑模型配置 · ${draft.key}`}
+        open={drawerOpen}
+        width={580}
+        onClose={() => setDrawerOpen(false)}
+        footer={
+          <Row justify="space-between" align="middle">
+            <Col>
+              <Button icon={<ApiOutlined />} loading={drawerTestMut.isPending} onClick={() => drawerTestMut.mutate()}>
+                测试连通性
+              </Button>
+            </Col>
+            <Col>
+              <Space>
+                <Button onClick={() => setDrawerOpen(false)}>取消</Button>
+                <Button type="primary" onClick={commitDrawer}>
+                  确定
+                </Button>
+              </Space>
+            </Col>
+          </Row>
+        }
+      >
+        <Space direction="vertical" size={16} style={{ width: '100%' }}>
+          <Row gutter={12}>
+            <Col span={12}>
+              <div style={{ marginBottom: 4 }}>配置名</div>
+              <Input
+                value={draft.key}
+                placeholder="例如 deepseek_reasoner"
+                onChange={(e) => setDraft((d) => ({ ...d, key: e.target.value }))}
+              />
+            </Col>
+            <Col span={12}>
+              <div style={{ marginBottom: 4 }}>模型类型</div>
+              <Select
+                style={{ width: '100%' }}
+                value={draft.kind}
+                options={MODEL_KIND_META.map((m) => ({ value: m.kind, label: m.label }))}
+                onChange={(kind) =>
+                  setDraft((d) => ({
+                    ...d,
+                    kind,
+                    max_context: kind === 'llm' ? d.max_context || 128000 : undefined,
+                    supports_vision: kind === 'llm' ? d.supports_vision ?? true : undefined,
+                    dims: kind === 'embedding' ? d.dims || 1024 : undefined,
+                  }))
+                }
+              />
+            </Col>
+          </Row>
+
+          <Row gutter={12}>
+            <Col span={12}>
+              <div style={{ marginBottom: 4 }}>供应商</div>
+              <Select
+                style={{ width: '100%' }}
+                value={draft.provider}
+                options={providers.map((pr) => ({
+                  value: pr.key,
+                  label: pr.name ? `${pr.name} (${pr.key})` : pr.key,
+                }))}
+                onChange={(provider) => setDraft((d) => ({ ...d, provider }))}
+              />
+            </Col>
+            <Col span={12}>
+              <div style={{ marginBottom: 4 }}>模型 ID</div>
+              <Input
+                value={draft.model}
+                placeholder="例如 qwen3-max / deepseek-chat"
+                onChange={(e) => setDraft((d) => ({ ...d, model: e.target.value }))}
+              />
+            </Col>
+          </Row>
+
+          {draft.kind === 'llm' && (
+            <Row gutter={12} align="middle">
+              <Col span={12}>
+                <div style={{ marginBottom: 4 }}>上下文窗口 (Tokens)</div>
+                <InputNumber
+                  style={{ width: '100%' }}
+                  min={4096}
+                  step={8192}
+                  value={draft.max_context ?? 128000}
+                  onChange={(val) => setDraft((d) => ({ ...d, max_context: Number(val) || 128000 }))}
+                />
+              </Col>
+              <Col span={12}>
+                <div style={{ marginBottom: 4 }}>支持多模态视觉</div>
+                <Switch
+                  checked={draft.supports_vision ?? true}
+                  checkedChildren="支持"
+                  unCheckedChildren="不支持"
+                  onChange={(checked) => setDraft((d) => ({ ...d, supports_vision: checked }))}
+                />
+              </Col>
+            </Row>
+          )}
+
+          {draft.kind === 'embedding' && (
+            <Row gutter={12}>
+              <Col span={12}>
+                <div style={{ marginBottom: 4 }}>向量维度 (dims)</div>
+                <InputNumber
+                  style={{ width: '100%' }}
+                  min={64}
+                  max={8192}
+                  step={128}
+                  value={draft.dims ?? 1024}
+                  onChange={(val) => setDraft((d) => ({ ...d, dims: Number(val) || 1024 }))}
+                />
+              </Col>
+            </Row>
+          )}
+
+          <div>
+            <Row justify="space-between" align="middle" style={{ marginBottom: 6 }}>
+              <Col>
+                <Typography.Text strong>请求参数 (OpenAI 接口 JSON)</Typography.Text>
+              </Col>
+              <Col>
+                <Dropdown
+                  menu={{
+                    items: [
+                      ...PARAM_PRESETS.map((preset) => ({
+                        key: preset.key,
+                        label: preset.label,
+                        onClick: () => {
+                          setDraftParamsText(JSON.stringify(preset.value, null, 2));
+                          setDraftParamsErr(null);
+                        },
+                      })),
+                      { type: 'divider' },
+                      {
+                        key: 'clear',
+                        label: '清空为默认 {}',
+                        onClick: () => {
+                          setDraftParamsText('{}');
+                          setDraftParamsErr(null);
+                        },
+                      },
+                    ],
+                  }}
+                >
+                  <Button size="small" icon={<ThunderboltOutlined />}>
+                    插入常用模板
                   </Button>
-                  {checkReport && (
-                    <Alert
-                      type={checkReport.error ? 'warning' : 'success'}
-                      showIcon
-                      icon={checkReport.error ? <CloseCircleOutlined /> : <CheckCircleOutlined />}
-                      message={checkReport.error ? `环境自检未通过：${checkReport.error}` : '沙箱执行环境自检通过'}
-                      description={
-                        <Descriptions size="small" column={2} style={{ marginTop: 8 }}>
-                          <Descriptions.Item label="Docker">
-                            {checkReport.docker_ok ? <Tag color="green">可用</Tag> : <Tag color="red">不可用</Tag>}
-                          </Descriptions.Item>
-                          <Descriptions.Item label="本地镜像">
-                            {checkReport.image_exists ? <Tag color="green">已就绪</Tag> : <Tag color="orange">未构建/未导入</Tag>}
-                          </Descriptions.Item>
-                          {Object.entries(checkReport.tools ?? {}).map(([k, v]) => (
-                            <Descriptions.Item key={k} label={k}>
-                              <code>{v}</code>
-                            </Descriptions.Item>
-                          ))}
-                        </Descriptions>
-                      }
-                    />
-                  )}
-                </Space>
-              ),
-            },
-            {
-              key: 'channel',
-              label: 'IM 接入与附件',
-              children: (
-                <Row gutter={16}>
-                  <Col span={8}>
-                    <Form.Item name={['channel', 'dingtalk_poll_interval_sec']} label="钉钉群消息轮询间隔 (秒)" extra="通过 dws 助理账号增量拉取，默认 30 秒">
-                      <InputNumber min={10} max={300} style={{ width: '100%' }} />
-                    </Form.Item>
-                  </Col>
-                  <Col span={8}>
-                    <Form.Item name={['channel', 'mention_immediate_pull_timeout_sec']} label="@ 触发立即拉取超时 (秒)" extra="保障 ≤15s 首次响应，默认 3 秒">
-                      <InputNumber min={1} max={10} style={{ width: '100%' }} />
-                    </Form.Item>
-                  </Col>
-                  <Col span={8}>
-                    <Form.Item name={['channel', 'unattributed_retention_days']} label="未归属群消息保留天数" extra="隐私最小化，默认 30 天">
-                      <InputNumber min={1} max={365} style={{ width: '100%' }} />
-                    </Form.Item>
-                  </Col>
-                  <Col span={8}>
-                    <Form.Item name={['channel', 'bot_disconnect_alert_minutes']} label="机器人断连告警阈值 (分钟)" extra="默认 5 分钟">
-                      <InputNumber min={1} max={60} style={{ width: '100%' }} />
-                    </Form.Item>
-                  </Col>
-                  <Col span={8}>
-                    <Form.Item name={['channel', 'repo_fetch_interval_minutes']} label="代码库定时 Fetch 间隔 (分钟)" extra="默认 10 分钟">
-                      <InputNumber min={1} max={120} style={{ width: '100%' }} />
-                    </Form.Item>
-                  </Col>
-                  <Col span={8}>
-                    <Form.Item name={['channel', 'max_archive_extract_mb']} label="压缩包最大解压体积 (MB)" extra="防磁盘打满，推荐 1024 (1GB)">
-                      <InputNumber min={64} max={4096} style={{ width: '100%' }} />
-                    </Form.Item>
-                  </Col>
-                  <Col span={8}>
-                    <Form.Item name={['channel', 'max_archive_extract_files']} label="压缩包最大文件数" extra="防小文件炸弹，推荐 5000">
-                      <InputNumber min={100} max={50000} style={{ width: '100%' }} />
-                    </Form.Item>
-                  </Col>
-                  <Col span={8}>
-                    <Form.Item name={['channel', 'max_archive_compression_ratio']} label="压缩包最大压缩比" extra="防 zip bomb，推荐 100">
-                      <InputNumber min={10} max={500} style={{ width: '100%' }} />
-                    </Form.Item>
-                  </Col>
-                </Row>
-              ),
-            },
-            {
-              key: 'harness',
-              label: 'Harness 与压缩',
-              children: (
-                <Row gutter={16}>
-                  <Col span={8}>
-                    <Form.Item name={['harness', 'compaction_trigger_ratio']} label="上下文压缩触发比例" extra="超过模型窗口比例时自动压缩，默认 0.70">
-                      <InputNumber min={0.4} max={0.9} step={0.05} style={{ width: '100%' }} />
-                    </Form.Item>
-                  </Col>
-                  <Col span={8}>
-                    <Form.Item name={['harness', 'compaction_keep_recent_tokens']} label="压缩保留最近 Token 数" extra="对标 pi 默认 20000 tokens">
-                      <InputNumber min={4000} max={64000} step={2000} style={{ width: '100%' }} />
-                    </Form.Item>
-                  </Col>
-                  <Col span={8}>
-                    <Form.Item name={['harness', 'max_inline_output_kb']} label="工具输出内联上限 (KB)" extra="超出落盘 /workspace/.out/，推荐 32KB">
-                      <InputNumber min={8} max={128} style={{ width: '100%' }} />
-                    </Form.Item>
-                  </Col>
-                  <Col span={8}>
-                    <Form.Item name={['harness', 'max_inline_output_lines']} label="工具输出内联上限 (行)" extra="推荐 800 行">
-                      <InputNumber min={100} max={5000} style={{ width: '100%' }} />
-                    </Form.Item>
-                  </Col>
-                  <Col span={8}>
-                    <Form.Item name={['harness', 'tool_retry_max']} label="工具参数错误重试上限" extra="默认 2 次">
-                      <InputNumber min={0} max={5} style={{ width: '100%' }} />
-                    </Form.Item>
-                  </Col>
-                  <Col span={8}>
-                    <Form.Item name={['harness', 'llm_retry_max']} label="LLM 失败退避重试上限" extra="默认 3 次">
-                      <InputNumber min={0} max={10} style={{ width: '100%' }} />
-                    </Form.Item>
-                  </Col>
-                  <Col span={8}>
-                    <Form.Item name={['harness', 'llm_timeout_sec']} label="单次 LLM 调用超时 (秒)" extra="默认 120 秒">
-                      <InputNumber min={15} max={600} style={{ width: '100%' }} />
-                    </Form.Item>
-                  </Col>
-                </Row>
-              ),
-            },
-            {
-              key: 'notify',
-              label: '通知与 SMTP',
-              children: (
-                <Row gutter={16}>
-                  <Col span={8}>
-                    <Form.Item name={['notify', 'smtp_host']} label="SMTP 服务器">
-                      <Input placeholder="smtp.exmail.qq.com" />
-                    </Form.Item>
-                  </Col>
-                  <Col span={4}>
-                    <Form.Item name={['notify', 'smtp_port']} label="SMTP 端口">
-                      <InputNumber min={1} max={65535} style={{ width: '100%' }} />
-                    </Form.Item>
-                  </Col>
-                  <Col span={6}>
-                    <Form.Item name={['notify', 'smtp_username']} label="SMTP 用户名">
-                      <Input />
-                    </Form.Item>
-                  </Col>
-                  <Col span={6}>
-                    <Form.Item label="SMTP 密码">
-                      <Typography.Text type="secondary">通过启动配置文件设置</Typography.Text>
-                    </Form.Item>
-                  </Col>
-                  <Col span={8}>
-                    <Form.Item name={['notify', 'smtp_from']} label="发件人地址">
-                      <Input placeholder="mendora@corp.com" />
-                    </Form.Item>
-                  </Col>
-                  <Col span={8}>
-                    <Form.Item name={['notify', 'default_dedupe_minutes']} label="默认通知去重窗口 (分钟)" extra="同工单同级别不重复告警，默认 10 分钟">
-                      <InputNumber min={1} max={120} style={{ width: '100%' }} />
-                    </Form.Item>
-                  </Col>
-                  <Col span={8}>
-                    <Form.Item name={['notify', 'default_tech_assist_timeout_minutes']} label="技术协助默认超时 (分钟)" extra="默认 60 分钟">
-                      <InputNumber min={5} max={480} style={{ width: '100%' }} />
-                    </Form.Item>
-                  </Col>
-                  <Col span={12}>
-                    <Form.Item
-                      name={['notify', 'default_tech_assist_on_timeout']}
-                      label="技术协助超时默认策略"
-                      extra="推荐仅二次提醒（remind_only），避免短暂未看 Web 即误转人工导致 AI 静默"
-                    >
-                      <Select
-                        options={[
-                          { value: 'remind_only', label: '仅发送二次催办提醒（推荐，保持 AI 等待）' },
-                          { value: 'escalate', label: '自动转为人工接管（AI 立即停止回复）' },
-                        ]}
-                      />
-                    </Form.Item>
-                  </Col>
-                </Row>
-              ),
-            },
-            {
-              key: 'retention',
-              label: '数据保留',
-              children: (
-                <Row gutter={16}>
-                  <Col span={8}>
-                    <Form.Item name={['retention', 'agent_events_days']} label="Agent 执行明细日志保留天数" extra="摘要长期保留，明细默认 180 天">
-                      <InputNumber min={7} max={3650} style={{ width: '100%' }} />
-                    </Form.Item>
-                  </Col>
-                  <Col span={8}>
-                    <Form.Item name={['retention', 'audit_logs_days']} label="审计日志保留天数" extra="默认 365 天">
-                      <InputNumber min={30} max={3650} style={{ width: '100%' }} />
-                    </Form.Item>
-                  </Col>
-                  <Col span={24}>
-                    <Typography.Text type="secondary">
-                      说明：工单主体、附件、公共知识库与 Agent 私有记忆 Git 仓库默认长期保留。
-                    </Typography.Text>
-                  </Col>
-                </Row>
-              ),
-            },
-          ]}
-        />
-      </Form>
-    </Card>
+                </Dropdown>
+              </Col>
+            </Row>
+            <Typography.Paragraph type="secondary" style={{ fontSize: 12, marginBottom: 8 }}>
+              填写任意 OpenAI 兼容请求体附加字段（如 temperature、top_p、enable_thinking、thinking、reasoning_effort、chat_template_kwargs 等），调用时自动合并到请求体顶层。
+            </Typography.Paragraph>
+            <CodeEditor
+              language="json"
+              minHeight={200}
+              value={draftParamsText}
+              onChange={(val) => {
+                setDraftParamsText(val);
+                const check = parseParamsJSON(val);
+                setDraftParamsErr(check.ok ? null : check.error);
+              }}
+            />
+            {draftParamsErr && (
+              <Alert type="error" showIcon message={draftParamsErr} style={{ marginTop: 8 }} />
+            )}
+          </div>
+
+          {drawerTestRes && (
+            <Alert
+              type={drawerTestRes.ok ? 'success' : 'error'}
+              showIcon
+              message={
+                drawerTestRes.ok
+                  ? `连通成功（${drawerTestRes.latency_ms}ms）`
+                  : `连通失败（${drawerTestRes.latency_ms}ms）`
+              }
+              description={drawerTestRes.ok ? drawerTestRes.message || drawerTestRes.model : drawerTestRes.error}
+            />
+          )}
+        </Space>
+      </Drawer>
+    </>
   );
 }

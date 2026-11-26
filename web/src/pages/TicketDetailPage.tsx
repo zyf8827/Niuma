@@ -30,6 +30,7 @@ import type { UploadFile } from 'antd/es/upload/interface';
 import { useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { api } from '../api/client';
+import { CodeEditor } from '../components/CodeEditor';
 import { HandlingModeTag, IssueKindTag, TicketStatusTag } from '../components/TicketBadges';
 import type { AgentEvent } from '../types/domain';
 
@@ -47,23 +48,22 @@ export function TicketDetailPage() {
   const [textPreviewName, setTextPreviewName] = useState('');
   const [fixModalOpen, setFixModalOpen] = useState(false);
   const [fixForm] = Form.useForm();
+  const [relayModalOpen, setRelayModalOpen] = useState(false);
+  const [relayForm] = Form.useForm();
 
   const { data: ticket } = useQuery({
     queryKey: ['ticket', id],
     queryFn: () => api.getTicket(id),
-    refetchInterval: (query) => query.state.data?.status === 'investigating' ? 1500 : false,
     enabled: !!id,
   });
   const { data: timeline } = useQuery({
     queryKey: ['ticket-timeline', id],
     queryFn: () => api.listTicketTimeline(id),
-    refetchInterval: ticket?.status === 'investigating' ? 1500 : false,
     enabled: !!id,
   });
   const { data: runs } = useQuery({
     queryKey: ['ticket-runs', id],
     queryFn: () => api.listAgentRuns(id),
-    refetchInterval: (query) => ticket?.status === 'investigating' || query.state.data?.items?.[0]?.status === 'running' ? 1500 : false,
     enabled: !!id,
   });
   const { data: assistFileList, error: assistFileError, isLoading: assistFilesLoading } = useQuery({
@@ -143,9 +143,20 @@ export function TicketDetailPage() {
     mutationFn: (vals: { fixed_version: string; fix_ref?: string; note_md?: string; notify_reporter?: boolean }) =>
       api.markFixed(id, vals),
     onSuccess: () => {
-      message.success('已标记缺陷解决并记录解决版本');
+      message.success('已记录解决版本');
       setFixModalOpen(false);
       fixForm.resetFields();
+      refreshAll();
+    },
+    onError: (e: Error) => message.error(e.message),
+  });
+
+  const relayMut = useMutation({
+    mutationFn: (content: string) => api.relayTicketReply(id, content),
+    onSuccess: () => {
+      message.success('已代发到钉钉群');
+      setRelayModalOpen(false);
+      relayForm.resetFields();
       refreshAll();
     },
     onError: (e: Error) => message.error(e.message),
@@ -174,14 +185,19 @@ export function TicketDetailPage() {
                   danger
                   icon={<StopOutlined />}
                   loading={actionMut.isPending}
-                  onClick={() => actionMut.mutate({ action: 'takeover', reason: '人工接管，AI 停止回复' })}
+                  onClick={() => actionMut.mutate({ action: 'takeover', reason: '转为人工处理，停止自动回复' })}
                 >
-                  转为人工接管（AI 静默）
+                  转为人工处理
                 </Button>
               )}
               {(ticket.status === 'confirmed_issue' || ticket.status === 'human_handling') && (
                 <Button type="primary" icon={<CheckCircleOutlined />} onClick={() => setFixModalOpen(true)}>
-                  标记缺陷已解决 & 解决版本
+                  标记已修复
+                </Button>
+              )}
+              {ticket.conversation_id && (
+                <Button icon={<SendOutlined />} onClick={() => setRelayModalOpen(true)}>
+                  代发回复到钉钉群
                 </Button>
               )}
               {ticket.status !== 'closed' ? (
@@ -201,12 +217,12 @@ export function TicketDetailPage() {
         <Alert
           type="warning"
           showIcon
-          message="当前工单已由人工接管，AI 已彻底停止回复群消息（后台仅静默收录后续消息存档）。"
+          message="当前工单由人工处理，自动回复已停止。之后的消息仍会保存。"
         />
       )}
 
       <Row gutter={16} align="top">
-        {/* 左栏：时间线 + HITL 技术协助区 */}
+        {/* 左栏：时间线与技术协助 */}
         <Col span={9}>
           <Space direction="vertical" size={16} style={{ width: '100%' }}>
             {ticket.handling_mode === 'ai' && ticket.status !== 'closed' && (
@@ -218,16 +234,15 @@ export function TicketDetailPage() {
                   <Alert
                     type="info"
                     showIcon
-                    message="工单 Agent 请求内部协助"
+                    message="请补充以下信息"
                     description={ticket.tech_assist_prompt}
                     style={{ marginBottom: 12 }}
                   />
                 )}
-                <Input.TextArea
-                  rows={4}
+                <CodeEditor
                   value={assistText}
-                  onChange={(e) => setAssistText(e.target.value)}
-                  placeholder="输入补充说明、内部排查结论或配置说明（仅内部可见，不会直接发到群里）..."
+                  onChange={setAssistText}
+                  placeholder="补充说明、排查结论或配置，仅内部可见"
                 />
                 <div style={{ marginTop: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <Upload
@@ -236,7 +251,7 @@ export function TicketDetailPage() {
                     fileList={assistFiles}
                     onChange={({ fileList }) => setAssistFiles(fileList)}
                   >
-                    <Button icon={<UploadOutlined />}>上传协助文件（日志/配置/截图）</Button>
+                    <Button icon={<UploadOutlined />}>上传日志、配置或截图</Button>
                   </Upload>
                   <Button
                     type="primary"
@@ -244,7 +259,7 @@ export function TicketDetailPage() {
                     loading={assistMut.isPending}
                     onClick={() => assistMut.mutate()}
                   >
-                    提交给 AI 继续排查
+                    提交并继续排查
                   </Button>
                 </div>
               </Card>
@@ -320,22 +335,22 @@ export function TicketDetailPage() {
           </Space>
         </Col>
 
-        {/* 中栏：双视角结论与客观证据 + Agent 执行轨迹 */}
+        {/* 中栏：结论与执行记录 */}
         <Col span={9}>
           <Space direction="vertical" size={16} style={{ width: '100%' }}>
             {ticket.ai_conclusion && (
-              <Card title="双视角结论与客观证据（Evidence-First）">
+              <Card title="结论与证据">
                 <Alert
                   type="success"
                   showIcon
-                  message="面向提问人（非技术视角 · 发往 IM 群聊）"
+                  message="给提问人的回复"
                   description={ticket.ai_conclusion.user_advice}
                   style={{ marginBottom: 12 }}
                 />
                 <Divider style={{ margin: '12px 0' }} />
-                <Typography.Text strong>面向研发（技术根因）</Typography.Text>
+                <Typography.Text strong>技术说明</Typography.Text>
                 <Typography.Paragraph style={{ marginTop: 4 }}>{ticket.ai_conclusion.root_cause}</Typography.Paragraph>
-                <Typography.Text strong>客观证据（{ticket.ai_conclusion.evidence.length} 条）</Typography.Text>
+                <Typography.Text strong>证据（{ticket.ai_conclusion.evidence.length} 条）</Typography.Text>
                 <ul style={{ paddingLeft: 18, marginTop: 6 }}>
                   {ticket.ai_conclusion.evidence.map((e, idx) => (
                     <li key={idx} style={{ marginBottom: 4 }}>
@@ -349,9 +364,9 @@ export function TicketDetailPage() {
               </Card>
             )}
 
-            <Card title={<Space><RobotOutlined /><span>Agent 执行轨迹</span></Space>}>
+            <Card title={<Space><RobotOutlined /><span>执行记录</span></Space>}>
               {(runs?.items ?? []).length === 0 ? (
-                <Typography.Text type="secondary">暂无 Agent 执行记录</Typography.Text>
+                <Typography.Text type="secondary">暂无执行记录</Typography.Text>
               ) : (
                 <Space direction="vertical" style={{ width: '100%' }}>
                   {runs?.items.map((r) => (
@@ -382,7 +397,7 @@ export function TicketDetailPage() {
           </Space>
         </Col>
 
-        {/* 右栏：工单属性与代码快照 */}
+        {/* 右栏：工单属性 */}
         <Col span={6}>
           <Card title="工单属性">
             <Descriptions column={1} size="small">
@@ -397,7 +412,7 @@ export function TicketDetailPage() {
             {ticket.repo_snapshots && ticket.repo_snapshots.length > 0 && (
               <>
                 <Divider style={{ margin: '12px 0' }} />
-                <Typography.Text strong>建单代码快照</Typography.Text>
+                <Typography.Text strong>建单时的代码版本</Typography.Text>
                 <div style={{ marginTop: 6 }}>
                   {ticket.repo_snapshots.map((s, i) => (
                     <Tag key={i} style={{ marginBottom: 4 }}>
@@ -412,7 +427,7 @@ export function TicketDetailPage() {
       </Row>
 
       <Modal
-        title="标记缺陷已解决并填写解决版本"
+        title="标记已修复"
         open={fixModalOpen}
         onCancel={() => setFixModalOpen(false)}
         onOk={() => fixForm.submit()}
@@ -422,14 +437,28 @@ export function TicketDetailPage() {
           <Form.Item name="fixed_version" label="解决版本" rules={[{ required: true, message: '请填写解决版本，例如 v2.4.1' }]}>
             <Input placeholder="例如 v2.4.1" />
           </Form.Item>
-          <Form.Item name="fix_ref" label="关联修复 Commit / 发布单（可选）">
-            <Input placeholder="例如 commit 9f8e7d6 或发布单号" />
+          <Form.Item name="fix_ref" label="修复记录（可选）">
+            <Input placeholder="例如提交号或发布单号" />
           </Form.Item>
-          <Form.Item name="note_md" label="修复说明 / 人工结论（将沉淀到知识库）">
-            <Input.TextArea rows={3} placeholder="描述根因与修复内容..." />
+          <Form.Item name="note_md" label="修复说明（记入知识库）">
+            <CodeEditor placeholder="说明原因和修复内容" />
           </Form.Item>
           <Form.Item name="notify_reporter" valuePropName="checked" initialValue={false}>
-            <Checkbox>同步在原群通知提问人（默认关闭，避免打扰过旧问题）</Checkbox>
+            <Checkbox>在原群通知提问人</Checkbox>
+          </Form.Item>
+        </Form>
+      </Modal>
+
+      <Modal
+        title="代发回复到钉钉群"
+        open={relayModalOpen}
+        onCancel={() => setRelayModalOpen(false)}
+        onOk={() => relayForm.submit()}
+        confirmLoading={relayMut.isPending}
+      >
+        <Form form={relayForm} layout="vertical" onFinish={(v: { content: string }) => relayMut.mutate(v.content)}>
+          <Form.Item name="content" label="回复内容" rules={[{ required: true, message: '请输入要代发到钉钉群的内容' }]}>
+            <Input.TextArea rows={4} placeholder="面向群内提问人的说明或处理进展" />
           </Form.Item>
         </Form>
       </Modal>

@@ -19,7 +19,7 @@ export function DashboardPage() {
       <Row gutter={16}>
         <Col span={6}>
           <Card>
-            <Statistic title="待技术协助 (HITL)" value={techAssist.length} valueStyle={{ color: '#722ed1' }} />
+            <Statistic title="待技术协助" value={techAssist.length} valueStyle={{ color: '#722ed1' }} />
           </Card>
         </Col>
         <Col span={6}>
@@ -29,7 +29,7 @@ export function DashboardPage() {
         </Col>
         <Col span={6}>
           <Card>
-            <Statistic title="人工接管中 (AI静默)" value={humanTickets.length} valueStyle={{ color: '#cf1322' }} />
+            <Statistic title="人工处理中" value={humanTickets.length} valueStyle={{ color: '#cf1322' }} />
           </Card>
         </Col>
         <Col span={6}>
@@ -41,7 +41,7 @@ export function DashboardPage() {
 
       <Row gutter={16}>
         <Col span={12}>
-          <Card title="待我协助（Human-in-the-Loop · 提交后 AI 自动续查）">
+          <Card title="待我协助">
             <List
               dataSource={techAssist}
               locale={{ emptyText: '暂无待技术协助的工单' }}

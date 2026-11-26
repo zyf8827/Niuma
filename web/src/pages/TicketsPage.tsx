@@ -33,10 +33,10 @@ export function TicketsPage() {
         onChange={setStatus}
         items={[
           { key: '', label: '全部' },
-          { key: 'waiting_tech_assist', label: '待技术协助 (HITL)' },
+          { key: 'waiting_tech_assist', label: '待技术协助' },
           { key: 'confirmed_issue', label: '已确认缺陷' },
           { key: 'investigating', label: 'AI 排查中' },
-          { key: 'human_handling', label: '人工接管' },
+          { key: 'human_handling', label: '人工处理' },
           { key: 'answered', label: '已答复' },
           { key: 'closed', label: '已关闭' },
         ]}

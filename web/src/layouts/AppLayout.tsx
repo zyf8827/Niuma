@@ -1,6 +1,5 @@
 import {
   AppstoreOutlined,
-  BookOutlined,
   ClusterOutlined,
   DashboardOutlined,
   LogoutOutlined,
@@ -10,6 +9,8 @@ import {
 } from '@ant-design/icons';
 import { Avatar, Button, Layout, Menu, Space, Tag, Typography } from 'antd';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { MendoraLogo } from '../components/MendoraLogo';
+import { useLiveUpdates } from '../live';
 import type { User } from '../types/domain';
 
 const { Header, Sider, Content } = Layout;
@@ -22,27 +23,46 @@ interface Props {
 export function AppLayout({ user, onLogout }: Props) {
   const location = useLocation();
   const navigate = useNavigate();
+  useLiveUpdates();
 
-  const selectedKey = location.pathname.startsWith('/tickets')
-    ? '/tickets'
-    : location.pathname.startsWith('/agents')
-      ? '/agents'
-      : location.pathname.startsWith('/knowledge')
-        ? '/knowledge'
-        : location.pathname.startsWith('/projects')
-          ? '/projects'
-          : location.pathname.startsWith('/system')
-            ? '/system'
-            : '/';
+  const selectedKey = location.pathname.startsWith('/projects')
+    ? '/projects'
+    : location.pathname.startsWith('/tickets')
+      ? '/tickets'
+      : location.pathname.startsWith('/agents')
+        ? '/agents'
+        : location.pathname.startsWith('/system')
+          ? '/system'
+          : '/';
+
+  const pageTitle =
+    selectedKey === '/projects'
+      ? '项目'
+      : selectedKey === '/tickets'
+        ? '工单中心'
+        : selectedKey === '/agents'
+          ? '运行状态'
+          : selectedKey === '/system'
+            ? '系统设置'
+            : '工作台';
 
   return (
     <Layout style={{ minHeight: '100vh' }}>
       <Sider width={220} theme="dark">
-        <div style={{ padding: '18px 20px', color: '#fff', fontWeight: 700, fontSize: 18, letterSpacing: 0.5 }}>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+            padding: '18px 20px',
+            color: '#fff',
+            fontWeight: 700,
+            fontSize: 18,
+            letterSpacing: 0.5,
+          }}
+        >
+          <MendoraLogo size={28} />
           Mendora
-          <div style={{ fontSize: 11, fontWeight: 400, color: 'rgba(255,255,255,0.65)', marginTop: 2 }}>
-            智能技术支持多 Agent 平台
-          </div>
         </div>
         <Menu
           theme="dark"
@@ -51,10 +71,9 @@ export function AppLayout({ user, onLogout }: Props) {
           onClick={({ key }) => navigate(key)}
           items={[
             { key: '/', icon: <DashboardOutlined />, label: '工作台' },
-            { key: '/agents', icon: <ClusterOutlined />, label: 'Agent 运行' },
+            { key: '/projects', icon: <AppstoreOutlined />, label: '项目' },
             { key: '/tickets', icon: <ProfileOutlined />, label: '工单中心' },
-            { key: '/knowledge', icon: <BookOutlined />, label: '知识库管理' },
-            { key: '/projects', icon: <AppstoreOutlined />, label: 'Project 与 Agent' },
+            { key: '/agents', icon: <ClusterOutlined />, label: '运行状态' },
             ...(user.role === 'super_admin' ? [{ key: '/system', icon: <SettingOutlined />, label: '系统设置' }] : []),
           ]}
         />
@@ -70,8 +89,8 @@ export function AppLayout({ user, onLogout }: Props) {
             borderBottom: '1px solid #f0f0f0',
           }}
         >
-          <Typography.Text type="secondary">
-            客观证据优先 · 非技术视角回复 · HITL 协作 · 私有记忆自学习
+          <Typography.Text strong style={{ fontSize: 15 }}>
+            {pageTitle}
           </Typography.Text>
           <Space>
             <Avatar size="small" icon={<UserOutlined />} />

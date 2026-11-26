@@ -6,16 +6,22 @@ import type {
   AgentRole,
   AgentRun,
   AuthSource,
+  ExternalSourceConfig,
   LDAPSettings,
   KBImportJob,
+  ModelTestRequest,
+  ModelTestResponse,
   NewUserInput,
   Project,
   ProjectAgentConfig,
+  ProjectRepo,
+  ProjectRepoInput,
   SandboxCheckReport,
   SystemConfigPayload,
   TechAssistFile,
   Ticket,
   TicketEvent,
+  UpdateUserInput,
   User,
 } from '../types/domain';
 
@@ -49,6 +55,10 @@ export const api = {
   listUsers: () => request<{ items: User[] }>('/api/v1/users'),
   createUser: (body: NewUserInput) =>
     request<User>('/api/v1/users', { method: 'POST', body: JSON.stringify(body) }),
+  updateUser: (id: string, body: UpdateUserInput) =>
+    request<User>(`/api/v1/users/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  deleteUser: (id: string) =>
+    request<{ deleted: boolean }>(`/api/v1/users/${id}`, { method: 'DELETE' }),
   getLDAPSettings: () => request<LDAPSettings>('/api/v1/system/ldap'),
   updateLDAPSettings: (body: Omit<LDAPSettings, 'has_bind_password'> & { bind_password?: string }) =>
     request<LDAPSettings>('/api/v1/system/ldap', { method: 'PUT', body: JSON.stringify(body) }),
@@ -66,6 +76,21 @@ export const api = {
     request<Project>(`/api/v1/projects/${id}/profile`, { method: 'PUT', body: JSON.stringify({ profile_md }) }),
   updateAgentConfig: (id: string, cfg: ProjectAgentConfig) =>
     request<Project>(`/api/v1/projects/${id}/agent-config`, { method: 'PUT', body: JSON.stringify(cfg) }),
+  testExternalSource: (projectId: string, body: ExternalSourceConfig) =>
+    request<{ ok: boolean; latency_ms: number; error?: string }>(`/api/v1/projects/${projectId}/external-sources/test`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  // Project Code Repositories
+  listProjectRepos: (projectId: string) =>
+    request<{ items: ProjectRepo[] }>(`/api/v1/projects/${projectId}/repos`),
+  createProjectRepo: (projectId: string, body: ProjectRepoInput) =>
+    request<ProjectRepo>(`/api/v1/projects/${projectId}/repos`, { method: 'POST', body: JSON.stringify(body) }),
+  updateProjectRepo: (projectId: string, repoId: string, body: ProjectRepoInput) =>
+    request<ProjectRepo>(`/api/v1/projects/${projectId}/repos/${repoId}`, { method: 'PUT', body: JSON.stringify(body) }),
+  deleteProjectRepo: (projectId: string, repoId: string) =>
+    request<{ deleted: boolean }>(`/api/v1/projects/${projectId}/repos/${repoId}`, { method: 'DELETE' }),
 
   // Agent Private Memory
   getAgentMemory: (projectId: string, role: AgentRole) =>
@@ -98,6 +123,8 @@ export const api = {
     const s = qs.toString();
     return request<{ items: Ticket[] }>(`/api/v1/tickets${s ? `?${s}` : ''}`);
   },
+  createTicket: (projectId: string, body: { title: string; summary?: string; priority?: string }) =>
+    request<Ticket>(`/api/v1/projects/${projectId}/tickets`, { method: 'POST', body: JSON.stringify(body) }),
   getTicket: (id: string) => request<Ticket>(`/api/v1/tickets/${id}`),
   listTicketTimeline: (id: string) => request<{ items: TicketEvent[] }>(`/api/v1/tickets/${id}/timeline`),
   ticketAction: (id: string, action: string, reason?: string) =>
@@ -142,6 +169,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  relayTicketReply: (id: string, content: string) =>
+    request<{ sent: boolean; event_id: string }>(`/api/v1/tickets/${id}/relay-reply`, {
+      method: 'POST',
+      body: JSON.stringify({ content }),
+    }),
   saveHumanConclusion: (id: string, human_conclusion_md: string) =>
     request<Ticket>(`/api/v1/tickets/${id}/human-conclusion`, {
       method: 'PUT',
@@ -164,6 +196,10 @@ export const api = {
     request<{ path: string; git_commit: string }>(`/api/v1/projects/${projectId}/kb/file`, {
       method: 'PUT',
       body: JSON.stringify({ path, content, reason }),
+    }),
+  kbDelete: (projectId: string, path: string) =>
+    request<{ deleted: boolean }>(`/api/v1/projects/${projectId}/kb/file?path=${encodeURIComponent(path)}`, {
+      method: 'DELETE',
     }),
   kbSearch: (projectId: string, query: string) =>
     request<{ items: Array<{ path: string; title: string; type: string; snippet: string; score: number; confidence: string }> }>(
@@ -198,6 +234,8 @@ export const api = {
   updateSystemConfig: (body: Partial<SystemConfigPayload>) =>
     request<SystemConfigPayload>('/api/v1/system/config', { method: 'PUT', body: JSON.stringify(body) }),
   resetSystemConfig: () => request<SystemConfigPayload>('/api/v1/system/config/reset', { method: 'POST' }),
+  testModel: (body: ModelTestRequest) =>
+    request<ModelTestResponse>('/api/v1/system/models/test', { method: 'POST', body: JSON.stringify(body) }),
   getSystemDefaults: () =>
     request<{
       llm: SystemConfigPayload['llm'];

@@ -6,8 +6,8 @@ import { api } from './api/client';
 import { AppLayout } from './layouts/AppLayout';
 import { AgentRuntimePage } from './pages/AgentRuntimePage';
 import { DashboardPage } from './pages/DashboardPage';
-import { KnowledgePage } from './pages/KnowledgePage';
 import { LoginPage } from './pages/LoginPage';
+import { ProjectDetailPage } from './pages/ProjectDetailPage';
 import { ProjectsPage } from './pages/ProjectsPage';
 import { SystemSettingsPage } from './pages/SystemSettingsPage';
 import { TicketDetailPage } from './pages/TicketDetailPage';
@@ -48,8 +48,9 @@ function AuthGate() {
         <Route path="/agents" element={<AgentRuntimePage />} />
         <Route path="/tickets" element={<TicketsPage />} />
         <Route path="/tickets/:id" element={<TicketDetailPage />} />
-        <Route path="/knowledge" element={<KnowledgePage />} />
         <Route path="/projects" element={<ProjectsPage />} />
+        <Route path="/projects/:projectId" element={<ProjectDetailPage />} />
+        <Route path="/knowledge" element={<Navigate to="/projects" replace />} />
         <Route path="/system" element={data.user.role === 'super_admin' ? <SystemSettingsPage /> : <Navigate to="/" replace />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>

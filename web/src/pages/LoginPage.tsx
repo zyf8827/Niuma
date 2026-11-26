@@ -3,6 +3,7 @@ import { Alert, Button, Card, Form, Input, Radio, Typography } from 'antd';
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api/client';
+import { MendoraLogo } from '../components/MendoraLogo';
 import type { AuthSource, User } from '../types/domain';
 
 export function LoginPage({ onSuccess }: { onSuccess: (u: User) => void }) {
@@ -26,11 +27,14 @@ export function LoginPage({ onSuccess }: { onSuccess: (u: User) => void }) {
   return (
     <div style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', background: '#f0f2f5' }}>
       <Card style={{ width: 380, boxShadow: '0 8px 24px rgba(0,0,0,0.08)' }}>
-        <Typography.Title level={3} style={{ marginBottom: 4, textAlign: 'center' }}>
+        <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 12 }}>
+          <MendoraLogo size={44} />
+        </div>
+        <Typography.Title level={3} style={{ marginTop: 0, marginBottom: 4, textAlign: 'center' }}>
           Mendora 控制台
         </Typography.Title>
         <Typography.Paragraph type="secondary" style={{ textAlign: 'center', marginBottom: 24 }}>
-          基于多 Agent 架构的智能技术支持系统
+          智能技术支持工作台
         </Typography.Paragraph>
         {error && <Alert type="error" message={error} showIcon style={{ marginBottom: 16 }} />}
         <Form layout="vertical" onFinish={onFinish} initialValues={{ source: 'local' }}>
@@ -52,9 +56,11 @@ export function LoginPage({ onSuccess }: { onSuccess: (u: User) => void }) {
             登录
           </Button>
         </Form>
-        {options?.dev_seed && <Typography.Paragraph type="secondary" style={{ fontSize: 12, marginTop: 16, marginBottom: 0 }}>
-          开发种子账号：<code>admin / admin123</code>（超管）或 <code>dev1 / dev123</code>（研发）
-        </Typography.Paragraph>}
+        {import.meta.env.DEV && options?.dev_seed && (
+          <Typography.Paragraph type="secondary" style={{ fontSize: 12, marginTop: 16, marginBottom: 0 }}>
+            开发环境可用 <code>admin / admin123</code>（管理员）或 <code>dev1 / dev123</code>（研发）登录
+          </Typography.Paragraph>
+        )}
       </Card>
     </div>
   );

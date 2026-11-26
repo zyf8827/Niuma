@@ -1,0 +1,64 @@
+import { useQueryClient } from '@tanstack/react-query';
+import { useEffect } from 'react';
+
+interface LiveChange {
+  kind?: string;
+  ticket_id?: string;
+}
+
+// useLiveUpdates reloads status queries when the server reports a committed change.
+// Step-by-step run progress stays on the per-run event stream.
+export function useLiveUpdates() {
+  const qc = useQueryClient();
+  useEffect(() => {
+    const es = new EventSource('/api/v1/live', { withCredentials: true });
+    let closed = false;
+    let timer = 0;
+    const pending = new Set<string>();
+    const flush = () => {
+      timer = 0;
+      for (const key of pending) {
+        void qc.invalidateQueries({ queryKey: key.split('\0') });
+      }
+      pending.clear();
+    };
+    const schedule = (queryKey: string[]) => {
+      pending.add(queryKey.join('\0'));
+      if (!timer) timer = window.setTimeout(flush, 200);
+    };
+    const refresh = (change: LiveChange) => {
+      schedule(['agent-runtime']);
+      schedule(['tickets']);
+      schedule(['project-tickets']);
+      if (change.ticket_id && change.kind !== 'refresh') {
+        schedule(['ticket', change.ticket_id]);
+        schedule(['ticket-timeline', change.ticket_id]);
+        schedule(['ticket-runs', change.ticket_id]);
+      } else {
+        schedule(['ticket']);
+        schedule(['ticket-timeline']);
+        schedule(['ticket-runs']);
+      }
+      if (change.kind === 'kb_import' || change.kind === 'refresh') {
+        schedule(['kb-imports']);
+      }
+    };
+    es.addEventListener('status', (event) => {
+      let change: LiveChange = { kind: 'refresh' };
+      try {
+        change = JSON.parse((event as MessageEvent<string>).data) as LiveChange;
+      } catch {
+        change = { kind: 'refresh' };
+      }
+      refresh(change);
+    });
+    es.onopen = () => {
+      if (!closed) refresh({ kind: 'refresh' });
+    };
+    return () => {
+      closed = true;
+      window.clearTimeout(timer);
+      es.close();
+    };
+  }, [qc]);
+}
