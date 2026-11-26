@@ -18,6 +18,7 @@ export interface ProjectModelConfig {
   curator?: string;
   memory_reflect?: string;
   vision?: string;
+  ocr?: string;
   asr?: string;
   embedding?: string;
   rerank?: string;
@@ -87,6 +88,16 @@ export interface SystemConfigPayload {
     role_default_profiles: Record<string, string>;
     providers: Record<string, { base_url: string; api_key_env: string }>;
     model_profiles: Record<string, { provider: string; model: string; max_context?: number; dims?: number; fallback?: string[] }>;
+  };
+  media: {
+    auto_preprocess_enabled: boolean;
+    image_vlm_desc_enabled: boolean;
+    multimodal_embed_enabled: boolean;
+    audio_max_minutes: number;
+    audio_segment_seconds: number;
+    video_scene_threshold: number;
+    video_fallback_interval_sec: number;
+    video_max_keyframes: number;
   };
   sandbox: {
     default_image: string;

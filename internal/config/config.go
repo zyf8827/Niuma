@@ -13,10 +13,23 @@ type Config struct {
 	Storage   StorageConfig   `yaml:"storage" json:"storage"`
 	Sandbox   SandboxConfig   `yaml:"sandbox" json:"sandbox"`
 	LLM       LLMConfig       `yaml:"llm" json:"llm"`
+	Media     MediaConfig     `yaml:"media" json:"media"`
 	Channel   ChannelConfig   `yaml:"channel" json:"channel"`
 	Harness   HarnessConfig   `yaml:"harness" json:"harness"`
 	Notify    NotifyConfig    `yaml:"notify" json:"notify"`
 	Retention RetentionConfig `yaml:"retention" json:"retention"`
+}
+
+// MediaConfig controls multimodal preprocessing, long-audio truncation/chunking, and video keyframe extraction.
+type MediaConfig struct {
+	AutoPreprocessEnabled    bool    `yaml:"auto_preprocess_enabled" json:"auto_preprocess_enabled"`
+	ImageVLMDescEnabled      bool    `yaml:"image_vlm_desc_enabled" json:"image_vlm_desc_enabled"`
+	MultimodalEmbedEnabled   bool    `yaml:"multimodal_embed_enabled" json:"multimodal_embed_enabled"`
+	AudioMaxMinutes          int     `yaml:"audio_max_minutes" json:"audio_max_minutes"`                   // Truncate audio longer than N minutes (default 10)
+	AudioSegmentSeconds      int     `yaml:"audio_segment_seconds" json:"audio_segment_seconds"`           // Chunk length sent to vLLM/OpenAI ASR (default 180s)
+	VideoSceneThreshold      float64 `yaml:"video_scene_threshold" json:"video_scene_threshold"`           // ffmpeg scene change threshold (default 0.15)
+	VideoFallbackIntervalSec int     `yaml:"video_fallback_interval_sec" json:"video_fallback_interval_sec"` // Guaranteed frame interval (default 2s)
+	VideoMaxKeyframes        int     `yaml:"video_max_keyframes" json:"video_max_keyframes"`               // Max keyframes extracted on ingest (default 16)
 }
 
 type ServerConfig struct {
@@ -155,6 +168,16 @@ func Default() *Config {
 			AgentEventsDays: 180,
 			AuditLogsDays:   365,
 		},
+		Media: MediaConfig{
+			AutoPreprocessEnabled:    true,
+			ImageVLMDescEnabled:      true,
+			MultimodalEmbedEnabled:   true,
+			AudioMaxMinutes:          10,
+			AudioSegmentSeconds:      180,
+			VideoSceneThreshold:      0.15,
+			VideoFallbackIntervalSec: 2,
+			VideoMaxKeyframes:        16,
+		},
 		LLM: LLMConfig{
 			DefaultModelProfile: "strong",
 			RoleDefaultProfiles: map[string]string{
@@ -163,6 +186,7 @@ func Default() *Config {
 				"curator":        "",
 				"memory_reflect": "",
 				"vision":         "vision",
+				"ocr":            "ocr",
 				"asr":            "asr",
 				"embedding":      "embed",
 				"rerank":         "rerank",
@@ -175,9 +199,10 @@ func Default() *Config {
 				"fast":   {Provider: "dashscope", Model: "qwen-plus", MaxContext: 128000},
 				"strong": {Provider: "deepseek", Model: "deepseek-chat", MaxContext: 128000, Fallback: []string{"dashscope/qwen-max"}},
 				"vision": {Provider: "dashscope", Model: "qwen-vl-max"},
-				"asr":    {Provider: "dashscope", Model: "paraformer-v2"},
-				"embed":  {Provider: "dashscope", Model: "text-embedding-v3", Dims: 1024},
-				"rerank": {Provider: "dashscope", Model: "gte-rerank"},
+				"ocr":    {Provider: "dashscope", Model: "qwen-vl-ocr"},
+				"asr":    {Provider: "dashscope", Model: "qwen3-asr"},
+				"embed":  {Provider: "dashscope", Model: "qwen3-vl-embedding", Dims: 1024},
+				"rerank": {Provider: "dashscope", Model: "qwen3-vl-reranker"},
 			},
 		},
 	}

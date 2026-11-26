@@ -55,6 +55,16 @@ retention:
   agent_events_days: 180
   audit_logs_days: 365
 
+media:
+  auto_preprocess_enabled: true
+  image_vlm_desc_enabled: true
+  multimodal_embed_enabled: true
+  audio_max_minutes: 10              # 长音频超出自动截断，防止打爆 vLLM ASR
+  audio_segment_seconds: 180         # 单段切片时长（3 分钟）
+  video_scene_threshold: 0.15        # ffmpeg 场景突变抽帧阈值
+  video_fallback_interval_sec: 2     # 保底每 2 秒 1 帧
+  video_max_keyframes: 16            # 入库单视频最多抽 16 帧
+
 llm:
   default_model_profile: "strong"
   role_default_profiles:
@@ -63,6 +73,7 @@ llm:
     curator: ""
     memory_reflect: ""
     vision: "vision"
+    ocr: "ocr"
     asr: "asr"
     embedding: "embed"
     rerank: "rerank"
@@ -86,13 +97,16 @@ llm:
     vision:
       provider: "dashscope"
       model: "qwen-vl-max"
+    ocr:
+      provider: "dashscope"
+      model: "qwen-vl-ocr"
     asr:
       provider: "dashscope"
-      model: "paraformer-v2"
+      model: "qwen3-asr"
     embed:
       provider: "dashscope"
-      model: "text-embedding-v3"
+      model: "qwen3-vl-embedding"
       dims: 1024
     rerank:
       provider: "dashscope"
-      model: "gte-rerank"
+      model: "qwen3-vl-reranker"

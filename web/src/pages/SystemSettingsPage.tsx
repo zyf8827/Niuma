@@ -21,6 +21,7 @@ import {
   Row,
   Select,
   Space,
+  Switch,
   Table,
   Tabs,
   Tag,
@@ -48,9 +49,11 @@ export function SystemSettingsPage() {
       role_curator: data.llm.role_default_profiles?.curator ?? '',
       role_memory_reflect: data.llm.role_default_profiles?.memory_reflect ?? '',
       role_vision: data.llm.role_default_profiles?.vision ?? '',
+      role_ocr: data.llm.role_default_profiles?.ocr ?? '',
       role_asr: data.llm.role_default_profiles?.asr ?? '',
       role_embedding: data.llm.role_default_profiles?.embedding ?? '',
       role_rerank: data.llm.role_default_profiles?.rerank ?? '',
+      media: data.media,
       sandbox: data.sandbox,
       channel: data.channel,
       harness: data.harness,
@@ -94,6 +97,7 @@ export function SystemSettingsPage() {
             curator: v.role_curator ?? '',
             memory_reflect: v.role_memory_reflect ?? '',
             vision: v.role_vision ?? '',
+            ocr: v.role_ocr ?? '',
             asr: v.role_asr ?? '',
             embedding: v.role_embedding ?? '',
             rerank: v.role_rerank ?? '',
@@ -101,6 +105,7 @@ export function SystemSettingsPage() {
           providers: provMap,
           model_profiles: profMap,
         },
+        media: v.media,
         sandbox: v.sandbox,
         channel: v.channel,
         harness: v.harness,
@@ -199,7 +204,12 @@ export function SystemSettingsPage() {
                       </Form.Item>
                     </Col>
                     <Col span={8}>
-                      <Form.Item name="role_asr" label="语音转写 (ASR)">
+                      <Form.Item name="role_ocr" label="高精度 OCR 模型 (OpenAI/vLLM)" extra="如 DeepSeek-OCR / PaddleOCR-VL / Qwen-VL-OCR；留空降级离线 RapidOCR">
+                        <Select options={optionalProfileOpts} />
+                      </Form.Item>
+                    </Col>
+                    <Col span={8}>
+                      <Form.Item name="role_asr" label="语音转写 (ASR · /v1/audio/transcriptions)" extra="如 Qwen3-ASR / SenseVoice / Whisper">
                         <Select options={optionalProfileOpts} />
                       </Form.Item>
                     </Col>
@@ -359,6 +369,81 @@ export function SystemSettingsPage() {
                       ]}
                     />
                   </Card>
+                </Space>
+              ),
+            },
+            {
+              key: 'media',
+              label: '多模态与音视频',
+              children: (
+                <Space direction="vertical" size={16} style={{ width: '100%' }}>
+                  <Alert
+                    type="info"
+                    showIcon
+                    message="入库自动轻量预处理（离线 RapidOCR + 轻量 VLM + 场景突变抽帧 + ASR），排查期开放多工具供 Agent 按需深挖；长音频按配置自动截断与分段切片，兼容 vLLM ASR 窗口限制。"
+                  />
+                  <Row gutter={16}>
+                    <Col span={8}>
+                      <Form.Item name={['media', 'auto_preprocess_enabled']} label="启用入库自动多模态预处理" valuePropName="checked">
+                        <Switch />
+                      </Form.Item>
+                    </Col>
+                    <Col span={8}>
+                      <Form.Item name={['media', 'image_vlm_desc_enabled']} label="入库生成图片 VLM 结构化摘要" valuePropName="checked">
+                        <Switch />
+                      </Form.Item>
+                    </Col>
+                    <Col span={8}>
+                      <Form.Item name={['media', 'multimodal_embed_enabled']} label="启用工单附图多模态向量索引（以图搜图）" valuePropName="checked">
+                        <Switch />
+                      </Form.Item>
+                    </Col>
+                    <Col span={8}>
+                      <Form.Item
+                        name={['media', 'audio_max_minutes']}
+                        label="长音频最大处理时长 (分钟)"
+                        extra="超出此时长自动截断并提示，默认 10 分钟"
+                      >
+                        <InputNumber min={1} max={120} style={{ width: '100%' }} />
+                      </Form.Item>
+                    </Col>
+                    <Col span={8}>
+                      <Form.Item
+                        name={['media', 'audio_segment_seconds']}
+                        label="音频分段切片时长 (秒)"
+                        extra="兼容 vLLM ASR 单请求上限，推荐 180 秒（3 分钟）"
+                      >
+                        <InputNumber min={30} max={600} step={30} style={{ width: '100%' }} />
+                      </Form.Item>
+                    </Col>
+                    <Col span={8}>
+                      <Form.Item
+                        name={['media', 'video_scene_threshold']}
+                        label="视频场景突变抽帧阈值"
+                        extra="ffmpeg scene 阈值，推荐 0.15（越小抽帧越密）"
+                      >
+                        <InputNumber min={0.05} max={0.8} step={0.05} style={{ width: '100%' }} />
+                      </Form.Item>
+                    </Col>
+                    <Col span={8}>
+                      <Form.Item
+                        name={['media', 'video_fallback_interval_sec']}
+                        label="视频保底抽帧间隔 (秒)"
+                        extra="无画面突变时保底间隔，默认 2 秒"
+                      >
+                        <InputNumber min={1} max={30} style={{ width: '100%' }} />
+                      </Form.Item>
+                    </Col>
+                    <Col span={8}>
+                      <Form.Item
+                        name={['media', 'video_max_keyframes']}
+                        label="单视频入库最大关键帧数"
+                        extra="默认 16 帧（Agent 排查期可对可疑时段加密重抽）"
+                      >
+                        <InputNumber min={4} max={64} style={{ width: '100%' }} />
+                      </Form.Item>
+                    </Col>
+                  </Row>
                 </Space>
               ),
             },

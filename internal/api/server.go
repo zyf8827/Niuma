@@ -819,6 +819,7 @@ func (s *Server) handleGetSystemConfig(w http.ResponseWriter, _ *http.Request) {
 	defer s.cfgMu.RUnlock()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"llm":       s.cfg.LLM,
+		"media":     s.cfg.Media,
 		"sandbox":   s.cfg.Sandbox,
 		"channel":   s.cfg.Channel,
 		"harness":   s.cfg.Harness,
@@ -830,6 +831,7 @@ func (s *Server) handleGetSystemConfig(w http.ResponseWriter, _ *http.Request) {
 func (s *Server) handleUpdateSystemConfig(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		LLM       *config.LLMConfig       `json:"llm"`
+		Media     *config.MediaConfig     `json:"media"`
 		Sandbox   *config.SandboxConfig   `json:"sandbox"`
 		Channel   *config.ChannelConfig   `json:"channel"`
 		Harness   *config.HarnessConfig   `json:"harness"`
@@ -849,7 +851,6 @@ func (s *Server) handleUpdateSystemConfig(w http.ResponseWriter, r *http.Request
 			s.cfg.LLM.RoleDefaultProfiles = body.LLM.RoleDefaultProfiles
 		}
 		if body.LLM.Providers != nil {
-			// Preserve existing API keys if not overwritten
 			for k, p := range body.LLM.Providers {
 				if p.APIKey == "" {
 					if prev, ok := s.cfg.LLM.Providers[k]; ok {
@@ -863,6 +864,9 @@ func (s *Server) handleUpdateSystemConfig(w http.ResponseWriter, r *http.Request
 		if body.LLM.ModelProfiles != nil {
 			s.cfg.LLM.ModelProfiles = body.LLM.ModelProfiles
 		}
+	}
+	if body.Media != nil {
+		s.cfg.Media = *body.Media
 	}
 	if body.Sandbox != nil {
 		s.cfg.Sandbox = *body.Sandbox
@@ -881,6 +885,7 @@ func (s *Server) handleUpdateSystemConfig(w http.ResponseWriter, r *http.Request
 	}
 	resp := map[string]any{
 		"llm":       s.cfg.LLM,
+		"media":     s.cfg.Media,
 		"sandbox":   s.cfg.Sandbox,
 		"channel":   s.cfg.Channel,
 		"harness":   s.cfg.Harness,
@@ -895,6 +900,7 @@ func (s *Server) handleResetSystemConfig(w http.ResponseWriter, _ *http.Request)
 	def := config.Default()
 	s.cfgMu.Lock()
 	s.cfg.LLM = def.LLM
+	s.cfg.Media = def.Media
 	s.cfg.Sandbox = def.Sandbox
 	s.cfg.Channel = def.Channel
 	s.cfg.Harness = def.Harness
@@ -902,6 +908,7 @@ func (s *Server) handleResetSystemConfig(w http.ResponseWriter, _ *http.Request)
 	s.cfg.Retention = def.Retention
 	resp := map[string]any{
 		"llm":       s.cfg.LLM,
+		"media":     s.cfg.Media,
 		"sandbox":   s.cfg.Sandbox,
 		"channel":   s.cfg.Channel,
 		"harness":   s.cfg.Harness,

@@ -1,0 +1,252 @@
+package media
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+
+	"mendora/internal/config"
+	"mendora/internal/harness/llm"
+)
+
+type AudioSegmentPlan struct {
+	Index       int
+	StartSec    int
+	DurationSec int
+}
+
+type AudioPlan struct {
+	TotalDurationSec int
+	EffectiveSec     int
+	Truncated        bool
+	Segments         []AudioSegmentPlan
+}
+
+// PlanAudioSegments enforces AudioMaxMinutes truncation and AudioSegmentSeconds chunking
+// so long recordings never exceed vLLM / OpenAI ASR single-request limits.
+func PlanAudioSegments(totalDurationSec int, cfg config.MediaConfig) AudioPlan {
+	maxMin := cfg.AudioMaxMinutes
+	if maxMin <= 0 {
+		maxMin = 10
+	}
+	segSec := cfg.AudioSegmentSeconds
+	if segSec <= 0 {
+		segSec = 180
+	}
+	maxSec := maxMin * 60
+	effective := totalDurationSec
+	truncated := false
+	if effective > maxSec {
+		effective = maxSec
+		truncated = true
+	}
+	if effective <= 0 {
+		effective = segSec
+	}
+	var segs []AudioSegmentPlan
+	for idx, start := 0, 0; start < effective; idx, start = idx+1, start+segSec {
+		dur := segSec
+		if start+dur > effective {
+			dur = effective - start
+		}
+		segs = append(segs, AudioSegmentPlan{Index: idx, StartSec: start, DurationSec: dur})
+	}
+	return AudioPlan{
+		TotalDurationSec: totalDurationSec,
+		EffectiveSec:     effective,
+		Truncated:        truncated,
+		Segments:         segs,
+	}
+}
+
+// BuildSceneKeyframeArgs builds ffmpeg args combining scene-change detection with a guaranteed fallback interval
+// so fleeting mobile UI error toasts are captured without blowing up frame counts.
+func BuildSceneKeyframeArgs(videoPath, outPattern string, cfg config.MediaConfig) []string {
+	scene := cfg.VideoSceneThreshold
+	if scene <= 0 {
+		scene = 0.15
+	}
+	interval := cfg.VideoFallbackIntervalSec
+	if interval <= 0 {
+		interval = 2
+	}
+	maxFrames := cfg.VideoMaxKeyframes
+	if maxFrames <= 0 {
+		maxFrames = 16
+	}
+	filter := fmt.Sprintf("select='gt(scene,%.2f)+isnan(prev_selected_t)+gte(t-prev_selected_t,%d)',scale='min(1280,iw)':-2", scene, interval)
+	return []string{
+		"-hide_banner", "-loglevel", "error",
+		"-i", videoPath,
+		"-vf", filter,
+		"-vsync", "vfr",
+		"-frames:v", fmt.Sprintf("%d", maxFrames),
+		outPattern,
+	}
+}
+
+// BuildRangeFrameArgs extracts dense frames in [startSec, endSec] at fps (capped at 5 fps) for Agent deep-dive.
+func BuildRangeFrameArgs(videoPath, outPattern string, startSec, endSec, fps float64) []string {
+	if startSec < 0 {
+		startSec = 0
+	}
+	if endSec <= startSec {
+		endSec = startSec + 5
+	}
+	if endSec-startSec > 30 {
+		endSec = startSec + 30
+	}
+	if fps <= 0 {
+		fps = 2
+	}
+	if fps > 5 {
+		fps = 5
+	}
+	return []string{
+		"-hide_banner", "-loglevel", "error",
+		"-ss", fmt.Sprintf("%.2f", startSec),
+		"-to", fmt.Sprintf("%.2f", endSec),
+		"-i", videoPath,
+		"-vf", fmt.Sprintf("fps=%.2f,scale='min(1280,iw)':-2", fps),
+		"-frames:v", "40",
+		outPattern,
+	}
+}
+
+type ASRClient interface {
+	TranscribeAudio(ctx context.Context, profileName, filename string, audioBytes []byte, language string) (*llm.Transcript, error)
+}
+
+// TranscribeLongAudio trims audio to cfg.AudioMaxMinutes, slices into cfg.AudioSegmentSeconds WAV chunks via ffmpeg,
+// sends each chunk to the configured OpenAI/vLLM ASR endpoint, and stitches timestamped output.
+func TranscribeLongAudio(ctx context.Context, asr ASRClient, profileName, audioPath string, totalDurationSec int, language string, cfg config.MediaConfig) (string, error) {
+	plan := PlanAudioSegments(totalDurationSec, cfg)
+	tmpDir, err := os.MkdirTemp("", "mendora-asr-*")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(tmpDir)
+
+	var out strings.Builder
+	if plan.Truncated {
+		fmt.Fprintf(&out, "[音频总长 %s，已按系统配置自动截断并仅转写前 %d 分钟]\n", formatMMSS(plan.TotalDurationSec), cfg.AudioMaxMinutes)
+	}
+	for _, seg := range plan.Segments {
+		chunkPath := filepath.Join(tmpDir, fmt.Sprintf("seg_%03d.wav", seg.Index))
+		cmd := exec.CommandContext(ctx, "ffmpeg",
+			"-hide_banner", "-loglevel", "error", "-y",
+			"-ss", fmt.Sprintf("%d", seg.StartSec),
+			"-t", fmt.Sprintf("%d", seg.DurationSec),
+			"-i", audioPath,
+			"-vn", "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le",
+			chunkPath,
+		)
+		if b, err := cmd.CombinedOutput(); err != nil {
+			return "", fmt.Errorf("ffmpeg audio slice failed: %w (%s)", err, strings.TrimSpace(string(b)))
+		}
+		raw, err := os.ReadFile(chunkPath)
+		if err != nil {
+			return "", err
+		}
+		tr, err := asr.TranscribeAudio(ctx, profileName, filepath.Base(chunkPath), raw, language)
+		if err != nil {
+			return "", fmt.Errorf("asr segment %d failed: %w", seg.Index, err)
+		}
+		if strings.TrimSpace(tr.Text) != "" {
+			fmt.Fprintf(&out, "[%s - %s] %s\n", formatMMSS(seg.StartSec), formatMMSS(seg.StartSec+seg.DurationSec), strings.TrimSpace(tr.Text))
+		}
+	}
+	return strings.TrimSpace(out.String()), nil
+}
+
+func formatMMSS(sec int) string {
+	return fmt.Sprintf("%02d:%02d", sec/60, sec%60)
+}
+
+// --- Project-isolated Multimodal Attachment Vector Index (Image-to-Historical-Ticket Search) ---
+
+type MediaRecord struct {
+	ProjectID    string    `json:"project_id"`
+	TicketID     string    `json:"ticket_id"`
+	TicketNumber string    `json:"ticket_number"`
+	FileID       string    `json:"file_id"`
+	Caption      string    `json:"caption"`
+	Vector       []float32 `json:"-"`
+}
+
+type SimilarMediaHit struct {
+	TicketID     string  `json:"ticket_id"`
+	TicketNumber string  `json:"ticket_number"`
+	FileID       string  `json:"file_id"`
+	Caption      string  `json:"caption"`
+	Score        float64 `json:"score"`
+}
+
+type MediaVectorIndex struct {
+	mu      sync.RWMutex
+	records []MediaRecord
+}
+
+func NewMediaVectorIndex() *MediaVectorIndex {
+	return &MediaVectorIndex{}
+}
+
+func (idx *MediaVectorIndex) Upsert(rec MediaRecord) {
+	idx.mu.Lock()
+	defer idx.mu.Unlock()
+	for i, r := range idx.records {
+		if r.ProjectID == rec.ProjectID && r.FileID == rec.FileID {
+			idx.records[i] = rec
+			return
+		}
+	}
+	idx.records = append(idx.records, rec)
+}
+
+func (idx *MediaVectorIndex) SearchSimilar(projectID string, queryVec []float32, topK int) []SimilarMediaHit {
+	if topK <= 0 {
+		topK = 5
+	}
+	idx.mu.RLock()
+	defer idx.mu.RUnlock()
+
+	var hits []SimilarMediaHit
+	for _, r := range idx.records {
+		if r.ProjectID != projectID || len(r.Vector) != len(queryVec) || len(queryVec) == 0 {
+			continue
+		}
+		sc := cosineSim(queryVec, r.Vector)
+		hits = append(hits, SimilarMediaHit{
+			TicketID:     r.TicketID,
+			TicketNumber: r.TicketNumber,
+			FileID:       r.FileID,
+			Caption:      r.Caption,
+			Score:        math.Round(sc*10000) / 10000,
+		})
+	}
+	sort.Slice(hits, func(i, j int) bool { return hits[i].Score > hits[j].Score })
+	if len(hits) > topK {
+		hits = hits[:topK]
+	}
+	return hits
+}
+
+func cosineSim(a, b []float32) float64 {
+	var dot, na, nb float64
+	for i := range a {
+		fa, fb := float64(a[i]), float64(b[i])
+		dot += fa * fb
+		na += fa * fa
+		nb += fb * fb
+	}
+	if na == 0 || nb == 0 {
+		return 0
+	}
+	return dot / (math.Sqrt(na) * math.Sqrt(nb))
+}

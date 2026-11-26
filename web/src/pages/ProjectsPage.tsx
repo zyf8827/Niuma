@@ -212,6 +212,21 @@ export function ProjectsPage() {
                               <Select options={profileOptions} />
                             </Form.Item>
                           </Col>
+                          <Col span={8}>
+                            <Form.Item name={['models', 'ocr']} label="高精度 OCR 模型">
+                              <Select options={profileOptions} />
+                            </Form.Item>
+                          </Col>
+                          <Col span={8}>
+                            <Form.Item name={['models', 'asr']} label="语音转写 (ASR)">
+                              <Select options={profileOptions} />
+                            </Form.Item>
+                          </Col>
+                          <Col span={8}>
+                            <Form.Item name={['models', 'embedding']} label="多模态/文本 Embedding">
+                              <Select options={profileOptions} />
+                            </Form.Item>
+                          </Col>
                         </Row>
                         <Card size="small" title="当前实际生效模型与继承来源">
                           <Space wrap>

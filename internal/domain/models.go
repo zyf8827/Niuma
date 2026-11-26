@@ -78,6 +78,7 @@ type ProjectModelConfig struct {
 	Curator       string `json:"curator,omitempty"`
 	MemoryReflect string `json:"memory_reflect,omitempty"`
 	Vision        string `json:"vision,omitempty"`
+	OCR           string `json:"ocr,omitempty"`
 	ASR           string `json:"asr,omitempty"`
 	Embedding     string `json:"embedding,omitempty"`
 	Rerank        string `json:"rerank,omitempty"`
