@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"time"
@@ -77,16 +78,42 @@ func AutoCloseAnswered(ctx context.Context, st store.Store, autoCloseAfter time.
 	if err != nil {
 		return 0, err
 	}
+	projectWindows := map[string]time.Duration{}
 	closed := 0
 	for _, tk := range items {
-		if ticket.ShouldAutoClose(tk, now, autoCloseAfter) {
-			tk.Resolution = "auto_closed"
-			if err := ticket.Transition(tk, domain.TicketStatusClosed, now); err == nil {
-				if err := st.UpdateTicket(ctx, tk); err == nil {
-					closed++
+		window, known := projectWindows[tk.ProjectID]
+		if !known {
+			window = autoCloseAfter
+			prj, err := st.GetProject(ctx, tk.ProjectID)
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				return closed, err
+			}
+			if prj != nil {
+				days := prj.AgentConfig.Lifecycle.AnsweredAutocloseDays
+				if days > 0 && days <= 36500 {
+					window = time.Duration(days) * 24 * time.Hour
 				}
 			}
+			projectWindows[tk.ProjectID] = window
 		}
+		if !ticket.ShouldAutoClose(tk, now, window) {
+			continue
+		}
+		if err := ticket.Transition(tk, domain.TicketStatusClosed, now); err != nil {
+			return closed, err
+		}
+		tk.Resolution = "auto_closed"
+		ev := &domain.TicketEvent{
+			ID: domain.NewID("tevt"), TicketID: tk.ID, Type: "status_changed", Actor: "system",
+			CreatedAt: now, Payload: []byte(`{"from":"answered","to":"closed","reason":"auto_closed"}`),
+		}
+		if err := st.UpdateTicket(ctx, tk, ev); err != nil {
+			if errors.Is(err, store.ErrConflict) {
+				continue
+			}
+			return closed, err
+		}
+		closed++
 	}
 	return closed, nil
 }

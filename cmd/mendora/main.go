@@ -71,6 +71,13 @@ func main() {
 		}
 		return err
 	})
+	sched.Add("waiting_ticket_timeouts", time.Minute, func(ctx context.Context) error {
+		n, err := scheduler.ApplyWaitingTimeouts(ctx, st, time.Now().UTC())
+		if n > 0 {
+			logger.Info("applied waiting ticket timeouts", "count", n)
+		}
+		return err
+	})
 	sched.Add("ticket_agent", time.Second, srv.ProcessTicketAgentEvent)
 	schedDone := sched.Start(schedCtx)
 
