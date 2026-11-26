@@ -17,6 +17,7 @@ mendora.yaml
 web/node_modules/
 web/dist/
 web/.vite/
+*.tsbuildinfo
 
 # OS & IDE
 .DS_Store

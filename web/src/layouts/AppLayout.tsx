@@ -1,5 +1,6 @@
 import {
   AppstoreOutlined,
+  BookOutlined,
   DashboardOutlined,
   LogoutOutlined,
   ProfileOutlined,
@@ -23,11 +24,13 @@ export function AppLayout({ user, onLogout }: Props) {
 
   const selectedKey = location.pathname.startsWith('/tickets')
     ? '/tickets'
-    : location.pathname.startsWith('/projects')
-      ? '/projects'
-      : location.pathname.startsWith('/system')
-        ? '/system'
-        : '/';
+    : location.pathname.startsWith('/knowledge')
+      ? '/knowledge'
+      : location.pathname.startsWith('/projects')
+        ? '/projects'
+        : location.pathname.startsWith('/system')
+          ? '/system'
+          : '/';
 
   return (
     <Layout style={{ minHeight: '100vh' }}>
@@ -46,6 +49,7 @@ export function AppLayout({ user, onLogout }: Props) {
           items={[
             { key: '/', icon: <DashboardOutlined />, label: '工作台' },
             { key: '/tickets', icon: <ProfileOutlined />, label: '工单中心' },
+            { key: '/knowledge', icon: <BookOutlined />, label: '知识库管理' },
             { key: '/projects', icon: <AppstoreOutlined />, label: 'Project 与 Agent' },
             { key: '/system', icon: <SettingOutlined />, label: '系统设置' },
           ]}

@@ -21,6 +21,7 @@ import (
 	"mendora/internal/harness/llm"
 	"mendora/internal/harness/memory"
 	"mendora/internal/harness/sandbox"
+	"mendora/internal/knowledge/builtin"
 	"mendora/internal/store"
 	"mendora/internal/ticket"
 )
@@ -31,17 +32,19 @@ type Server struct {
 	store   store.Store
 	auth    *auth.Service
 	mem     *memory.Manager
+	kb      *builtin.Service
 	sandbox *sandbox.Manager
 	sse     *SSEBroker
 	logger  *slog.Logger
 }
 
-func NewServer(cfg *config.Config, st store.Store, authSvc *auth.Service, mem *memory.Manager, sbx *sandbox.Manager, logger *slog.Logger) *Server {
+func NewServer(cfg *config.Config, st store.Store, authSvc *auth.Service, mem *memory.Manager, kb *builtin.Service, sbx *sandbox.Manager, logger *slog.Logger) *Server {
 	return &Server{
 		cfg:     cfg,
 		store:   st,
 		auth:    authSvc,
 		mem:     mem,
+		kb:      kb,
 		sandbox: sbx,
 		sse:     NewSSEBroker(),
 		logger:  logger,
@@ -80,6 +83,15 @@ func (s *Server) Router() http.Handler {
 			r.Put("/projects/{id}/agent-memory/{role}", s.handlePutAgentMemory)
 			r.Get("/projects/{id}/agent-memory/{role}/changes", s.handleListMemoryChanges)
 			r.Post("/projects/{id}/agent-memory/{role}/reflect", s.handleTriggerMemoryReflect)
+
+			// Builtin Knowledge Base (Markdown + Git)
+			r.Get("/projects/{id}/kb/tree", s.handleKBTree)
+			r.Get("/projects/{id}/kb/file", s.handleKBRead)
+			r.Put("/projects/{id}/kb/file", s.handleKBWrite)
+			r.Delete("/projects/{id}/kb/file", s.handleKBDelete)
+			r.Post("/projects/{id}/kb/search", s.handleKBSearch)
+			r.Get("/projects/{id}/kb/history", s.handleKBHistory)
+			r.Post("/projects/{id}/kb/rollback", s.handleKBRollback)
 
 			// Tickets
 			r.Get("/tickets", s.handleListTickets)
@@ -728,6 +740,137 @@ func (s *Server) handleCheckSandbox(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	rep := s.sandbox.CheckEnvironment(r.Context(), body.Image)
 	writeJSON(w, http.StatusOK, rep)
+}
+
+func (s *Server) handleKBTree(w http.ResponseWriter, r *http.Request) {
+	p, err := s.store.GetProject(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "project not found")
+		return
+	}
+	items, err := s.kb.ListTree(p.Key)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) handleKBRead(w http.ResponseWriter, r *http.Request) {
+	p, err := s.store.GetProject(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "project not found")
+		return
+	}
+	path := r.URL.Query().Get("path")
+	content, meta, err := s.kb.Read(p.Key, path)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"path": path, "meta": meta, "content": content})
+}
+
+func (s *Server) handleKBWrite(w http.ResponseWriter, r *http.Request) {
+	p, err := s.store.GetProject(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "project not found")
+		return
+	}
+	var body struct {
+		Path    string `json:"path"`
+		Content string `json:"content"`
+		Reason  string `json:"reason"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Path == "" {
+		writeErr(w, http.StatusBadRequest, "path and content are required")
+		return
+	}
+	if body.Reason == "" {
+		body.Reason = "web edit"
+	}
+	u := auth.CurrentUser(r.Context())
+	commit, err := s.kb.Write(p.Key, body.Path, body.Content, "human:"+u.Username, body.Reason)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"path": body.Path, "git_commit": commit})
+}
+
+func (s *Server) handleKBDelete(w http.ResponseWriter, r *http.Request) {
+	p, err := s.store.GetProject(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "project not found")
+		return
+	}
+	path := r.URL.Query().Get("path")
+	u := auth.CurrentUser(r.Context())
+	commit, err := s.kb.Delete(p.Key, path, "human:"+u.Username, "web delete")
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": path, "git_commit": commit})
+}
+
+func (s *Server) handleKBSearch(w http.ResponseWriter, r *http.Request) {
+	p, err := s.store.GetProject(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "project not found")
+		return
+	}
+	var body struct {
+		Query             string `json:"query"`
+		TopK              int    `json:"top_k"`
+		IncludeDeprecated bool   `json:"include_deprecated"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid body")
+		return
+	}
+	items, err := s.kb.Search(p.Key, body.Query, body.TopK, body.IncludeDeprecated)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) handleKBHistory(w http.ResponseWriter, r *http.Request) {
+	p, err := s.store.GetProject(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "project not found")
+		return
+	}
+	items, err := s.kb.History(p.Key, 30)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) handleKBRollback(w http.ResponseWriter, r *http.Request) {
+	p, err := s.store.GetProject(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "project not found")
+		return
+	}
+	var body struct {
+		Commit string `json:"commit"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Commit == "" {
+		writeErr(w, http.StatusBadRequest, "commit is required")
+		return
+	}
+	u := auth.CurrentUser(r.Context())
+	newCommit, err := s.kb.Rollback(p.Key, body.Commit, "human:"+u.Username)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"rolled_back": body.Commit, "new_commit": newCommit})
 }
 
 func (s *Server) appendEvent(r *http.Request, ticketID, typ, actor string, payload any) {

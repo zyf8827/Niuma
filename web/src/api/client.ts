@@ -109,6 +109,33 @@ export const api = {
   listAgentRuns: (ticketId: string) => request<{ items: AgentRun[] }>(`/api/v1/tickets/${ticketId}/agent/runs`),
   listAgentEvents: (runId: string) => request<{ items: AgentEvent[] }>(`/api/v1/agent-runs/${runId}/events`),
 
+  // Knowledge Base
+  kbTree: (projectId: string) =>
+    request<{ items: Array<{ path: string; meta: { title: string; type: string; status: string; confidence: string; sources?: string[] } }> }>(
+      `/api/v1/projects/${projectId}/kb/tree`,
+    ),
+  kbRead: (projectId: string, path: string) =>
+    request<{ path: string; content: string }>(`/api/v1/projects/${projectId}/kb/file?path=${encodeURIComponent(path)}`),
+  kbWrite: (projectId: string, path: string, content: string, reason: string) =>
+    request<{ path: string; git_commit: string }>(`/api/v1/projects/${projectId}/kb/file`, {
+      method: 'PUT',
+      body: JSON.stringify({ path, content, reason }),
+    }),
+  kbSearch: (projectId: string, query: string) =>
+    request<{ items: Array<{ path: string; title: string; type: string; snippet: string; score: number; confidence: string }> }>(
+      `/api/v1/projects/${projectId}/kb/search`,
+      { method: 'POST', body: JSON.stringify({ query, top_k: 8 }) },
+    ),
+  kbHistory: (projectId: string) =>
+    request<{ items: Array<{ commit: string; date: string; author: string; message: string }> }>(
+      `/api/v1/projects/${projectId}/kb/history`,
+    ),
+  kbRollback: (projectId: string, commit: string) =>
+    request<{ rolled_back: string; new_commit: string }>(`/api/v1/projects/${projectId}/kb/rollback`, {
+      method: 'POST',
+      body: JSON.stringify({ commit }),
+    }),
+
   // System
   getSystemDefaults: () =>
     request<{

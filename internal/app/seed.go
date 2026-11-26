@@ -8,12 +8,13 @@ import (
 	"mendora/internal/auth"
 	"mendora/internal/domain"
 	"mendora/internal/harness/memory"
+	"mendora/internal/knowledge/builtin"
 	"mendora/internal/store"
 )
 
-// SeedDevData populates initial local users, a sample project, role memories, and representative tickets
+// SeedDevData populates initial local users, a sample project, role memories, sample KB articles, and representative tickets
 // covering all key states (HITL tech assist, confirmed bug, answered dual-view, and human-silenced).
-func SeedDevData(ctx context.Context, st store.Store, mem *memory.Manager) error {
+func SeedDevData(ctx context.Context, st store.Store, mem *memory.Manager, kb *builtin.Service) error {
 	now := time.Now().UTC()
 
 	adminHash, _ := auth.HashPassword("admin123")
@@ -50,6 +51,49 @@ func SeedDevData(ctx context.Context, st store.Store, mem *memory.Manager) error
 				Actor: "system", Summary: "初始化默认私有记忆", CreatedAt: now,
 			})
 		}
+	}
+
+	if kb != nil {
+		_, _ = kb.Write(prj.Key, "known-issues/order-export-oom.md", `---
+id: kb_export_oom
+type: known_issue
+title: 批量导出超过 1 万条订单提示系统繁忙
+tags: [订单, 导出, 内存溢出]
+modules: [order-service]
+symptoms: ["导出订单系统繁忙", "1万条导出失败"]
+status: active
+confidence: high
+sources: [ERP-2]
+author: curator
+updated_at: 2026-11-26
+---
+
+## 现象
+单次导出超过 1 万条订单明细时页面提示系统繁忙。
+
+## 原因
+导出服务未采用流式写入，一次性全量加载导致内存超限（internal/export/excel.go:58-76）。
+
+## 临时规避建议（非技术视角）
+建议缩短筛选时间范围，单次导出控制在 5000 条以内分批下载。
+`, "system", "seed known issue")
+
+		_, _ = kb.Write(prj.Key, "runbooks/wms-sync-stuck.md", `---
+id: kb_wms_stuck
+type: runbook
+title: 调拨单同步 WMS 卡在“处理中”排查手册
+tags: [调拨单, WMS, 同步]
+modules: [order-service, wms-gateway]
+status: active
+confidence: high
+author: human:dev1
+updated_at: 2026-11-26
+---
+
+## 排查步骤
+1. 先核实 erp-backend 代码快照中同步事件是否正常发出。
+2. 如订单侧正常，由于 WMS 网关日志未接入只读库，**优先通过技术协助（HITL）向研发请求对应时间段的 wms-gateway.log**，不要猜测或直接转人工。
+`, "system", "seed runbook")
 	}
 
 	// Ticket 1: waiting_tech_assist (HITL)

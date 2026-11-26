@@ -5,6 +5,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { api } from './api/client';
 import { AppLayout } from './layouts/AppLayout';
 import { DashboardPage } from './pages/DashboardPage';
+import { KnowledgePage } from './pages/KnowledgePage';
 import { LoginPage } from './pages/LoginPage';
 import { ProjectsPage } from './pages/ProjectsPage';
 import { SystemSettingsPage } from './pages/SystemSettingsPage';
@@ -45,6 +46,7 @@ function AuthGate() {
         <Route path="/" element={<DashboardPage />} />
         <Route path="/tickets" element={<TicketsPage />} />
         <Route path="/tickets/:id" element={<TicketDetailPage />} />
+        <Route path="/knowledge" element={<KnowledgePage />} />
         <Route path="/projects" element={<ProjectsPage />} />
         <Route path="/system" element={<SystemSettingsPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />

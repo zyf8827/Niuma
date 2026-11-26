@@ -17,6 +17,7 @@ import (
 	"mendora/internal/config"
 	"mendora/internal/harness/memory"
 	"mendora/internal/harness/sandbox"
+	"mendora/internal/knowledge/builtin"
 	"mendora/internal/store"
 )
 
@@ -34,17 +35,18 @@ func main() {
 	st := store.NewMemoryStore()
 	authSvc := auth.NewService(st)
 	memMgr := memory.NewManager(cfg.Storage.DataDir)
+	kbSvc := builtin.NewService(cfg.Storage.DataDir)
 	sbxMgr := sandbox.NewManager(cfg.Sandbox)
 
 	if cfg.Server.DevSeed {
-		if err := app.SeedDevData(context.Background(), st, memMgr); err != nil {
+		if err := app.SeedDevData(context.Background(), st, memMgr, kbSvc); err != nil {
 			logger.Warn("dev seed failed", "error", err)
 		} else {
 			logger.Info("dev seed ready", "admin", "admin/admin123", "engineer", "dev1/dev123")
 		}
 	}
 
-	srv := api.NewServer(cfg, st, authSvc, memMgr, sbxMgr, logger)
+	srv := api.NewServer(cfg, st, authSvc, memMgr, kbSvc, sbxMgr, logger)
 	httpSrv := &http.Server{
 		Addr:              cfg.Server.Addr,
 		Handler:           srv.Router(),
