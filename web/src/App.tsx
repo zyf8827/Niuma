@@ -4,6 +4,7 @@ import zhCN from 'antd/locale/zh_CN';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { api } from './api/client';
 import { AppLayout } from './layouts/AppLayout';
+import { AgentRuntimePage } from './pages/AgentRuntimePage';
 import { DashboardPage } from './pages/DashboardPage';
 import { KnowledgePage } from './pages/KnowledgePage';
 import { LoginPage } from './pages/LoginPage';
@@ -44,6 +45,7 @@ function AuthGate() {
     <Routes>
       <Route element={<AppLayout user={data.user} onLogout={handleLogout} />}>
         <Route path="/" element={<DashboardPage />} />
+        <Route path="/agents" element={<AgentRuntimePage />} />
         <Route path="/tickets" element={<TicketsPage />} />
         <Route path="/tickets/:id" element={<TicketDetailPage />} />
         <Route path="/knowledge" element={<KnowledgePage />} />

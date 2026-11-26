@@ -123,7 +123,8 @@ func (s *Server) Router() http.Handler {
 			r.Put("/tickets/{id}/human-conclusion", s.handlePutHumanConclusion)
 			r.Get("/tickets/{id}/export", s.handleExportTicket)
 
-			// Agent Runs & SSE
+			// Agent runtime topology and per-run traces
+			r.Get("/agent-runtime", s.handleAgentRuntime)
 			r.Get("/tickets/{id}/agent/runs", s.handleListAgentRuns)
 			r.Get("/agent-runs/{id}/events", s.handleListAgentEvents)
 			r.Get("/agent-runs/{id}/stream", s.handleStreamAgentEvents)

@@ -1,6 +1,7 @@
 import type {
   AgentEvent,
   AgentMemoryChange,
+  AgentRuntimeSnapshot,
   AgentMemoryPayload,
   AgentRole,
   AgentRun,
@@ -147,7 +148,8 @@ export const api = {
       body: JSON.stringify({ human_conclusion_md }),
     }),
 
-  // Agent Runs
+  // Agent runtime
+  agentRuntime: () => request<AgentRuntimeSnapshot>('/api/v1/agent-runtime'),
   listAgentRuns: (ticketId: string) => request<{ items: AgentRun[] }>(`/api/v1/tickets/${ticketId}/agent/runs`),
   listAgentEvents: (runId: string) => request<{ items: AgentEvent[] }>(`/api/v1/agent-runs/${runId}/events`),
 

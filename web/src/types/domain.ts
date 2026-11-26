@@ -261,6 +261,60 @@ export interface TicketEvent {
   created_at: string;
 }
 
+export type AgentRuntimeStatus =
+  | 'running'
+  | 'queued'
+  | 'waiting_human'
+  | 'waiting_info'
+  | 'idle'
+  | 'silenced'
+  | 'failed'
+  | 'offline'
+  | 'standby'
+  | 'active';
+
+export type AgentRuntimeKind = 'dingtalk' | 'web' | 'dispatcher' | 'ticket' | 'curator' | 'memory_reflect' | 'kb_migrator';
+
+export interface AgentRuntimeNode {
+  id: string;
+  kind: AgentRuntimeKind;
+  title: string;
+  status: AgentRuntimeStatus;
+  detail?: string;
+  ticket_id?: string;
+  ticket_number?: string;
+  ticket_status?: TicketStatus;
+  handling_mode?: HandlingMode;
+  priority?: string;
+  run_id?: string;
+  run_status?: string;
+  model?: string;
+  started_at?: string;
+}
+
+export interface ProjectAgentRuntime {
+  project_id: string;
+  project_key: string;
+  project_name: string;
+  project_status: string;
+  channels: AgentRuntimeNode[];
+  dispatcher: AgentRuntimeNode;
+  agents: AgentRuntimeNode[];
+}
+
+export interface AgentRuntimeSnapshot {
+  summary: {
+    projects: number;
+    running: number;
+    queued: number;
+    waiting_human: number;
+    waiting_info: number;
+    silenced: number;
+    failed: number;
+  };
+  projects: ProjectAgentRuntime[];
+}
+
 export interface AgentRun {
   id: string;
   project_id: string;

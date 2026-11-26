@@ -56,6 +56,7 @@
 | `POST /tickets/{id}/mark-fixed` | `{fixed_version, fix_ref, note_md, notify_reporter}`；`note_md` 会覆盖人工结论 |
 | `PUT /tickets/{id}/human-conclusion` | 写人工结论 |
 | `GET /tickets/{id}/export` | 流式返回 zip（`ticket.json`、`README.md`、`timeline.jsonl`、`agent/`、`attachments/`） |
+| `GET /agent-runtime` | 已登录。按项目返回运行拓扑：钉钉 IM、Web 建单、调度 Agent，以及未关闭工单上的工单 Agent、知识库迁移、知识整理和记忆反思。状态来自工单、最近一次运行记录和迁移任务 |
 | `GET /tickets/{id}/agent/runs` | 工单的 Agent 运行记录 |
 | `GET /agent-runs/{id}/events` | 运行事件 |
 | `GET /agent-runs/{id}/stream` | SSE，回放已落库事件并订阅实时事件。知识库迁移与工单 Agent 都发布实时事件 |
@@ -88,10 +89,10 @@ web/src/
 ├── App.tsx                # QueryClient、路由表、AuthGate（未登录显示 LoginPage）
 ├── layouts/AppLayout.tsx  # 侧边栏加顶栏外壳
 ├── components/TicketBadges.tsx
-└── pages/                 # Dashboard、Tickets、TicketDetail、Knowledge、Projects、SystemSettings、Login
+└── pages/                 # Dashboard、AgentRuntime、Tickets、TicketDetail、Knowledge、Projects、SystemSettings、Login
 ```
 
-路由：`/`、`/tickets`、`/tickets/:id`、`/knowledge`、`/projects`、`/system`。
+路由：`/`、`/agents`、`/tickets`、`/tickets/:id`、`/knowledge`、`/projects`、`/system`。
 
 约定：
 
