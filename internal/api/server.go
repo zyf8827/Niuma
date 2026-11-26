@@ -16,6 +16,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 
 	"mendora/internal/auth"
+	"mendora/internal/channel/dingtalk"
 	"mendora/internal/config"
 	"mendora/internal/domain"
 	"mendora/internal/harness/llm"
@@ -24,6 +25,7 @@ import (
 	"mendora/internal/knowledge/builtin"
 	"mendora/internal/store"
 	"mendora/internal/ticket"
+	"mendora/web"
 )
 
 type Server struct {
@@ -65,6 +67,7 @@ func (s *Server) Router() http.Handler {
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Post("/auth/login", s.handleLogin)
 		r.Post("/auth/logout", s.handleLogout)
+		r.Post("/webhooks/dingtalk/{project_id}", s.handleDingTalkWebhook)
 
 		r.Group(func(r chi.Router) {
 			r.Use(s.auth.RequireAuth)
@@ -117,7 +120,29 @@ func (s *Server) Router() http.Handler {
 		})
 	})
 
+	if spa := web.SPAHandler(); spa != nil {
+		r.NotFound(spa.ServeHTTP)
+	}
+
 	return r
+}
+
+func (s *Server) handleDingTalkWebhook(w http.ResponseWriter, r *http.Request) {
+	projectID := chi.URLParam(r, "project_id")
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "read body failed")
+		return
+	}
+	msg, _, err := dingtalk.ParseBotCallback(raw)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid dingtalk callback: "+err.Error())
+		return
+	}
+	s.logger.Info("dingtalk callback received",
+		"project_id", projectID, "conv", msg.ConvPlatformID, "msg_id", msg.PlatformMsgID,
+		"sender", msg.SenderName, "mentions_bot", msg.MentionsBot)
+	writeJSON(w, http.StatusOK, map[string]any{"accepted": true, "msg_id": msg.PlatformMsgID})
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {

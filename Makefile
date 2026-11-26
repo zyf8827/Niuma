@@ -13,7 +13,7 @@ build-web:
 	cd web && pnpm build
 
 build: build-web
-	$(GO) build -o bin/mendora ./cmd/mendora
+	$(GO) build -tags embedweb -o bin/mendora ./cmd/mendora
 
 test:
 	$(GO) test -v -race ./...

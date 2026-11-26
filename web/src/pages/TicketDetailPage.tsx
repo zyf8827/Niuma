@@ -27,10 +27,11 @@ import {
   message,
 } from 'antd';
 import type { UploadFile } from 'antd/es/upload/interface';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { api } from '../api/client';
 import { HandlingModeTag, IssueKindTag, TicketStatusTag } from '../components/TicketBadges';
+import type { AgentEvent } from '../types/domain';
 
 export function TicketDetailPage() {
   const { id = '' } = useParams();
@@ -56,12 +57,31 @@ export function TicketDetailPage() {
     enabled: !!id,
   });
 
-  const latestRunId = runs?.items?.[0]?.id ?? '';
+  const latestRun = runs?.items?.[0];
+  const latestRunId = latestRun?.id ?? '';
   const { data: runEvents } = useQuery({
     queryKey: ['agent-events', latestRunId],
     queryFn: () => api.listAgentEvents(latestRunId),
     enabled: !!latestRunId,
   });
+  const [liveEvents, setLiveEvents] = useState<AgentEvent[]>([]);
+
+  useEffect(() => {
+    setLiveEvents([]);
+    if (!latestRunId || latestRun?.status !== 'running') return;
+    const es = new EventSource(`/api/v1/agent-runs/${latestRunId}/stream`, { withCredentials: true });
+    es.onmessage = (e) => {
+      try {
+        const parsed = JSON.parse(e.data) as AgentEvent;
+        setLiveEvents((prev) => (prev.some((x) => x.id === parsed.id) ? prev : [...prev, parsed]));
+      } catch {
+        // ignore malformed heartbeat
+      }
+    };
+    return () => es.close();
+  }, [latestRunId, latestRun?.status]);
+
+  const displayedEvents = liveEvents.length > 0 ? liveEvents : (runEvents?.items ?? []);
 
   const refreshAll = () => {
     qc.invalidateQueries({ queryKey: ['ticket', id] });
@@ -271,7 +291,7 @@ export function TicketDetailPage() {
                       </Space>
                     </div>
                   ))}
-                  {(runEvents?.items ?? []).map((ev) => (
+                  {displayedEvents.map((ev) => (
                     <div key={ev.id} style={{ borderLeft: '3px solid #1677ff', paddingLeft: 10 }}>
                       <Typography.Text strong style={{ fontSize: 12 }}>
                         #{ev.seq} {ev.type}
