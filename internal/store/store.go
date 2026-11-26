@@ -1,0 +1,56 @@
+package store
+
+import (
+	"context"
+	"errors"
+
+	"mendora/internal/domain"
+)
+
+var (
+	ErrNotFound = errors.New("not found")
+	ErrConflict = errors.New("conflict")
+)
+
+type TicketFilter struct {
+	ProjectID    string
+	Status       domain.TicketStatus
+	HandlingMode domain.HandlingMode
+	IssueKind    domain.IssueKind
+	Query        string
+}
+
+// Store defines the persistence contract implemented by PostgreSQL and in-memory adapters.
+type Store interface {
+	// Users
+	CreateUser(ctx context.Context, u *domain.User) error
+	GetUserByID(ctx context.Context, id string) (*domain.User, error)
+	GetUserByUsername(ctx context.Context, username string) (*domain.User, error)
+	ListUsers(ctx context.Context) ([]*domain.User, error)
+
+	// Projects
+	CreateProject(ctx context.Context, p *domain.Project) error
+	GetProject(ctx context.Context, id string) (*domain.Project, error)
+	ListProjects(ctx context.Context) ([]*domain.Project, error)
+	UpdateProject(ctx context.Context, p *domain.Project) error
+
+	// Tickets & Timeline
+	CreateTicket(ctx context.Context, t *domain.Ticket) error
+	GetTicket(ctx context.Context, id string) (*domain.Ticket, error)
+	ListTickets(ctx context.Context, f TicketFilter) ([]*domain.Ticket, error)
+	UpdateTicket(ctx context.Context, t *domain.Ticket) error
+	NextTicketNumber(ctx context.Context, projectID, projectKey string) (string, error)
+	AppendTicketEvent(ctx context.Context, ev *domain.TicketEvent) error
+	ListTicketEvents(ctx context.Context, ticketID string) ([]*domain.TicketEvent, error)
+
+	// Agent Runs & Events
+	CreateAgentRun(ctx context.Context, r *domain.AgentRun) error
+	UpdateAgentRun(ctx context.Context, r *domain.AgentRun) error
+	ListAgentRuns(ctx context.Context, ticketID string) ([]*domain.AgentRun, error)
+	AppendAgentEvent(ctx context.Context, ev *domain.AgentEvent) error
+	ListAgentEvents(ctx context.Context, runID string) ([]*domain.AgentEvent, error)
+
+	// Agent Memory Changes
+	RecordMemoryChange(ctx context.Context, c *domain.AgentMemoryChange) error
+	ListMemoryChanges(ctx context.Context, projectID string, role domain.AgentRole) ([]*domain.AgentMemoryChange, error)
+}

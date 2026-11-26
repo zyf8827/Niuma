@@ -1,0 +1,54 @@
+# Mendora 沙箱预装 Python 包（参考 dt-deploy-platform/docker/ai-agent-runtime）
+# 数据分析与日志处理
+numpy>=2.0,<3
+pandas>=2.2,<3
+scipy>=1.14,<2
+polars>=1.9,<2
+pyarrow>=17,<23
+
+# 办公文档 / 表格 / 图像
+openpyxl>=3.1,<4
+xlsxwriter>=3.2,<4
+xlrd>=2.0,<3
+python-calamine>=0.3,<1
+odfpy>=1.4,<2
+python-docx>=1.1,<2
+python-pptx>=1.0,<2
+Pillow>=11,<12
+python-magic>=0.4,<1
+charset-normalizer>=3.3,<4
+chardet>=5.2,<6
+
+# PDF 解析
+pypdf>=5,<7
+pdfminer.six>=20240706
+pdfplumber>=0.11,<1
+pymupdf>=1.24,<2
+pypdfium2>=4,<5
+pikepdf>=9,<11
+reportlab>=4.2,<5
+
+# 结构化文本 / 压缩 / SQL 解析
+beautifulsoup4>=4.12,<5
+lxml>=5.3,<7
+html5lib>=1.1,<2
+defusedxml>=0.7,<1
+xmltodict>=0.13,<2
+orjson>=3.10,<4
+jsonpath-ng>=1.6,<2
+jmespath>=1.0,<2
+jsonschema>=4.23,<5
+PyYAML>=6.0,<7
+ruamel.yaml>=0.18,<1
+duckdb>=1.1,<2
+sqlparse>=0.5,<1
+sqlglot>=25,<29
+python-dateutil>=2.9,<3
+tzdata>=2024.2
+tabulate>=0.9,<1
+matplotlib>=3.9,<4
+rich>=13.8,<15
+
+# 离线 OCR（构建时预下载 PP-OCRv6 模型）
+rapidocr>=3.10,<4
+onnxruntime>=1.20,<2

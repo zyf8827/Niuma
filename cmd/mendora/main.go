@@ -1,0 +1,70 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"mendora/internal/api"
+	"mendora/internal/app"
+	"mendora/internal/auth"
+	"mendora/internal/config"
+	"mendora/internal/harness/memory"
+	"mendora/internal/harness/sandbox"
+	"mendora/internal/store"
+)
+
+func main() {
+	cfgPath := flag.String("config", "", "path to mendora YAML config file")
+	flag.Parse()
+
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	cfg, err := config.Load(*cfgPath)
+	if err != nil {
+		logger.Error("load config failed", "error", err)
+		os.Exit(1)
+	}
+
+	st := store.NewMemoryStore()
+	authSvc := auth.NewService(st)
+	memMgr := memory.NewManager(cfg.Storage.DataDir)
+	sbxMgr := sandbox.NewManager(cfg.Sandbox)
+
+	if cfg.Server.DevSeed {
+		if err := app.SeedDevData(context.Background(), st, memMgr); err != nil {
+			logger.Warn("dev seed failed", "error", err)
+		} else {
+			logger.Info("dev seed ready", "admin", "admin/admin123", "engineer", "dev1/dev123")
+		}
+	}
+
+	srv := api.NewServer(cfg, st, authSvc, memMgr, sbxMgr, logger)
+	httpSrv := &http.Server{
+		Addr:              cfg.Server.Addr,
+		Handler:           srv.Router(),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	go func() {
+		logger.Info("mendora server listening", "addr", cfg.Server.Addr)
+		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			logger.Error("server error", "error", err)
+			os.Exit(1)
+		}
+	}()
+
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
+	<-stop
+
+	logger.Info("shutting down mendora server...")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = httpSrv.Shutdown(ctx)
+}

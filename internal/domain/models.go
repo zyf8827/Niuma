@@ -1,0 +1,275 @@
+package domain
+
+import (
+	"crypto/rand"
+	"encoding/json"
+	"time"
+
+	"github.com/oklog/ulid/v2"
+)
+
+func NewID(prefix string) string {
+	id := ulid.MustNew(ulid.Timestamp(time.Now().UTC()), rand.Reader).String()
+	if prefix == "" {
+		return id
+	}
+	return prefix + "_" + id
+}
+
+type UserRole string
+
+const (
+	RoleSuperAdmin   UserRole = "super_admin"
+	RoleProjectAdmin UserRole = "project_admin"
+	RoleEngineer     UserRole = "engineer"
+	RoleViewer       UserRole = "viewer"
+)
+
+type User struct {
+	ID             string    `json:"id"`
+	Username       string    `json:"username"`
+	DisplayName    string    `json:"display_name"`
+	PasswordHash   string    `json:"-"`
+	Role           UserRole  `json:"role"`
+	DingTalkUserID string    `json:"dingtalk_user_id,omitempty"`
+	Active         bool      `json:"active"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
+}
+
+type AgentRole string
+
+const (
+	AgentRoleDispatcher    AgentRole = "dispatcher"
+	AgentRoleTicket        AgentRole = "ticket"
+	AgentRoleCurator       AgentRole = "curator"
+	AgentRoleMemoryReflect AgentRole = "memory_reflect"
+)
+
+type Project struct {
+	ID          string             `json:"id"`
+	Key         string             `json:"key"`
+	Name        string             `json:"name"`
+	Description string             `json:"description"`
+	ProfileMD   string             `json:"profile_md"`
+	AgentConfig ProjectAgentConfig `json:"agent_config"`
+	Status      string             `json:"status"` // active | archived
+	CreatedAt   time.Time          `json:"created_at"`
+	UpdatedAt   time.Time          `json:"updated_at"`
+}
+
+type ProjectAgentConfig struct {
+	Models      ProjectModelConfig      `json:"models"`
+	Sandbox     ProjectSandboxConfig    `json:"sandbox"`
+	Dispatcher  DispatcherConfig        `json:"dispatcher"`
+	TicketAgent TicketAgentConfig       `json:"ticket_agent"`
+	Memory      AgentMemoryReflectConfig `json:"memory"`
+}
+
+// ProjectModelConfig supports per-role LLM override or inheritance (empty string = inherit).
+type ProjectModelConfig struct {
+	Default       string `json:"default,omitempty"`
+	Dispatcher    string `json:"dispatcher,omitempty"`
+	Ticket        string `json:"ticket,omitempty"`
+	Curator       string `json:"curator,omitempty"`
+	MemoryReflect string `json:"memory_reflect,omitempty"`
+	Vision        string `json:"vision,omitempty"`
+	ASR           string `json:"asr,omitempty"`
+	Embedding     string `json:"embedding,omitempty"`
+	Rerank        string `json:"rerank,omitempty"`
+}
+
+type ProjectSandboxConfig struct {
+	Image    string `json:"image,omitempty"`
+	RunAs    string `json:"run_as,omitempty"`
+	CPU      int    `json:"cpu,omitempty"`
+	MemoryMB int    `json:"memory_mb,omitempty"`
+}
+
+type DispatcherConfig struct {
+	LookbackMinutes     int     `json:"lookback_minutes"`
+	LookbackMaxMessages int     `json:"lookback_max_messages"`
+	AllowQuickAnswer    bool    `json:"allow_quick_answer"`
+	QuickAnswerMinScore float64 `json:"quick_answer_min_score"`
+	ExtraPrompt         string  `json:"extra_prompt,omitempty"`
+}
+
+type TicketAgentConfig struct {
+	MaxStepsPerRun     int    `json:"max_steps_per_run"`
+	MaxTokensPerRun    int    `json:"max_tokens_per_run"`
+	MaxMinutesPerRun   int    `json:"max_minutes_per_run"`
+	MaxTokensPerTicket int    `json:"max_tokens_per_ticket"`
+	MaxConcurrent      int    `json:"max_concurrent"`
+	ExtraPrompt        string `json:"extra_prompt,omitempty"`
+}
+
+type AgentMemoryReflectConfig struct {
+	AutoReflectEnabled bool   `json:"auto_reflect_enabled"`
+	ReflectCron        string `json:"reflect_cron"`
+	MaxCharsPerRole    int    `json:"max_chars_per_role"`
+}
+
+func DefaultProjectAgentConfig() ProjectAgentConfig {
+	return ProjectAgentConfig{
+		Dispatcher: DispatcherConfig{
+			LookbackMinutes:     30,
+			LookbackMaxMessages: 50,
+			AllowQuickAnswer:    true,
+			QuickAnswerMinScore: 0.85,
+		},
+		TicketAgent: TicketAgentConfig{
+			MaxStepsPerRun:     60,
+			MaxTokensPerRun:    1500000,
+			MaxMinutesPerRun:   20,
+			MaxTokensPerTicket: 5000000,
+			MaxConcurrent:      3,
+		},
+		Memory: AgentMemoryReflectConfig{
+			AutoReflectEnabled: true,
+			ReflectCron:        "0 3 * * *",
+			MaxCharsPerRole:    4000,
+		},
+	}
+}
+
+type TicketStatus string
+
+const (
+	TicketStatusInvestigating     TicketStatus = "investigating"
+	TicketStatusWaitingInfo       TicketStatus = "waiting_info"
+	TicketStatusWaitingTechAssist TicketStatus = "waiting_tech_assist" // HITL: not escalated, AI resumes after tech reply
+	TicketStatusConfirmedIssue    TicketStatus = "confirmed_issue"     // Confirmed bug/enhancement awaiting dev fix + fixed_version
+	TicketStatusAnswered          TicketStatus = "answered"
+	TicketStatusEscalated         TicketStatus = "escalated"      // Immediately locks handling_mode=human; AI silent
+	TicketStatusHumanHandling     TicketStatus = "human_handling" // Claimed by human; AI silent
+	TicketStatusClosed            TicketStatus = "closed"
+)
+
+type HandlingMode string
+
+const (
+	HandlingModeAI    HandlingMode = "ai"
+	HandlingModeHuman HandlingMode = "human"
+)
+
+type IssueKind string
+
+const (
+	IssueKindNone        IssueKind = "none"
+	IssueKindBug         IssueKind = "bug"
+	IssueKindEnhancement IssueKind = "enhancement"
+)
+
+type Evidence struct {
+	Type         string `json:"type"` // code | log | kb | sql | ticket | tech_assist | media
+	Repo         string `json:"repo,omitempty"`
+	Path         string `json:"path,omitempty"`
+	Lines        string `json:"lines,omitempty"`
+	Commit       string `json:"commit,omitempty"`
+	FileID       string `json:"file_id,omitempty"`
+	Source       string `json:"source,omitempty"`
+	TicketNumber string `json:"ticket_number,omitempty"`
+	Excerpt      string `json:"excerpt,omitempty"`
+}
+
+// Conclusion enforces dual-view output: technical root cause/evidence vs non-technical user advice.
+type Conclusion struct {
+	Summary        string     `json:"summary"`
+	Category       string     `json:"category"` // bug|enhancement|config|usage|data|env|unknown
+	IssueKind      IssueKind  `json:"issue_kind"`
+	VerifiedFacts  []string   `json:"verified_facts"`
+	Evidence       []Evidence `json:"evidence"`
+	UnverifiedGaps []string   `json:"unverified_gaps"`
+	RootCause      string     `json:"root_cause"`      // Technical view (Web & Dev notifications only)
+	SolutionTech   string     `json:"solution_tech"`   // Technical fix steps (Web & Dev only)
+	UserAdvice     string     `json:"user_advice"`     // Non-technical advice for IM reporter
+	Confidence     string     `json:"confidence"`      // high | medium | low
+	AffectedScope  string     `json:"affected_scope"`
+}
+
+type RepoSnapshot struct {
+	RepoName  string    `json:"repo_name"`
+	Branch    string    `json:"branch"`
+	CommitSHA string    `json:"commit_sha"`
+	TakenAt   time.Time `json:"taken_at"`
+}
+
+type Ticket struct {
+	ID                string         `json:"id"`
+	ProjectID         string         `json:"project_id"`
+	Number            string         `json:"number"`
+	Title             string         `json:"title"`
+	Summary           string         `json:"summary"`
+	Status            TicketStatus   `json:"status"`
+	HandlingMode      HandlingMode   `json:"handling_mode"`
+	Kind              string         `json:"kind"` // normal | quick
+	Priority          string         `json:"priority"`
+	Category          string         `json:"category"`
+	IssueKind         IssueKind      `json:"issue_kind"`
+	AffectedVersion   string         `json:"affected_version,omitempty"`
+	FixedVersion      string         `json:"fixed_version,omitempty"`
+	FixRef            string         `json:"fix_ref,omitempty"`
+	FixedAt           *time.Time     `json:"fixed_at,omitempty"`
+	FixedBy           string         `json:"fixed_by,omitempty"`
+	ReporterID        string         `json:"reporter_id"`
+	ReporterName      string         `json:"reporter_name"`
+	ConversationID    string         `json:"conversation_id"`
+	AssigneeUserID    string         `json:"assignee_user_id,omitempty"`
+	AssigneeName      string         `json:"assignee_name,omitempty"`
+	AIConclusion      *Conclusion    `json:"ai_conclusion,omitempty"`
+	HumanConclusionMD string         `json:"human_conclusion_md,omitempty"`
+	Resolution        string         `json:"resolution,omitempty"`
+	RepoSnapshots     []RepoSnapshot `json:"repo_snapshots,omitempty"`
+	TechAssistPrompt  string         `json:"tech_assist_prompt,omitempty"`
+	AnsweredAt        *time.Time     `json:"answered_at,omitempty"`
+	ClosedAt          *time.Time     `json:"closed_at,omitempty"`
+	ReopenedCount     int            `json:"reopened_count"`
+	LastActivityAt    time.Time      `json:"last_activity_at"`
+	CreatedAt         time.Time      `json:"created_at"`
+	UpdatedAt         time.Time      `json:"updated_at"`
+}
+
+type TicketEvent struct {
+	ID        string          `json:"id"`
+	TicketID  string          `json:"ticket_id"`
+	Type      string          `json:"type"`
+	Actor     string          `json:"actor"`
+	Payload   json.RawMessage `json:"payload"`
+	CreatedAt time.Time       `json:"created_at"`
+}
+
+type AgentRun struct {
+	ID         string     `json:"id"`
+	ProjectID  string     `json:"project_id"`
+	TicketID   string     `json:"ticket_id,omitempty"`
+	Role       AgentRole  `json:"role"`
+	Model      string     `json:"model"`
+	Trigger    string     `json:"trigger"`
+	Status     string     `json:"status"` // running | completed | failed | cancelled
+	StopReason string     `json:"stop_reason,omitempty"`
+	TokensIn   int        `json:"tokens_in"`
+	TokensOut  int        `json:"tokens_out"`
+	StartedAt  time.Time  `json:"started_at"`
+	EndedAt    *time.Time `json:"ended_at,omitempty"`
+}
+
+type AgentEvent struct {
+	ID        string          `json:"id"`
+	RunID     string          `json:"run_id"`
+	Seq       int             `json:"seq"`
+	Type      string          `json:"type"` // llm_request|llm_response|tool_call|tool_result|compaction|inbox_message|error
+	Payload   json.RawMessage `json:"payload"`
+	CreatedAt time.Time       `json:"created_at"`
+}
+
+type AgentMemoryChange struct {
+	ID              string    `json:"id"`
+	ProjectID       string    `json:"project_id"`
+	Role            AgentRole `json:"role"`
+	GitCommit       string    `json:"git_commit"`
+	SourceTicketIDs []string  `json:"source_ticket_ids,omitempty"`
+	Actor           string    `json:"actor"` // reflection | human:<username>
+	Summary         string    `json:"summary"`
+	RolledBack      bool      `json:"rolled_back"`
+	CreatedAt       time.Time `json:"created_at"`
+}

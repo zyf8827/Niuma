@@ -1,0 +1,133 @@
+import type {
+  AgentEvent,
+  AgentMemoryChange,
+  AgentMemoryPayload,
+  AgentRole,
+  AgentRun,
+  Project,
+  ProjectAgentConfig,
+  SandboxCheckReport,
+  Ticket,
+  TicketEvent,
+  User,
+} from '../types/domain';
+
+async function request<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    credentials: 'include',
+    ...init,
+    headers: {
+      ...(init?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
+      ...(init?.headers ?? {}),
+    },
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error((data as { error?: string }).error || `请求失败 (${res.status})`);
+  }
+  return data as T;
+}
+
+export const api = {
+  // Auth
+  login: (username: string, password: string) =>
+    request<{ user: User }>('/api/v1/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    }),
+  logout: () => request<{ ok: boolean }>('/api/v1/auth/logout', { method: 'POST' }),
+  me: () => request<{ user: User }>('/api/v1/me'),
+
+  // Projects
+  listProjects: () => request<{ items: Project[] }>('/api/v1/projects'),
+  createProject: (body: { key: string; name: string; description?: string; profile_md?: string }) =>
+    request<Project>('/api/v1/projects', { method: 'POST', body: JSON.stringify(body) }),
+  getProject: (id: string) =>
+    request<{
+      project: Project;
+      resolved_models: Record<string, { profile_name: string; source: string; profile: { provider: string; model: string } }>;
+    }>(`/api/v1/projects/${id}`),
+  updateProjectProfile: (id: string, profile_md: string) =>
+    request<Project>(`/api/v1/projects/${id}/profile`, { method: 'PUT', body: JSON.stringify({ profile_md }) }),
+  updateAgentConfig: (id: string, cfg: ProjectAgentConfig) =>
+    request<Project>(`/api/v1/projects/${id}/agent-config`, { method: 'PUT', body: JSON.stringify(cfg) }),
+
+  // Agent Private Memory
+  getAgentMemory: (projectId: string, role: AgentRole) =>
+    request<AgentMemoryPayload>(`/api/v1/projects/${projectId}/agent-memory/${role}`),
+  saveAgentMemory: (projectId: string, role: AgentRole, content: string, summary: string) =>
+    request<AgentMemoryChange>(`/api/v1/projects/${projectId}/agent-memory/${role}`, {
+      method: 'PUT',
+      body: JSON.stringify({ content, summary }),
+    }),
+  listMemoryChanges: (projectId: string, role: AgentRole) =>
+    request<{ items: AgentMemoryChange[] }>(`/api/v1/projects/${projectId}/agent-memory/${role}/changes`),
+  triggerMemoryReflect: (projectId: string, role: AgentRole) =>
+    request<{ status: string; message: string }>(`/api/v1/projects/${projectId}/agent-memory/${role}/reflect`, {
+      method: 'POST',
+    }),
+
+  // Tickets
+  listTickets: (params?: { project_id?: string; status?: string; mode?: string; issue_kind?: string; q?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.project_id) qs.set('project_id', params.project_id);
+    if (params?.status) qs.set('status', params.status);
+    if (params?.mode) qs.set('mode', params.mode);
+    if (params?.issue_kind) qs.set('issue_kind', params.issue_kind);
+    if (params?.q) qs.set('q', params.q);
+    const s = qs.toString();
+    return request<{ items: Ticket[] }>(`/api/v1/tickets${s ? `?${s}` : ''}`);
+  },
+  getTicket: (id: string) => request<Ticket>(`/api/v1/tickets/${id}`),
+  listTicketTimeline: (id: string) => request<{ items: TicketEvent[] }>(`/api/v1/tickets/${id}/timeline`),
+  ticketAction: (id: string, action: string, reason?: string) =>
+    request<Ticket>(`/api/v1/tickets/${id}/actions`, {
+      method: 'POST',
+      body: JSON.stringify({ action, reason }),
+    }),
+  submitTechAssist: (id: string, contentMD: string, files: File[]) => {
+    const fd = new FormData();
+    fd.append('content_md', contentMD);
+    for (const f of files) fd.append('files', f);
+    return request<{ ticket: Ticket; uploaded_files: string[]; message: string }>(`/api/v1/tickets/${id}/tech-assist`, {
+      method: 'POST',
+      body: fd,
+    });
+  },
+  markFixed: (id: string, body: { fixed_version: string; fix_ref?: string; note_md?: string; notify_reporter?: boolean }) =>
+    request<Ticket>(`/api/v1/tickets/${id}/mark-fixed`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  saveHumanConclusion: (id: string, human_conclusion_md: string) =>
+    request<Ticket>(`/api/v1/tickets/${id}/human-conclusion`, {
+      method: 'PUT',
+      body: JSON.stringify({ human_conclusion_md }),
+    }),
+
+  // Agent Runs
+  listAgentRuns: (ticketId: string) => request<{ items: AgentRun[] }>(`/api/v1/tickets/${ticketId}/agent/runs`),
+  listAgentEvents: (runId: string) => request<{ items: AgentEvent[] }>(`/api/v1/agent-runs/${runId}/events`),
+
+  // System
+  getSystemDefaults: () =>
+    request<{
+      llm: {
+        default_model_profile: string;
+        role_default_profiles: Record<string, string>;
+        model_profiles: Record<string, { provider: string; model: string; max_context?: number }>;
+      };
+      sandbox: { default_image: string; run_as: string; default_cpu: number; default_memory_mb: number };
+    }>('/api/v1/system/defaults'),
+  updateSystemDefaults: (body: {
+    default_model_profile?: string;
+    role_default_profiles?: Record<string, string>;
+    default_sandbox_image?: string;
+    run_as?: string;
+  }) => request('/api/v1/system/defaults', { method: 'PUT', body: JSON.stringify(body) }),
+  checkSandbox: (image?: string) =>
+    request<SandboxCheckReport>('/api/v1/system/sandboxes/check', {
+      method: 'POST',
+      body: JSON.stringify({ image }),
+    }),
+};

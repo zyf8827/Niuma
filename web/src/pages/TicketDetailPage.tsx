@@ -1,0 +1,339 @@
+import {
+  CheckCircleOutlined,
+  RobotOutlined,
+  SendOutlined,
+  StopOutlined,
+  UploadOutlined,
+} from '@ant-design/icons';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  Alert,
+  Button,
+  Card,
+  Checkbox,
+  Col,
+  Descriptions,
+  Divider,
+  Form,
+  Input,
+  Modal,
+  Row,
+  Space,
+  Tag,
+  Timeline,
+  Typography,
+  Upload,
+  message,
+} from 'antd';
+import type { UploadFile } from 'antd/es/upload/interface';
+import { useState } from 'react';
+import { useParams } from 'react-router-dom';
+import { api } from '../api/client';
+import { HandlingModeTag, IssueKindTag, TicketStatusTag } from '../components/TicketBadges';
+
+export function TicketDetailPage() {
+  const { id = '' } = useParams();
+  const qc = useQueryClient();
+  const [assistText, setAssistText] = useState('');
+  const [assistFiles, setAssistFiles] = useState<UploadFile[]>([]);
+  const [fixModalOpen, setFixModalOpen] = useState(false);
+  const [fixForm] = Form.useForm();
+
+  const { data: ticket } = useQuery({
+    queryKey: ['ticket', id],
+    queryFn: () => api.getTicket(id),
+    enabled: !!id,
+  });
+  const { data: timeline } = useQuery({
+    queryKey: ['ticket-timeline', id],
+    queryFn: () => api.listTicketTimeline(id),
+    enabled: !!id,
+  });
+  const { data: runs } = useQuery({
+    queryKey: ['ticket-runs', id],
+    queryFn: () => api.listAgentRuns(id),
+    enabled: !!id,
+  });
+
+  const latestRunId = runs?.items?.[0]?.id ?? '';
+  const { data: runEvents } = useQuery({
+    queryKey: ['agent-events', latestRunId],
+    queryFn: () => api.listAgentEvents(latestRunId),
+    enabled: !!latestRunId,
+  });
+
+  const refreshAll = () => {
+    qc.invalidateQueries({ queryKey: ['ticket', id] });
+    qc.invalidateQueries({ queryKey: ['ticket-timeline', id] });
+    qc.invalidateQueries({ queryKey: ['tickets'] });
+  };
+
+  const actionMut = useMutation({
+    mutationFn: ({ action, reason }: { action: string; reason?: string }) => api.ticketAction(id, action, reason),
+    onSuccess: () => {
+      message.success('工单状态已更新');
+      refreshAll();
+    },
+    onError: (e: Error) => message.error(e.message),
+  });
+
+  const assistMut = useMutation({
+    mutationFn: () => {
+      const rawFiles: File[] = assistFiles.flatMap((f) => (f.originFileObj ? [f.originFileObj as File] : []));
+      return api.submitTechAssist(id, assistText, rawFiles);
+    },
+    onSuccess: (res) => {
+      message.success(res.message);
+      setAssistText('');
+      setAssistFiles([]);
+      refreshAll();
+    },
+    onError: (e: Error) => message.error(e.message),
+  });
+
+  const fixMut = useMutation({
+    mutationFn: (vals: { fixed_version: string; fix_ref?: string; note_md?: string; notify_reporter?: boolean }) =>
+      api.markFixed(id, vals),
+    onSuccess: () => {
+      message.success('已标记缺陷解决并记录解决版本');
+      setFixModalOpen(false);
+      fixForm.resetFields();
+      refreshAll();
+    },
+    onError: (e: Error) => message.error(e.message),
+  });
+
+  if (!ticket) return <Card loading />;
+
+  return (
+    <Space direction="vertical" size={16} style={{ width: '100%' }}>
+      <Card>
+        <Row justify="space-between" align="middle">
+          <Col>
+            <Space wrap>
+              <Typography.Title level={4} style={{ margin: 0 }}>
+                {ticket.number} · {ticket.title}
+              </Typography.Title>
+              <TicketStatusTag status={ticket.status} />
+              <HandlingModeTag mode={ticket.handling_mode} />
+              <IssueKindTag kind={ticket.issue_kind} />
+            </Space>
+          </Col>
+          <Col>
+            <Space>
+              {ticket.handling_mode === 'ai' && ticket.status !== 'closed' && (
+                <Button
+                  danger
+                  icon={<StopOutlined />}
+                  loading={actionMut.isPending}
+                  onClick={() => actionMut.mutate({ action: 'takeover', reason: '人工接管，AI 停止回复' })}
+                >
+                  转为人工接管（AI 静默）
+                </Button>
+              )}
+              {(ticket.status === 'confirmed_issue' || ticket.status === 'human_handling') && (
+                <Button type="primary" icon={<CheckCircleOutlined />} onClick={() => setFixModalOpen(true)}>
+                  标记缺陷已解决 & 解决版本
+                </Button>
+              )}
+              {ticket.status !== 'closed' ? (
+                <Button onClick={() => actionMut.mutate({ action: 'close' })}>关闭工单</Button>
+              ) : (
+                <Button onClick={() => actionMut.mutate({ action: 'reopen' })}>重开工单</Button>
+              )}
+            </Space>
+          </Col>
+        </Row>
+      </Card>
+
+      {ticket.handling_mode === 'human' && (
+        <Alert
+          type="warning"
+          showIcon
+          message="当前工单已由人工接管，AI 已彻底停止回复群消息（后台仅静默收录后续消息存档）。"
+        />
+      )}
+
+      <Row gutter={16} align="top">
+        {/* 左栏：时间线 + HITL 技术协助区 */}
+        <Col span={9}>
+          <Space direction="vertical" size={16} style={{ width: '100%' }}>
+            {ticket.handling_mode === 'ai' && ticket.status !== 'closed' && (
+              <Card
+                title="技术协助区（Human-in-the-Loop · 提交后唤醒 AI 继续排查）"
+                styles={{ header: { background: ticket.status === 'waiting_tech_assist' ? '#f9f0ff' : undefined } }}
+              >
+                {ticket.tech_assist_prompt && (
+                  <Alert
+                    type="info"
+                    showIcon
+                    message="工单 Agent 请求内部协助"
+                    description={ticket.tech_assist_prompt}
+                    style={{ marginBottom: 12 }}
+                  />
+                )}
+                <Input.TextArea
+                  rows={4}
+                  value={assistText}
+                  onChange={(e) => setAssistText(e.target.value)}
+                  placeholder="输入补充说明、内部排查结论或配置说明（仅内部可见，不会直接发到群里）..."
+                />
+                <div style={{ marginTop: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <Upload
+                    multiple
+                    beforeUpload={() => false}
+                    fileList={assistFiles}
+                    onChange={({ fileList }) => setAssistFiles(fileList)}
+                  >
+                    <Button icon={<UploadOutlined />}>上传协助文件（日志/配置/截图）</Button>
+                  </Upload>
+                  <Button
+                    type="primary"
+                    icon={<SendOutlined />}
+                    loading={assistMut.isPending}
+                    onClick={() => assistMut.mutate()}
+                  >
+                    提交给 AI 继续排查
+                  </Button>
+                </div>
+              </Card>
+            )}
+
+            <Card title="工单时间线">
+              <Timeline
+                items={(timeline?.items ?? []).map((ev) => ({
+                  children: (
+                    <div>
+                      <Space>
+                        <Tag>{ev.type}</Tag>
+                        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                          {ev.actor}
+                        </Typography.Text>
+                      </Space>
+                      <pre style={{ fontSize: 12, background: '#fafafa', padding: 8, borderRadius: 6, marginTop: 4, overflowX: 'auto' }}>
+                        {JSON.stringify(ev.payload, null, 2)}
+                      </pre>
+                    </div>
+                  ),
+                }))}
+              />
+            </Card>
+          </Space>
+        </Col>
+
+        {/* 中栏：双视角结论与客观证据 + Agent 执行轨迹 */}
+        <Col span={9}>
+          <Space direction="vertical" size={16} style={{ width: '100%' }}>
+            {ticket.ai_conclusion && (
+              <Card title="双视角结论与客观证据（Evidence-First）">
+                <Alert
+                  type="success"
+                  showIcon
+                  message="面向提问人（非技术视角 · 发往 IM 群聊）"
+                  description={ticket.ai_conclusion.user_advice}
+                  style={{ marginBottom: 12 }}
+                />
+                <Divider style={{ margin: '12px 0' }} />
+                <Typography.Text strong>面向研发（技术根因）</Typography.Text>
+                <Typography.Paragraph style={{ marginTop: 4 }}>{ticket.ai_conclusion.root_cause}</Typography.Paragraph>
+                <Typography.Text strong>客观证据（{ticket.ai_conclusion.evidence.length} 条）</Typography.Text>
+                <ul style={{ paddingLeft: 18, marginTop: 6 }}>
+                  {ticket.ai_conclusion.evidence.map((e, idx) => (
+                    <li key={idx} style={{ marginBottom: 4 }}>
+                      <Tag>{e.type}</Tag>
+                      {e.repo && <code>{e.repo}/{e.path}:{e.lines}@{e.commit}</code>}
+                      {e.file_id && <code>file:{e.file_id} ({e.lines})</code>}
+                      {e.excerpt && <div style={{ color: '#595959', fontSize: 12 }}>{e.excerpt}</div>}
+                    </li>
+                  ))}
+                </ul>
+              </Card>
+            )}
+
+            <Card title={<Space><RobotOutlined /><span>Agent 执行轨迹</span></Space>}>
+              {(runs?.items ?? []).length === 0 ? (
+                <Typography.Text type="secondary">暂无 Agent 执行记录</Typography.Text>
+              ) : (
+                <Space direction="vertical" style={{ width: '100%' }}>
+                  {runs?.items.map((r) => (
+                    <div key={r.id} style={{ padding: 8, background: '#fafafa', borderRadius: 6 }}>
+                      <Space wrap>
+                        <Tag color="blue">{r.role}</Tag>
+                        <Typography.Text code>{r.model}</Typography.Text>
+                        <Tag>{r.status}</Tag>
+                        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                          Tokens: {r.tokens_in} / {r.tokens_out}
+                        </Typography.Text>
+                      </Space>
+                    </div>
+                  ))}
+                  {(runEvents?.items ?? []).map((ev) => (
+                    <div key={ev.id} style={{ borderLeft: '3px solid #1677ff', paddingLeft: 10 }}>
+                      <Typography.Text strong style={{ fontSize: 12 }}>
+                        #{ev.seq} {ev.type}
+                      </Typography.Text>
+                      <pre style={{ fontSize: 11, margin: '4px 0', background: '#f5f5f5', padding: 6, overflowX: 'auto' }}>
+                        {JSON.stringify(ev.payload, null, 2)}
+                      </pre>
+                    </div>
+                  ))}
+                </Space>
+              )}
+            </Card>
+          </Space>
+        </Col>
+
+        {/* 右栏：工单属性与代码快照 */}
+        <Col span={6}>
+          <Card title="工单属性">
+            <Descriptions column={1} size="small">
+              <Descriptions.Item label="上报人">{ticket.reporter_name || '-'}</Descriptions.Item>
+              <Descriptions.Item label="优先级">{ticket.priority}</Descriptions.Item>
+              <Descriptions.Item label="分类">{ticket.category}</Descriptions.Item>
+              <Descriptions.Item label="认领人">{ticket.assignee_name || '-'}</Descriptions.Item>
+              <Descriptions.Item label="影响版本">{ticket.affected_version || '-'}</Descriptions.Item>
+              <Descriptions.Item label="解决版本">{ticket.fixed_version || '-'}</Descriptions.Item>
+              <Descriptions.Item label="修复说明">{ticket.fix_ref || '-'}</Descriptions.Item>
+            </Descriptions>
+            {ticket.repo_snapshots && ticket.repo_snapshots.length > 0 && (
+              <>
+                <Divider style={{ margin: '12px 0' }} />
+                <Typography.Text strong>建单代码快照</Typography.Text>
+                <div style={{ marginTop: 6 }}>
+                  {ticket.repo_snapshots.map((s, i) => (
+                    <Tag key={i} style={{ marginBottom: 4 }}>
+                      {s.repo_name} ({s.branch}@{s.commit_sha})
+                    </Tag>
+                  ))}
+                </div>
+              </>
+            )}
+          </Card>
+        </Col>
+      </Row>
+
+      <Modal
+        title="标记缺陷已解决并填写解决版本"
+        open={fixModalOpen}
+        onCancel={() => setFixModalOpen(false)}
+        onOk={() => fixForm.submit()}
+        confirmLoading={fixMut.isPending}
+      >
+        <Form form={fixForm} layout="vertical" onFinish={(v) => fixMut.mutate(v)}>
+          <Form.Item name="fixed_version" label="解决版本" rules={[{ required: true, message: '请填写解决版本，例如 v2.4.1' }]}>
+            <Input placeholder="例如 v2.4.1" />
+          </Form.Item>
+          <Form.Item name="fix_ref" label="关联修复 Commit / 发布单（可选）">
+            <Input placeholder="例如 commit 9f8e7d6 或发布单号" />
+          </Form.Item>
+          <Form.Item name="note_md" label="修复说明 / 人工结论（将沉淀到知识库）">
+            <Input.TextArea rows={3} placeholder="描述根因与修复内容..." />
+          </Form.Item>
+          <Form.Item name="notify_reporter" valuePropName="checked" initialValue={false}>
+            <Checkbox>同步在原群通知提问人（默认关闭，避免打扰过旧问题）</Checkbox>
+          </Form.Item>
+        </Form>
+      </Modal>
+    </Space>
+  );
+}

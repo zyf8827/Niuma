@@ -1,0 +1,294 @@
+package store
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+
+	"mendora/internal/domain"
+)
+
+// MemoryStore is a concurrency-safe in-memory Store for unit tests and zero-dependency local dev.
+type MemoryStore struct {
+	mu            sync.RWMutex
+	users         map[string]*domain.User
+	projects      map[string]*domain.Project
+	tickets       map[string]*domain.Ticket
+	ticketSeq     map[string]int
+	ticketEvents  map[string][]*domain.TicketEvent
+	agentRuns     map[string]*domain.AgentRun
+	agentEvents   map[string][]*domain.AgentEvent
+	memoryChanges []*domain.AgentMemoryChange
+}
+
+func NewMemoryStore() *MemoryStore {
+	return &MemoryStore{
+		users:        make(map[string]*domain.User),
+		projects:     make(map[string]*domain.Project),
+		tickets:      make(map[string]*domain.Ticket),
+		ticketSeq:    make(map[string]int),
+		ticketEvents: make(map[string][]*domain.TicketEvent),
+		agentRuns:    make(map[string]*domain.AgentRun),
+		agentEvents:  make(map[string][]*domain.AgentEvent),
+	}
+}
+
+func (m *MemoryStore) CreateUser(_ context.Context, u *domain.User) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, existing := range m.users {
+		if existing.Username == u.Username {
+			return ErrConflict
+		}
+	}
+	cp := *u
+	m.users[u.ID] = &cp
+	return nil
+}
+
+func (m *MemoryStore) GetUserByID(_ context.Context, id string) (*domain.User, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	u, ok := m.users[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	cp := *u
+	return &cp, nil
+}
+
+func (m *MemoryStore) GetUserByUsername(_ context.Context, username string) (*domain.User, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, u := range m.users {
+		if u.Username == username {
+			cp := *u
+			return &cp, nil
+		}
+	}
+	return nil, ErrNotFound
+}
+
+func (m *MemoryStore) ListUsers(_ context.Context) ([]*domain.User, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]*domain.User, 0, len(m.users))
+	for _, u := range m.users {
+		cp := *u
+		out = append(out, &cp)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
+	return out, nil
+}
+
+func (m *MemoryStore) CreateProject(_ context.Context, p *domain.Project) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, existing := range m.projects {
+		if strings.EqualFold(existing.Key, p.Key) {
+			return ErrConflict
+		}
+	}
+	cp := *p
+	m.projects[p.ID] = &cp
+	return nil
+}
+
+func (m *MemoryStore) GetProject(_ context.Context, id string) (*domain.Project, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	p, ok := m.projects[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	cp := *p
+	return &cp, nil
+}
+
+func (m *MemoryStore) ListProjects(_ context.Context) ([]*domain.Project, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]*domain.Project, 0, len(m.projects))
+	for _, p := range m.projects {
+		cp := *p
+		out = append(out, &cp)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
+	return out, nil
+}
+
+func (m *MemoryStore) UpdateProject(_ context.Context, p *domain.Project) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.projects[p.ID]; !ok {
+		return ErrNotFound
+	}
+	cp := *p
+	m.projects[p.ID] = &cp
+	return nil
+}
+
+func (m *MemoryStore) NextTicketNumber(_ context.Context, projectID, projectKey string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.ticketSeq[projectID]++
+	return fmt.Sprintf("%s-%d", projectKey, m.ticketSeq[projectID]), nil
+}
+
+func (m *MemoryStore) CreateTicket(_ context.Context, t *domain.Ticket) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cp := *t
+	m.tickets[t.ID] = &cp
+	return nil
+}
+
+func (m *MemoryStore) GetTicket(_ context.Context, id string) (*domain.Ticket, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	t, ok := m.tickets[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	cp := *t
+	return &cp, nil
+}
+
+func (m *MemoryStore) ListTickets(_ context.Context, f TicketFilter) ([]*domain.Ticket, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	q := strings.ToLower(strings.TrimSpace(f.Query))
+	var out []*domain.Ticket
+	for _, t := range m.tickets {
+		if f.ProjectID != "" && t.ProjectID != f.ProjectID {
+			continue
+		}
+		if f.Status != "" && t.Status != f.Status {
+			continue
+		}
+		if f.HandlingMode != "" && t.HandlingMode != f.HandlingMode {
+			continue
+		}
+		if f.IssueKind != "" && t.IssueKind != f.IssueKind {
+			continue
+		}
+		if q != "" {
+			hay := strings.ToLower(t.Number + " " + t.Title + " " + t.Summary + " " + t.ReporterName)
+			if !strings.Contains(hay, q) {
+				continue
+			}
+		}
+		cp := *t
+		out = append(out, &cp)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].UpdatedAt.After(out[j].UpdatedAt) })
+	return out, nil
+}
+
+func (m *MemoryStore) UpdateTicket(_ context.Context, t *domain.Ticket) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.tickets[t.ID]; !ok {
+		return ErrNotFound
+	}
+	cp := *t
+	m.tickets[t.ID] = &cp
+	return nil
+}
+
+func (m *MemoryStore) AppendTicketEvent(_ context.Context, ev *domain.TicketEvent) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cp := *ev
+	m.ticketEvents[ev.TicketID] = append(m.ticketEvents[ev.TicketID], &cp)
+	return nil
+}
+
+func (m *MemoryStore) ListTicketEvents(_ context.Context, ticketID string) ([]*domain.TicketEvent, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	src := m.ticketEvents[ticketID]
+	out := make([]*domain.TicketEvent, len(src))
+	for i, ev := range src {
+		cp := *ev
+		out[i] = &cp
+	}
+	return out, nil
+}
+
+func (m *MemoryStore) CreateAgentRun(_ context.Context, r *domain.AgentRun) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cp := *r
+	m.agentRuns[r.ID] = &cp
+	return nil
+}
+
+func (m *MemoryStore) UpdateAgentRun(_ context.Context, r *domain.AgentRun) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.agentRuns[r.ID]; !ok {
+		return ErrNotFound
+	}
+	cp := *r
+	m.agentRuns[r.ID] = &cp
+	return nil
+}
+
+func (m *MemoryStore) ListAgentRuns(_ context.Context, ticketID string) ([]*domain.AgentRun, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var out []*domain.AgentRun
+	for _, r := range m.agentRuns {
+		if ticketID == "" || r.TicketID == ticketID {
+			cp := *r
+			out = append(out, &cp)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].StartedAt.After(out[j].StartedAt) })
+	return out, nil
+}
+
+func (m *MemoryStore) AppendAgentEvent(_ context.Context, ev *domain.AgentEvent) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cp := *ev
+	m.agentEvents[ev.RunID] = append(m.agentEvents[ev.RunID], &cp)
+	return nil
+}
+
+func (m *MemoryStore) ListAgentEvents(_ context.Context, runID string) ([]*domain.AgentEvent, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	src := m.agentEvents[runID]
+	out := make([]*domain.AgentEvent, len(src))
+	for i, ev := range src {
+		cp := *ev
+		out[i] = &cp
+	}
+	return out, nil
+}
+
+func (m *MemoryStore) RecordMemoryChange(_ context.Context, c *domain.AgentMemoryChange) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cp := *c
+	m.memoryChanges = append(m.memoryChanges, &cp)
+	return nil
+}
+
+func (m *MemoryStore) ListMemoryChanges(_ context.Context, projectID string, role domain.AgentRole) ([]*domain.AgentMemoryChange, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var out []*domain.AgentMemoryChange
+	for i := len(m.memoryChanges) - 1; i >= 0; i-- {
+		c := m.memoryChanges[i]
+		if c.ProjectID == projectID && (role == "" || c.Role == role) {
+			cp := *c
+			out = append(out, &cp)
+		}
+	}
+	return out, nil
+}

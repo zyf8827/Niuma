@@ -1,0 +1,25 @@
+# Binaries & build artifacts
+/bin/
+/dist/
+/mendora
+*.exe
+*.test
+*.out
+coverage.txt
+
+# Local data & secrets
+/data/
+.env
+.env.local
+mendora.yaml
+
+# Frontend
+web/node_modules/
+web/dist/
+web/.vite/
+
+# OS & IDE
+.DS_Store
+.idea/
+.vscode/
+*.swp

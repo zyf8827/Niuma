@@ -1,0 +1,142 @@
+package conversation
+
+import (
+	"math"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"mendora/internal/domain"
+)
+
+type Candidate struct {
+	TicketID          string
+	TicketNumber      string
+	Status            domain.TicketStatus
+	ReporterID        string
+	ParticipantIDs    map[string]bool
+	AssigneePlatform  string
+	LastSenderMsgAt   map[string]time.Time
+	WaitingInfoAsked  *time.Time
+	WaitingInfoTarget string
+	LinkedMsgIDs      map[string]bool
+}
+
+type MessageInput struct {
+	PlatformMsgID string
+	SenderID      string
+	Text          string
+	ReplyToMsgID  string
+	SentAt        time.Time
+	IsAttachment  bool
+	IsStaff       bool
+}
+
+type Config struct {
+	AffinityWindow time.Duration
+	AnswerWindow   time.Duration
+}
+
+type Score struct {
+	TicketID     string
+	TicketNumber string
+	Score        float64
+	Signals      []string
+}
+
+type Decision struct {
+	Action     string // attach | llm_judge | unattributed
+	Best       *Score
+	Candidates []Score
+}
+
+var ticketNumRe = regexp.MustCompile(`\b([A-Z][A-Z0-9]{1,9}-\d+)\b`)
+
+// Evaluate scores an inbound message against open ticket candidates (03-spec §6).
+func Evaluate(msg MessageInput, candidates []Candidate, cfg Config) Decision {
+	if cfg.AffinityWindow <= 0 {
+		cfg.AffinityWindow = 30 * time.Minute
+	}
+	if cfg.AnswerWindow <= 0 {
+		cfg.AnswerWindow = 2 * time.Hour
+	}
+
+	explicit := make(map[string]bool)
+	for _, m := range ticketNumRe.FindAllStringSubmatch(strings.ToUpper(msg.Text), -1) {
+		explicit[m[1]] = true
+	}
+
+	// Count how many candidates this sender recently interacted with (for N1 ambiguity penalty).
+	senderActiveCount := 0
+	for _, c := range candidates {
+		if ts, ok := c.LastSenderMsgAt[msg.SenderID]; ok && msg.SentAt.Sub(ts) <= cfg.AffinityWindow {
+			senderActiveCount++
+		}
+	}
+
+	var scores []Score
+	for _, c := range candidates {
+		var s float64
+		var sigs []string
+
+		if explicit[strings.ToUpper(c.TicketNumber)] {
+			s = 1.0
+			sigs = append(sigs, "S1:explicit_number")
+		} else {
+			if msg.ReplyToMsgID != "" && c.LinkedMsgIDs[msg.ReplyToMsgID] {
+				s += 0.95
+				sigs = append(sigs, "S2:reply_to")
+			}
+			if c.Status == domain.TicketStatusWaitingInfo && c.WaitingInfoAsked != nil &&
+				c.WaitingInfoTarget == msg.SenderID &&
+				msg.SentAt.Sub(*c.WaitingInfoAsked) >= 0 && msg.SentAt.Sub(*c.WaitingInfoAsked) <= cfg.AnswerWindow {
+				s += 0.60
+				sigs = append(sigs, "S3:answer_followup")
+			}
+			if ts, ok := c.LastSenderMsgAt[msg.SenderID]; ok {
+				dt := msg.SentAt.Sub(ts)
+				if dt >= 0 && dt <= cfg.AffinityWindow {
+					ratio := 1.0 - (float64(dt) / float64(cfg.AffinityWindow))
+					s += 0.50 * math.Max(0.2, ratio)
+					sigs = append(sigs, "S4:same_sender_window")
+				}
+			}
+			if msg.IsStaff && c.Status == domain.TicketStatusHumanHandling && c.AssigneePlatform == msg.SenderID {
+				s += 0.60
+				sigs = append(sigs, "S7:assigned_staff")
+			}
+			if senderActiveCount > 1 {
+				s -= 0.20
+				sigs = append(sigs, "N1:multi_candidate_penalty")
+			}
+		}
+
+		if s > 1.0 {
+			s = 1.0
+		}
+		if s < 0 {
+			s = 0
+		}
+		scores = append(scores, Score{
+			TicketID:     c.TicketID,
+			TicketNumber: c.TicketNumber,
+			Score:        math.Round(s*100) / 100,
+			Signals:      sigs,
+		})
+	}
+
+	sort.Slice(scores, func(i, j int) bool { return scores[i].Score > scores[j].Score })
+	if len(scores) == 0 || scores[0].Score < 0.40 {
+		return Decision{Action: "unattributed", Candidates: scores}
+	}
+	lead := scores[0].Score
+	if len(scores) > 1 {
+		lead = scores[0].Score - scores[1].Score
+	}
+	best := scores[0]
+	if best.Score >= 0.80 && lead >= 0.20 {
+		return Decision{Action: "attach", Best: &best, Candidates: scores}
+	}
+	return Decision{Action: "llm_judge", Best: &best, Candidates: scores}
+}

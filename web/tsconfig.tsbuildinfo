@@ -1,0 +1,1 @@
+{"root":["./src/App.tsx","./src/main.tsx","./src/api/client.ts","./src/components/TicketBadges.tsx","./src/layouts/AppLayout.tsx","./src/pages/DashboardPage.tsx","./src/pages/LoginPage.tsx","./src/pages/ProjectsPage.tsx","./src/pages/SystemSettingsPage.tsx","./src/pages/TicketDetailPage.tsx","./src/pages/TicketsPage.tsx","./src/types/domain.ts"],"version":"5.9.3"}

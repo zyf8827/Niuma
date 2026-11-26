@@ -1,0 +1,59 @@
+server:
+  addr: ":8080"
+  dev_seed: true
+  session_secret: "change-me-in-production"
+
+database:
+  # 留空时在本地开发模式下自动使用内存存储；生产环境请配置 PostgreSQL 连接串
+  url: ""
+
+storage:
+  data_dir: "./data"
+
+sandbox:
+  default_image: "mendora-agent-runtime:3.12"
+  run_as: "10001:10001"
+  default_cpu: 2
+  default_memory_mb: 4096
+
+llm:
+  default_model_profile: "strong"
+  role_default_profiles:
+    dispatcher: "fast"
+    ticket: ""
+    curator: ""
+    memory_reflect: ""
+    vision: "vision"
+    asr: "asr"
+    embedding: "embed"
+    rerank: "rerank"
+  providers:
+    dashscope:
+      base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1"
+      api_key_env: "DASHSCOPE_API_KEY"
+    deepseek:
+      base_url: "https://api.deepseek.com/v1"
+      api_key_env: "DEEPSEEK_API_KEY"
+  model_profiles:
+    fast:
+      provider: "dashscope"
+      model: "qwen-plus"
+      max_context: 128000
+    strong:
+      provider: "deepseek"
+      model: "deepseek-chat"
+      max_context: 128000
+      fallback: ["dashscope/qwen-max"]
+    vision:
+      provider: "dashscope"
+      model: "qwen-vl-max"
+    asr:
+      provider: "dashscope"
+      model: "paraformer-v2"
+    embed:
+      provider: "dashscope"
+      model: "text-embedding-v3"
+      dims: 1024
+    rerank:
+      provider: "dashscope"
+      model: "gte-rerank"
