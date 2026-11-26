@@ -8,11 +8,15 @@ import (
 )
 
 type Config struct {
-	Server   ServerConfig   `yaml:"server" json:"server"`
-	Database DatabaseConfig `yaml:"database" json:"database"`
-	Storage  StorageConfig  `yaml:"storage" json:"storage"`
-	Sandbox  SandboxConfig  `yaml:"sandbox" json:"sandbox"`
-	LLM      LLMConfig      `yaml:"llm" json:"llm"`
+	Server    ServerConfig    `yaml:"server" json:"server"`
+	Database  DatabaseConfig  `yaml:"database" json:"database"`
+	Storage   StorageConfig   `yaml:"storage" json:"storage"`
+	Sandbox   SandboxConfig   `yaml:"sandbox" json:"sandbox"`
+	LLM       LLMConfig       `yaml:"llm" json:"llm"`
+	Channel   ChannelConfig   `yaml:"channel" json:"channel"`
+	Harness   HarnessConfig   `yaml:"harness" json:"harness"`
+	Notify    NotifyConfig    `yaml:"notify" json:"notify"`
+	Retention RetentionConfig `yaml:"retention" json:"retention"`
 }
 
 type ServerConfig struct {
@@ -30,10 +34,53 @@ type StorageConfig struct {
 }
 
 type SandboxConfig struct {
-	DefaultImage    string `yaml:"default_image" json:"default_image"`
-	RunAs           string `yaml:"run_as" json:"run_as"`
-	DefaultCPU      int    `yaml:"default_cpu" json:"default_cpu"`
-	DefaultMemoryMB int    `yaml:"default_memory_mb" json:"default_memory_mb"`
+	DefaultImage              string `yaml:"default_image" json:"default_image"`
+	RunAs                     string `yaml:"run_as" json:"run_as"`
+	DefaultCPU                int    `yaml:"default_cpu" json:"default_cpu"`
+	DefaultMemoryMB           int    `yaml:"default_memory_mb" json:"default_memory_mb"`
+	DefaultPidsLimit          int    `yaml:"default_pids_limit" json:"default_pids_limit"`
+	WorkspaceQuotaMB          int    `yaml:"workspace_quota_mb" json:"workspace_quota_mb"`
+	BashDefaultTimeoutSec     int    `yaml:"bash_default_timeout_sec" json:"bash_default_timeout_sec"`
+	BashMaxTimeoutSec         int    `yaml:"bash_max_timeout_sec" json:"bash_max_timeout_sec"`
+	ContainerKeepDaysOnClose  int    `yaml:"container_keep_days_on_close" json:"container_keep_days_on_close"`
+	MaxGlobalConcurrentAgents int    `yaml:"max_global_concurrent_agents" json:"max_global_concurrent_agents"`
+}
+
+type ChannelConfig struct {
+	DingTalkPollIntervalSec       int `yaml:"dingtalk_poll_interval_sec" json:"dingtalk_poll_interval_sec"`
+	MentionImmediatePullTimeout   int `yaml:"mention_immediate_pull_timeout_sec" json:"mention_immediate_pull_timeout_sec"`
+	UnattributedRetentionDays     int `yaml:"unattributed_retention_days" json:"unattributed_retention_days"`
+	BotDisconnectAlertMinutes     int `yaml:"bot_disconnect_alert_minutes" json:"bot_disconnect_alert_minutes"`
+	MaxArchiveExtractMB           int `yaml:"max_archive_extract_mb" json:"max_archive_extract_mb"`
+	MaxArchiveExtractFiles        int `yaml:"max_archive_extract_files" json:"max_archive_extract_files"`
+	MaxArchiveCompressionRatio    int `yaml:"max_archive_compression_ratio" json:"max_archive_compression_ratio"`
+	RepoFetchIntervalMinutes      int `yaml:"repo_fetch_interval_minutes" json:"repo_fetch_interval_minutes"`
+}
+
+type HarnessConfig struct {
+	CompactionTriggerRatio     float64 `yaml:"compaction_trigger_ratio" json:"compaction_trigger_ratio"`
+	CompactionKeepRecentTokens int     `yaml:"compaction_keep_recent_tokens" json:"compaction_keep_recent_tokens"`
+	MaxInlineOutputKB          int     `yaml:"max_inline_output_kb" json:"max_inline_output_kb"`
+	MaxInlineOutputLines       int     `yaml:"max_inline_output_lines" json:"max_inline_output_lines"`
+	ToolRetryMax               int     `yaml:"tool_retry_max" json:"tool_retry_max"`
+	LLMRetryMax                int     `yaml:"llm_retry_max" json:"llm_retry_max"`
+	LLMTimeoutSec              int     `yaml:"llm_timeout_sec" json:"llm_timeout_sec"`
+}
+
+type NotifyConfig struct {
+	SMTPHost                        string `yaml:"smtp_host" json:"smtp_host"`
+	SMTPPort                        int    `yaml:"smtp_port" json:"smtp_port"`
+	SMTPUsername                    string `yaml:"smtp_username" json:"smtp_username"`
+	SMTPPassword                    string `yaml:"smtp_password" json:"smtp_password,omitempty"`
+	SMTPFrom                        string `yaml:"smtp_from" json:"smtp_from"`
+	DefaultDedupeMinutes            int    `yaml:"default_dedupe_minutes" json:"default_dedupe_minutes"`
+	DefaultTechAssistTimeoutMinutes int    `yaml:"default_tech_assist_timeout_minutes" json:"default_tech_assist_timeout_minutes"`
+	DefaultTechAssistOnTimeout      string `yaml:"default_tech_assist_on_timeout" json:"default_tech_assist_on_timeout"` // remind_only | escalate
+}
+
+type RetentionConfig struct {
+	AgentEventsDays int `yaml:"agent_events_days" json:"agent_events_days"`
+	AuditLogsDays   int `yaml:"audit_logs_days" json:"audit_logs_days"`
 }
 
 type LLMConfig struct {
@@ -68,10 +115,45 @@ func Default() *Config {
 			DataDir: "./data",
 		},
 		Sandbox: SandboxConfig{
-			DefaultImage:    "mendora-agent-runtime:3.12",
-			RunAs:           "10001:10001",
-			DefaultCPU:      2,
-			DefaultMemoryMB: 4096,
+			DefaultImage:              "mendora-agent-runtime:3.12",
+			RunAs:                     "10001:10001",
+			DefaultCPU:                2,
+			DefaultMemoryMB:           4096,
+			DefaultPidsLimit:          512,
+			WorkspaceQuotaMB:          5120,
+			BashDefaultTimeoutSec:     120,
+			BashMaxTimeoutSec:         600,
+			ContainerKeepDaysOnClose:  7,
+			MaxGlobalConcurrentAgents: 5,
+		},
+		Channel: ChannelConfig{
+			DingTalkPollIntervalSec:     30,
+			MentionImmediatePullTimeout: 3,
+			UnattributedRetentionDays:   30,
+			BotDisconnectAlertMinutes:   5,
+			MaxArchiveExtractMB:         1024,
+			MaxArchiveExtractFiles:      5000,
+			MaxArchiveCompressionRatio:  100,
+			RepoFetchIntervalMinutes:    10,
+		},
+		Harness: HarnessConfig{
+			CompactionTriggerRatio:     0.70,
+			CompactionKeepRecentTokens: 20000,
+			MaxInlineOutputKB:          32,
+			MaxInlineOutputLines:       800,
+			ToolRetryMax:               2,
+			LLMRetryMax:                3,
+			LLMTimeoutSec:              120,
+		},
+		Notify: NotifyConfig{
+			SMTPPort:                        587,
+			DefaultDedupeMinutes:            10,
+			DefaultTechAssistTimeoutMinutes: 60,
+			DefaultTechAssistOnTimeout:      "remind_only",
+		},
+		Retention: RetentionConfig{
+			AgentEventsDays: 180,
+			AuditLogsDays:   365,
 		},
 		LLM: LLMConfig{
 			DefaultModelProfile: "strong",

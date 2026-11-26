@@ -59,11 +59,15 @@ type Project struct {
 }
 
 type ProjectAgentConfig struct {
-	Models      ProjectModelConfig      `json:"models"`
-	Sandbox     ProjectSandboxConfig    `json:"sandbox"`
-	Dispatcher  DispatcherConfig        `json:"dispatcher"`
-	TicketAgent TicketAgentConfig       `json:"ticket_agent"`
-	Memory      AgentMemoryReflectConfig `json:"memory"`
+	Models       ProjectModelConfig       `json:"models"`
+	Sandbox      ProjectSandboxConfig     `json:"sandbox"`
+	Dispatcher   DispatcherConfig         `json:"dispatcher"`
+	TicketAgent  TicketAgentConfig        `json:"ticket_agent"`
+	Correlation  CorrelationConfig        `json:"correlation"`
+	Lifecycle    LifecycleConfig          `json:"lifecycle"`
+	Curator      CuratorConfig            `json:"curator"`
+	Memory       AgentMemoryReflectConfig `json:"memory"`
+	NotifyPolicy ProjectNotifyPolicy      `json:"notify_policy"`
 }
 
 // ProjectModelConfig supports per-role LLM override or inheritance (empty string = inherit).
@@ -80,10 +84,11 @@ type ProjectModelConfig struct {
 }
 
 type ProjectSandboxConfig struct {
-	Image    string `json:"image,omitempty"`
-	RunAs    string `json:"run_as,omitempty"`
-	CPU      int    `json:"cpu,omitempty"`
-	MemoryMB int    `json:"memory_mb,omitempty"`
+	Image          string `json:"image,omitempty"`
+	RunAs          string `json:"run_as,omitempty"`
+	CPU            int    `json:"cpu,omitempty"`
+	MemoryMB       int    `json:"memory_mb,omitempty"`
+	BashTimeoutSec int    `json:"bash_timeout_sec,omitempty"`
 }
 
 type DispatcherConfig struct {
@@ -103,10 +108,41 @@ type TicketAgentConfig struct {
 	ExtraPrompt        string `json:"extra_prompt,omitempty"`
 }
 
+type CorrelationConfig struct {
+	AffinityWindowMinutes int     `json:"affinity_window_minutes"`
+	AnswerWindowMinutes   int     `json:"answer_window_minutes"`
+	FileLeadWindowMinutes int     `json:"file_lead_window_minutes"`
+	AutoAttachMinScore    float64 `json:"auto_attach_min_score"`
+}
+
+type LifecycleConfig struct {
+	IntakeTTLMinutes          int `json:"intake_ttl_minutes"`
+	FollowupAfterHours        int `json:"followup_after_hours"`
+	WaitingInfoAutocloseHours int `json:"waiting_info_autoclose_hours"`
+	AnsweredAutocloseDays     int `json:"answered_autoclose_days"`
+	MaxInvestigationMinutes   int `json:"max_investigation_minutes"`
+}
+
+type CuratorConfig struct {
+	Enabled             bool   `json:"enabled"`
+	NightlyCron         string `json:"nightly_cron"`
+	LearnFromAutoClosed bool   `json:"learn_from_auto_closed"`
+}
+
 type AgentMemoryReflectConfig struct {
 	AutoReflectEnabled bool   `json:"auto_reflect_enabled"`
 	ReflectCron        string `json:"reflect_cron"`
 	MaxCharsPerRole    int    `json:"max_chars_per_role"`
+}
+
+type ProjectNotifyPolicy struct {
+	TechAssistTimeoutMinutes int    `json:"tech_assist_timeout_minutes"`
+	TechAssistOnTimeout      string `json:"tech_assist_on_timeout"` // remind_only | escalate
+	DedupeMinutes            int    `json:"dedupe_minutes"`
+	EscalationWebhookURL     string `json:"escalation_webhook_url,omitempty"`
+	TechAssistWebhookURL     string `json:"tech_assist_webhook_url,omitempty"`
+	IssueConfirmedWebhookURL string `json:"issue_confirmed_webhook_url,omitempty"`
+	NotifyEmails             string `json:"notify_emails,omitempty"` // Comma-separated
 }
 
 func DefaultProjectAgentConfig() ProjectAgentConfig {
@@ -118,16 +154,39 @@ func DefaultProjectAgentConfig() ProjectAgentConfig {
 			QuickAnswerMinScore: 0.85,
 		},
 		TicketAgent: TicketAgentConfig{
-			MaxStepsPerRun:     60,
-			MaxTokensPerRun:    1500000,
-			MaxMinutesPerRun:   20,
-			MaxTokensPerTicket: 5000000,
+			MaxStepsPerRun:     40,
+			MaxTokensPerRun:    800000,
+			MaxMinutesPerRun:   15,
+			MaxTokensPerTicket: 3000000,
 			MaxConcurrent:      3,
+		},
+		Correlation: CorrelationConfig{
+			AffinityWindowMinutes: 30,
+			AnswerWindowMinutes:   120,
+			FileLeadWindowMinutes: 10,
+			AutoAttachMinScore:    0.80,
+		},
+		Lifecycle: LifecycleConfig{
+			IntakeTTLMinutes:          120,
+			FollowupAfterHours:        24,
+			WaitingInfoAutocloseHours: 72,
+			AnsweredAutocloseDays:     3,
+			MaxInvestigationMinutes:   45,
+		},
+		Curator: CuratorConfig{
+			Enabled:             true,
+			NightlyCron:         "0 2 * * *",
+			LearnFromAutoClosed: true,
 		},
 		Memory: AgentMemoryReflectConfig{
 			AutoReflectEnabled: true,
 			ReflectCron:        "0 3 * * *",
 			MaxCharsPerRole:    4000,
+		},
+		NotifyPolicy: ProjectNotifyPolicy{
+			TechAssistTimeoutMinutes: 60,
+			TechAssistOnTimeout:      "remind_only",
+			DedupeMinutes:            10,
 		},
 	}
 }

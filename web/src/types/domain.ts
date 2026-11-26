@@ -30,6 +30,7 @@ export interface ProjectAgentConfig {
     run_as?: string;
     cpu?: number;
     memory_mb?: number;
+    bash_timeout_sec?: number;
   };
   dispatcher: {
     lookback_minutes: number;
@@ -46,10 +47,91 @@ export interface ProjectAgentConfig {
     max_concurrent: number;
     extra_prompt?: string;
   };
+  correlation: {
+    affinity_window_minutes: number;
+    answer_window_minutes: number;
+    file_lead_window_minutes: number;
+    auto_attach_min_score: number;
+  };
+  lifecycle: {
+    intake_ttl_minutes: number;
+    followup_after_hours: number;
+    waiting_info_autoclose_hours: number;
+    answered_autoclose_days: number;
+    max_investigation_minutes: number;
+  };
+  curator: {
+    enabled: boolean;
+    nightly_cron: string;
+    learn_from_auto_closed: boolean;
+  };
   memory: {
     auto_reflect_enabled: boolean;
     reflect_cron: string;
     max_chars_per_role: number;
+  };
+  notify_policy: {
+    tech_assist_timeout_minutes: number;
+    tech_assist_on_timeout: 'remind_only' | 'escalate';
+    dedupe_minutes: number;
+    escalation_webhook_url?: string;
+    tech_assist_webhook_url?: string;
+    issue_confirmed_webhook_url?: string;
+    notify_emails?: string;
+  };
+}
+
+export interface SystemConfigPayload {
+  llm: {
+    default_model_profile: string;
+    role_default_profiles: Record<string, string>;
+    providers: Record<string, { base_url: string; api_key_env: string }>;
+    model_profiles: Record<string, { provider: string; model: string; max_context?: number; dims?: number; fallback?: string[] }>;
+  };
+  sandbox: {
+    default_image: string;
+    run_as: string;
+    default_cpu: number;
+    default_memory_mb: number;
+    default_pids_limit: number;
+    workspace_quota_mb: number;
+    bash_default_timeout_sec: number;
+    bash_max_timeout_sec: number;
+    container_keep_days_on_close: number;
+    max_global_concurrent_agents: number;
+  };
+  channel: {
+    dingtalk_poll_interval_sec: number;
+    mention_immediate_pull_timeout_sec: number;
+    unattributed_retention_days: number;
+    bot_disconnect_alert_minutes: number;
+    max_archive_extract_mb: number;
+    max_archive_extract_files: number;
+    max_archive_compression_ratio: number;
+    repo_fetch_interval_minutes: number;
+  };
+  harness: {
+    compaction_trigger_ratio: number;
+    compaction_keep_recent_tokens: number;
+    max_inline_output_kb: number;
+    max_inline_output_lines: number;
+    tool_retry_max: number;
+    llm_retry_max: number;
+    llm_timeout_sec: number;
+  };
+  notify: {
+    smtp_host: string;
+    smtp_port: number;
+    smtp_username: string;
+    smtp_password?: string;
+    smtp_from: string;
+    default_dedupe_minutes: number;
+    default_tech_assist_timeout_minutes: number;
+    default_tech_assist_on_timeout: 'remind_only' | 'escalate';
+  };
+  retention: {
+    agent_events_days: number;
+    audit_logs_days: number;
   };
 }
 

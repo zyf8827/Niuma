@@ -15,6 +15,45 @@ sandbox:
   run_as: "10001:10001"
   default_cpu: 2
   default_memory_mb: 4096
+  default_pids_limit: 512
+  workspace_quota_mb: 5120
+  bash_default_timeout_sec: 120
+  bash_max_timeout_sec: 600
+  container_keep_days_on_close: 7
+  max_global_concurrent_agents: 5
+
+channel:
+  dingtalk_poll_interval_sec: 30
+  mention_immediate_pull_timeout_sec: 3
+  unattributed_retention_days: 30
+  bot_disconnect_alert_minutes: 5
+  max_archive_extract_mb: 1024
+  max_archive_extract_files: 5000
+  max_archive_compression_ratio: 100
+  repo_fetch_interval_minutes: 10
+
+harness:
+  compaction_trigger_ratio: 0.70
+  compaction_keep_recent_tokens: 20000
+  max_inline_output_kb: 32
+  max_inline_output_lines: 800
+  tool_retry_max: 2
+  llm_retry_max: 3
+  llm_timeout_sec: 120
+
+notify:
+  smtp_host: ""
+  smtp_port: 587
+  smtp_username: ""
+  smtp_password: ""
+  smtp_from: ""
+  default_dedupe_minutes: 10
+  default_tech_assist_timeout_minutes: 60
+  default_tech_assist_on_timeout: "remind_only" # remind_only | escalate
+
+retention:
+  agent_events_days: 180
+  audit_logs_days: 365
 
 llm:
   default_model_profile: "strong"

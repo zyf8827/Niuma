@@ -114,9 +114,12 @@ func (s *Server) Router() http.Handler {
 			r.Get("/agent-runs/{id}/events", s.handleListAgentEvents)
 			r.Get("/agent-runs/{id}/stream", s.handleStreamAgentEvents)
 
-			// System defaults & sandbox check
+			// System defaults, full config & sandbox check
 			r.Get("/system/defaults", s.handleGetSystemDefaults)
 			r.Put("/system/defaults", s.handleUpdateSystemDefaults)
+			r.Get("/system/config", s.handleGetSystemConfig)
+			r.Put("/system/config", s.handleUpdateSystemConfig)
+			r.Post("/system/config/reset", s.handleResetSystemConfig)
 			r.Post("/system/sandboxes/check", s.handleCheckSandbox)
 		})
 	})
@@ -809,6 +812,104 @@ func (s *Server) handleUpdateSystemDefaults(w http.ResponseWriter, r *http.Reque
 	outSbx := s.cfg.Sandbox
 	s.cfgMu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"llm": outLLM, "sandbox": outSbx})
+}
+
+func (s *Server) handleGetSystemConfig(w http.ResponseWriter, _ *http.Request) {
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"llm":       s.cfg.LLM,
+		"sandbox":   s.cfg.Sandbox,
+		"channel":   s.cfg.Channel,
+		"harness":   s.cfg.Harness,
+		"notify":    s.cfg.Notify,
+		"retention": s.cfg.Retention,
+	})
+}
+
+func (s *Server) handleUpdateSystemConfig(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		LLM       *config.LLMConfig       `json:"llm"`
+		Sandbox   *config.SandboxConfig   `json:"sandbox"`
+		Channel   *config.ChannelConfig   `json:"channel"`
+		Harness   *config.HarnessConfig   `json:"harness"`
+		Notify    *config.NotifyConfig    `json:"notify"`
+		Retention *config.RetentionConfig `json:"retention"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid config payload: "+err.Error())
+		return
+	}
+	s.cfgMu.Lock()
+	if body.LLM != nil {
+		if body.LLM.DefaultModelProfile != "" {
+			s.cfg.LLM.DefaultModelProfile = body.LLM.DefaultModelProfile
+		}
+		if body.LLM.RoleDefaultProfiles != nil {
+			s.cfg.LLM.RoleDefaultProfiles = body.LLM.RoleDefaultProfiles
+		}
+		if body.LLM.Providers != nil {
+			// Preserve existing API keys if not overwritten
+			for k, p := range body.LLM.Providers {
+				if p.APIKey == "" {
+					if prev, ok := s.cfg.LLM.Providers[k]; ok {
+						p.APIKey = prev.APIKey
+					}
+				}
+				body.LLM.Providers[k] = p
+			}
+			s.cfg.LLM.Providers = body.LLM.Providers
+		}
+		if body.LLM.ModelProfiles != nil {
+			s.cfg.LLM.ModelProfiles = body.LLM.ModelProfiles
+		}
+	}
+	if body.Sandbox != nil {
+		s.cfg.Sandbox = *body.Sandbox
+	}
+	if body.Channel != nil {
+		s.cfg.Channel = *body.Channel
+	}
+	if body.Harness != nil {
+		s.cfg.Harness = *body.Harness
+	}
+	if body.Notify != nil {
+		s.cfg.Notify = *body.Notify
+	}
+	if body.Retention != nil {
+		s.cfg.Retention = *body.Retention
+	}
+	resp := map[string]any{
+		"llm":       s.cfg.LLM,
+		"sandbox":   s.cfg.Sandbox,
+		"channel":   s.cfg.Channel,
+		"harness":   s.cfg.Harness,
+		"notify":    s.cfg.Notify,
+		"retention": s.cfg.Retention,
+	}
+	s.cfgMu.Unlock()
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleResetSystemConfig(w http.ResponseWriter, _ *http.Request) {
+	def := config.Default()
+	s.cfgMu.Lock()
+	s.cfg.LLM = def.LLM
+	s.cfg.Sandbox = def.Sandbox
+	s.cfg.Channel = def.Channel
+	s.cfg.Harness = def.Harness
+	s.cfg.Notify = def.Notify
+	s.cfg.Retention = def.Retention
+	resp := map[string]any{
+		"llm":       s.cfg.LLM,
+		"sandbox":   s.cfg.Sandbox,
+		"channel":   s.cfg.Channel,
+		"harness":   s.cfg.Harness,
+		"notify":    s.cfg.Notify,
+		"retention": s.cfg.Retention,
+	}
+	s.cfgMu.Unlock()
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleCheckSandbox(w http.ResponseWriter, r *http.Request) {

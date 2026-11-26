@@ -7,6 +7,7 @@ import type {
   Project,
   ProjectAgentConfig,
   SandboxCheckReport,
+  SystemConfigPayload,
   Ticket,
   TicketEvent,
   User,
@@ -65,6 +66,11 @@ export const api = {
   triggerMemoryReflect: (projectId: string, role: AgentRole) =>
     request<{ status: string; message: string }>(`/api/v1/projects/${projectId}/agent-memory/${role}/reflect`, {
       method: 'POST',
+    }),
+  rollbackAgentMemory: (projectId: string, role: AgentRole, commit: string) =>
+    request<{ rolled_back: string; new_commit: string }>(`/api/v1/projects/${projectId}/agent-memory/${role}/rollback`, {
+      method: 'POST',
+      body: JSON.stringify({ commit }),
     }),
 
   // Tickets
@@ -137,21 +143,15 @@ export const api = {
     }),
 
   // System
+  getSystemConfig: () => request<SystemConfigPayload>('/api/v1/system/config'),
+  updateSystemConfig: (body: Partial<SystemConfigPayload>) =>
+    request<SystemConfigPayload>('/api/v1/system/config', { method: 'PUT', body: JSON.stringify(body) }),
+  resetSystemConfig: () => request<SystemConfigPayload>('/api/v1/system/config/reset', { method: 'POST' }),
   getSystemDefaults: () =>
     request<{
-      llm: {
-        default_model_profile: string;
-        role_default_profiles: Record<string, string>;
-        model_profiles: Record<string, { provider: string; model: string; max_context?: number }>;
-      };
-      sandbox: { default_image: string; run_as: string; default_cpu: number; default_memory_mb: number };
+      llm: SystemConfigPayload['llm'];
+      sandbox: SystemConfigPayload['sandbox'];
     }>('/api/v1/system/defaults'),
-  updateSystemDefaults: (body: {
-    default_model_profile?: string;
-    role_default_profiles?: Record<string, string>;
-    default_sandbox_image?: string;
-    run_as?: string;
-  }) => request('/api/v1/system/defaults', { method: 'PUT', body: JSON.stringify(body) }),
   checkSandbox: (image?: string) =>
     request<SandboxCheckReport>('/api/v1/system/sandboxes/check', {
       method: 'POST',
