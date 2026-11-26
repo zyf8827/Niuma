@@ -1,0 +1,654 @@
+package kbmigrator
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"gopkg.in/yaml.v3"
+
+	"mendora/internal/domain"
+	"mendora/internal/harness/llm"
+	"mendora/internal/harness/runtime"
+	"mendora/internal/harness/tool"
+	"mendora/internal/knowledge/builtin"
+	"mendora/internal/store"
+)
+
+var allowedKBDirs = map[string]bool{
+	"faq":          true,
+	"runbooks":     true,
+	"known-issues": true,
+	"modules":      true,
+	"environment":  true,
+}
+
+var allowedDocTypes = map[string]bool{
+	"faq":         true,
+	"runbook":     true,
+	"known_issue": true,
+	"module":      true,
+	"environment": true,
+	"glossary":    true,
+}
+
+// Migrator is a dedicated Agent that reads imported knowledge archives,
+// understands and deduplicates their content against the project's existing KB,
+// and rewrites them into Mendora's structured Markdown + YAML frontmatter format.
+type Migrator struct {
+	store    store.Store
+	kb       *builtin.Service
+	provider llm.Provider
+	onEvent  func(ev *domain.AgentEvent)
+}
+
+func New(st store.Store, kb *builtin.Service, provider llm.Provider, onEvent func(ev *domain.AgentEvent)) *Migrator {
+	return &Migrator{
+		store:    st,
+		kb:       kb,
+		provider: provider,
+		onEvent:  onEvent,
+	}
+}
+
+type MigrateRequest struct {
+	Job              *domain.KBImportJob
+	Project          *domain.Project
+	SourceDir        string
+	ProfileName      string
+	ModelName        string
+	MaxContextTokens int
+	Limits           runtime.Limits
+}
+
+// Run executes the multi-step KB migration agent loop and persists progress/results into Store.
+func (m *Migrator) Run(ctx context.Context, req MigrateRequest) (*domain.KBImportJob, error) {
+	if req.Job == nil || req.Project == nil {
+		return nil, errors.New("job and project are required")
+	}
+	now := time.Now().UTC()
+	runID := domain.NewID("arun")
+	run := &domain.AgentRun{
+		ID:        runID,
+		ProjectID: req.Project.ID,
+		Role:      domain.AgentRoleKBMigrator,
+		Model:     req.ModelName,
+		Trigger:   "kb_import:" + req.Job.ID,
+		Status:    "running",
+		StartedAt: now,
+	}
+	if err := m.store.CreateAgentRun(ctx, run); err != nil {
+		return nil, fmt.Errorf("create agent run: %w", err)
+	}
+
+	req.Job.RunID = runID
+	req.Job.Model = req.ModelName
+	req.Job.Status = domain.KBImportStatusRunning
+	req.Job.StartedAt = &now
+	if err := m.store.UpdateKBImportJob(ctx, req.Job); err != nil {
+		return nil, fmt.Errorf("update kb import job running: %w", err)
+	}
+
+	state := &migrationState{
+		jobID:       req.Job.ID,
+		projectKey:  req.Project.Key,
+		sourceDir:   req.SourceDir,
+		sourceFiles: req.Job.SourceFiles,
+		warnings:    append([]string(nil), req.Job.Warnings...),
+	}
+
+	reg := tool.NewRegistry(
+		&listSourceFilesTool{state: state},
+		&readSourceFileTool{state: state},
+		&listTargetKBTool{kb: m.kb, projectKey: req.Project.Key},
+		&searchTargetKBTool{kb: m.kb, projectKey: req.Project.Key},
+		&readTargetKBTool{kb: m.kb, projectKey: req.Project.Key},
+		&writeKBDocTool{kb: m.kb, state: state},
+		&finishMigrationTool{state: state},
+	)
+
+	limits := req.Limits
+	if limits.MaxSteps <= 0 {
+		limits.MaxSteps = 60
+	}
+	if limits.MaxTokens <= 0 {
+		limits.MaxTokens = 1200000
+	}
+	if limits.MaxElapsed <= 0 {
+		limits.MaxElapsed = 20 * time.Minute
+	}
+
+	compCfg := runtime.CompactionConfig{
+		MaxContextTokens: req.MaxContextTokens,
+		KeepRecentTokens: 16000,
+	}
+
+	runner := runtime.NewRunner(m.provider)
+	res, err := runner.Run(ctx, runtime.RunRequest{
+		RunID:       runID,
+		ProfileName: req.ProfileName,
+		System:      buildSystemPrompt(req.Project),
+		InitialUser: buildInitialUserPrompt(req.Job),
+		Limits:      limits,
+		Compaction:  compCfg,
+		Tools:       reg,
+		Env: &tool.Env{
+			ProjectID: req.Project.ID,
+			AgentID:   "kbmigrator_" + req.Job.ID,
+		},
+		OnEvent: func(ev *domain.AgentEvent) {
+			_ = m.store.AppendAgentEvent(ctx, ev)
+			if m.onEvent != nil {
+				m.onEvent(ev)
+			}
+		},
+	})
+
+	ended := time.Now().UTC()
+	run.EndedAt = &ended
+	if res != nil {
+		run.TokensIn = res.TokensIn
+		run.TokensOut = res.TokensOut
+		run.StopReason = res.StopReason
+		req.Job.Steps = res.Steps
+		req.Job.TokensIn = res.TokensIn
+		req.Job.TokensOut = res.TokensOut
+	}
+
+	state.mu.Lock()
+	req.Job.WrittenDocs = append([]domain.KBImportWrittenDoc(nil), state.writtenDocs...)
+	req.Job.SkippedItems = append([]domain.KBImportSkippedItem(nil), state.skippedItems...)
+	req.Job.Warnings = append([]string(nil), state.warnings...)
+	summary := state.summary
+	state.mu.Unlock()
+
+	if summary == "" && res != nil {
+		summary = strings.TrimSpace(res.FinalText)
+	}
+	req.Job.Summary = summary
+	req.Job.CompletedAt = &ended
+
+	if err != nil {
+		run.Status = "failed"
+		req.Job.Status = domain.KBImportStatusFailed
+		req.Job.Error = err.Error()
+	} else {
+		run.Status = "completed"
+		req.Job.Status = domain.KBImportStatusCompleted
+	}
+	_ = m.store.UpdateAgentRun(ctx, run)
+	if uerr := m.store.UpdateKBImportJob(ctx, req.Job); uerr != nil {
+		return req.Job, uerr
+	}
+	return req.Job, err
+}
+
+func buildSystemPrompt(prj *domain.Project) string {
+	var b strings.Builder
+	b.WriteString(`你是 Mendora 的「知识库迁移智能体（KB Migrator Agent）」。
+你的职责类似于“跨 Agent 记忆迁移”：你不是把外部 zip 包里的文档机械复制粘贴进来，而是作为资深技术支持架构师，完整阅读源材料、消化理解其中的业务背景、排查步骤、常见报错与已知缺陷，再结合本项目已有知识库去重合并，最终重构并写入符合 Mendora 规范的知识库条目。
+
+## Mendora 知识库规范
+1. 目录分类（所有写入路径必须落在以下 5 个一级目录之一，且以 .md 结尾，文件名用简洁小写英文/拼音加连字符）：
+   - faq/          常见问题与用户高频咨询（type: faq）
+   - runbooks/     排障手册、定位步骤、应急 SOP（type: runbook）
+   - known-issues/ 已知缺陷、版本坑、临时规避方案（type: known_issue）
+   - modules/      业务模块说明、核心流程、名词术语（type: module 或 glossary）
+   - environment/  环境架构、配置项说明、依赖服务信息（type: environment）
+2. 写作质量要求：
+   - 必须提炼结构化内容：清晰区分「现象/症状（symptoms）」「适用模块（modules）」「排查步骤/根因」「解决方案/规避建议」。
+   - 严格去重与合并：如果源包里有多篇零散文档讲同一主题，应合并成一篇高质量结构化条目；如果与目标知识库已有条目重叠，请先用 read_target_kb 阅读原条目，再通过 write_kb_doc 合并更新，不要丢失原有有效信息。
+   - 忠于事实，禁止编造源文档中不存在的错误码、配置项或命令；对存疑、过时或缺少上下文的内容，降低 confidence（medium 或 low）并在 warnings 中提醒人工核实。
+   - 过滤无迁移价值的杂项（如空白占位文件、纯目录索引、与技术支持无关的行政公告等），记录到 skipped_items。
+
+## 标准工作流
+1. 调用 list_source_files 盘点本次导入 zip 中的全部源文件，同时调用 list_target_kb 了解项目现有知识库目录。
+2. 逐批调用 read_source_file 阅读源文件内容（超长文件使用 offset/limit 分段阅读）。
+3. 写入前如有疑似重叠主题，先用 search_target_kb / read_target_kb 检查已有条目。
+4. 调用 write_kb_doc 逐篇写入重构后的知识条目（工具会自动生成规范 YAML Frontmatter 并提交 Git）。
+5. 全部源文档处理完毕后，调用 finish_migration 提交结构化迁移总结、跳过项与人工复核建议。
+`)
+	if strings.TrimSpace(prj.ProfileMD) != "" {
+		fmt.Fprintf(&b, "\n## 当前项目档案（%s · %s）\n%s\n", prj.Key, prj.Name, strings.TrimSpace(prj.ProfileMD))
+	} else {
+		fmt.Fprintf(&b, "\n## 当前项目\nKey: %s, 名称: %s, 描述: %s\n", prj.Key, prj.Name, prj.Description)
+	}
+	return b.String()
+}
+
+func buildInitialUserPrompt(job *domain.KBImportJob) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "已上传知识库导入包：%s（任务 ID: %s，共提取 %d 个可读文本文件）。\n", job.Filename, job.ID, len(job.SourceFiles))
+	if strings.TrimSpace(job.Instructions) != "" {
+		fmt.Fprintf(&b, "\n用户补充的迁移要求：\n%s\n", strings.TrimSpace(job.Instructions))
+	}
+	b.WriteString("\n请开始盘点源文件与现有知识库，逐批阅读理解后，将有价值的知识重构写入 Mendora 知识库，最后调用 finish_migration 汇报结果。")
+	return b.String()
+}
+
+type migrationState struct {
+	mu           sync.Mutex
+	jobID        string
+	projectKey   string
+	sourceDir    string
+	sourceFiles  []domain.KBImportSourceFile
+	writtenDocs  []domain.KBImportWrittenDoc
+	skippedItems []domain.KBImportSkippedItem
+	warnings     []string
+	summary      string
+}
+
+// --- Tool 1: list_source_files ---
+
+type listSourceFilesTool struct{ state *migrationState }
+
+func (t *listSourceFilesTool) Name() string { return "list_source_files" }
+func (t *listSourceFilesTool) Description() string {
+	return "列出导入 zip 包中解压出的全部可读源文档（相对路径、大小、行数、扩展名）"
+}
+func (t *listSourceFilesTool) Schema() json.RawMessage {
+	return json.RawMessage(`{"type":"object","properties":{}}`)
+}
+func (t *listSourceFilesTool) Permission() tool.Permission { return tool.PermReadOnly }
+func (t *listSourceFilesTool) Yields() bool                { return false }
+func (t *listSourceFilesTool) Run(_ context.Context, _ json.RawMessage, _ *tool.Env) (tool.Result, error) {
+	b, _ := json.MarshalIndent(map[string]any{
+		"total": len(t.state.sourceFiles),
+		"files": t.state.sourceFiles,
+	}, "", "  ")
+	return tool.Result{Output: string(b)}, nil
+}
+
+// --- Tool 2: read_source_file ---
+
+type readSourceFileTool struct{ state *migrationState }
+
+func (t *readSourceFileTool) Name() string { return "read_source_file" }
+func (t *readSourceFileTool) Description() string {
+	return "读取导入包中指定源文件的内容，支持 offset（1-based 起始行）与 limit（最多返回行数，默认 200，最大 400）；HTML 文件会自动清洗为纯文本"
+}
+func (t *readSourceFileTool) Schema() json.RawMessage {
+	return json.RawMessage(`{"type":"object","properties":{"path":{"type":"string","description":"list_source_files 返回的相对路径"},"offset":{"type":"integer","description":"1-based 起始行号，默认 1"},"limit":{"type":"integer","description":"本次读取最大行数，默认 200，最大 400"}},"required":["path"]}`)
+}
+func (t *readSourceFileTool) Permission() tool.Permission { return tool.PermReadOnly }
+func (t *readSourceFileTool) Yields() bool                { return false }
+func (t *readSourceFileTool) Run(_ context.Context, args json.RawMessage, _ *tool.Env) (tool.Result, error) {
+	var in struct {
+		Path   string `json:"path"`
+		Offset int    `json:"offset"`
+		Limit  int    `json:"limit"`
+	}
+	if err := json.Unmarshal(args, &in); err != nil || strings.TrimSpace(in.Path) == "" {
+		return tool.Result{Output: "path is required", IsError: true}, nil
+	}
+	norm := filepath.ToSlash(filepath.Clean(strings.TrimPrefix(in.Path, "/")))
+	if strings.HasPrefix(norm, "..") || strings.Contains(norm, "/../") {
+		return tool.Result{Output: "invalid source path", IsError: true}, nil
+	}
+	absBase, err := filepath.Abs(t.state.sourceDir)
+	if err != nil {
+		return tool.Result{}, err
+	}
+	absTarget, err := filepath.Abs(filepath.Join(absBase, filepath.FromSlash(norm)))
+	if err != nil || !strings.HasPrefix(absTarget, absBase+string(filepath.Separator)) {
+		return tool.Result{Output: "path escapes import directory", IsError: true}, nil
+	}
+
+	raw, err := os.ReadFile(absTarget)
+	if err != nil {
+		return tool.Result{Output: fmt.Sprintf("read source file failed: %v", err), IsError: true}, nil
+	}
+	text := string(raw)
+	ext := strings.ToLower(filepath.Ext(norm))
+	if ext == ".html" || ext == ".htm" {
+		text = StripHTML(text)
+	}
+
+	lines := strings.Split(text, "\n")
+	totalLines := len(lines)
+	offset := in.Offset
+	if offset <= 0 {
+		offset = 1
+	}
+	limit := in.Limit
+	if limit <= 0 {
+		limit = 200
+	}
+	if limit > 400 {
+		limit = 400
+	}
+	startIdx := offset - 1
+	if startIdx >= totalLines {
+		return tool.Result{Output: fmt.Sprintf("文件 %s 共 %d 行，offset=%d 超出范围", norm, totalLines, offset)}, nil
+	}
+	endIdx := startIdx + limit
+	if endIdx > totalLines {
+		endIdx = totalLines
+	}
+
+	var out strings.Builder
+	fmt.Fprintf(&out, "# Source: %s (lines %d-%d of %d)\n", norm, startIdx+1, endIdx, totalLines)
+	for i := startIdx; i < endIdx; i++ {
+		fmt.Fprintf(&out, "%d: %s\n", i+1, lines[i])
+	}
+	if endIdx < totalLines {
+		fmt.Fprintf(&out, "... 还有 %d 行未读，可传 offset=%d 继续读取\n", totalLines-endIdx, endIdx+1)
+	}
+	return tool.Result{Output: out.String()}, nil
+}
+
+// --- Tool 3: list_target_kb ---
+
+type listTargetKBTool struct {
+	kb         *builtin.Service
+	projectKey string
+}
+
+func (t *listTargetKBTool) Name() string { return "list_target_kb" }
+func (t *listTargetKBTool) Description() string {
+	return "列出当前项目知识库中已有的全部文档目录与元数据摘要"
+}
+func (t *listTargetKBTool) Schema() json.RawMessage {
+	return json.RawMessage(`{"type":"object","properties":{}}`)
+}
+func (t *listTargetKBTool) Permission() tool.Permission { return tool.PermReadOnly }
+func (t *listTargetKBTool) Yields() bool                { return false }
+func (t *listTargetKBTool) Run(_ context.Context, _ json.RawMessage, _ *tool.Env) (tool.Result, error) {
+	items, err := t.kb.ListTree(t.projectKey)
+	if err != nil {
+		return tool.Result{Output: err.Error(), IsError: true}, nil
+	}
+	b, _ := json.MarshalIndent(map[string]any{"total": len(items), "items": items}, "", "  ")
+	return tool.Result{Output: string(b)}, nil
+}
+
+// --- Tool 4: search_target_kb ---
+
+type searchTargetKBTool struct {
+	kb         *builtin.Service
+	projectKey string
+}
+
+func (t *searchTargetKBTool) Name() string { return "search_target_kb" }
+func (t *searchTargetKBTool) Description() string {
+	return "在当前项目已有知识库中检索相似条目，用于判断是否需要合并更新"
+}
+func (t *searchTargetKBTool) Schema() json.RawMessage {
+	return json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"},"top_k":{"type":"integer"}},"required":["query"]}`)
+}
+func (t *searchTargetKBTool) Permission() tool.Permission { return tool.PermReadOnly }
+func (t *searchTargetKBTool) Yields() bool                { return false }
+func (t *searchTargetKBTool) Run(_ context.Context, args json.RawMessage, _ *tool.Env) (tool.Result, error) {
+	var in struct {
+		Query string `json:"query"`
+		TopK  int    `json:"top_k"`
+	}
+	if err := json.Unmarshal(args, &in); err != nil {
+		return tool.Result{Output: err.Error(), IsError: true}, nil
+	}
+	hits, err := t.kb.Search(t.projectKey, in.Query, in.TopK, true)
+	if err != nil {
+		return tool.Result{Output: err.Error(), IsError: true}, nil
+	}
+	b, _ := json.MarshalIndent(hits, "", "  ")
+	return tool.Result{Output: string(b)}, nil
+}
+
+// --- Tool 5: read_target_kb ---
+
+type readTargetKBTool struct {
+	kb         *builtin.Service
+	projectKey string
+}
+
+func (t *readTargetKBTool) Name() string { return "read_target_kb" }
+func (t *readTargetKBTool) Description() string {
+	return "读取当前项目知识库中已有文档的完整内容，便于合并更新"
+}
+func (t *readTargetKBTool) Schema() json.RawMessage {
+	return json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}`)
+}
+func (t *readTargetKBTool) Permission() tool.Permission { return tool.PermReadOnly }
+func (t *readTargetKBTool) Yields() bool                { return false }
+func (t *readTargetKBTool) Run(_ context.Context, args json.RawMessage, _ *tool.Env) (tool.Result, error) {
+	var in struct {
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal(args, &in); err != nil || strings.TrimSpace(in.Path) == "" {
+		return tool.Result{Output: "path is required", IsError: true}, nil
+	}
+	raw, _, err := t.kb.Read(t.projectKey, in.Path)
+	if err != nil {
+		return tool.Result{Output: err.Error(), IsError: true}, nil
+	}
+	return tool.Result{Output: raw}, nil
+}
+
+// --- Tool 6: write_kb_doc ---
+
+type writeKBDocTool struct {
+	kb    *builtin.Service
+	state *migrationState
+}
+
+func (t *writeKBDocTool) Name() string { return "write_kb_doc" }
+func (t *writeKBDocTool) Description() string {
+	return "按 Mendora 标准知识库格式写入或合并更新一篇 Markdown 文档（工具会自动生成规范 YAML Frontmatter 并提交 Git）"
+}
+func (t *writeKBDocTool) Schema() json.RawMessage {
+	return json.RawMessage(`{
+		"type":"object",
+		"properties":{
+			"path":{"type":"string","description":"目标路径，必须位于 faq/、runbooks/、known-issues/、modules/ 或 environment/ 下且以 .md 结尾"},
+			"type":{"type":"string","enum":["faq","runbook","known_issue","module","environment","glossary"]},
+			"title":{"type":"string","description":"简洁清晰的中文标题"},
+			"tags":{"type":"array","items":{"type":"string"}},
+			"modules":{"type":"array","items":{"type":"string"}},
+			"symptoms":{"type":"array","items":{"type":"string"},"description":"常见现象/报错关键词，有助于检索召回"},
+			"confidence":{"type":"string","enum":["high","medium","low"]},
+			"source_files":{"type":"array","items":{"type":"string"},"description":"本条目提炼自哪些源文件路径"},
+			"body_md":{"type":"string","description":"正文 Markdown（不要再手写 YAML frontmatter）"},
+			"reason":{"type":"string","description":"本次新建或合并更新的简短原因"}
+		},
+		"required":["path","type","title","body_md","reason"]
+	}`)
+}
+func (t *writeKBDocTool) Permission() tool.Permission { return tool.PermWriteWorkspace }
+func (t *writeKBDocTool) Yields() bool                { return false }
+func (t *writeKBDocTool) Run(_ context.Context, args json.RawMessage, _ *tool.Env) (tool.Result, error) {
+	var in struct {
+		Path        string   `json:"path"`
+		Type        string   `json:"type"`
+		Title       string   `json:"title"`
+		Tags        []string `json:"tags"`
+		Modules     []string `json:"modules"`
+		Symptoms    []string `json:"symptoms"`
+		Confidence  string   `json:"confidence"`
+		SourceFiles []string `json:"source_files"`
+		BodyMD      string   `json:"body_md"`
+		Reason      string   `json:"reason"`
+	}
+	if err := json.Unmarshal(args, &in); err != nil {
+		return tool.Result{Output: "invalid arguments: " + err.Error(), IsError: true}, nil
+	}
+
+	cleanPath := filepath.ToSlash(filepath.Clean(strings.TrimPrefix(strings.TrimSpace(in.Path), "/")))
+	parts := strings.Split(cleanPath, "/")
+	if len(parts) < 2 || !allowedKBDirs[parts[0]] || !strings.HasSuffix(strings.ToLower(cleanPath), ".md") {
+		return tool.Result{
+			Output:  "path 必须位于 faq/、runbooks/、known-issues/、modules/ 或 environment/ 目录下，且以 .md 结尾",
+			IsError: true,
+		}, nil
+	}
+	if !allowedDocTypes[in.Type] {
+		return tool.Result{Output: "invalid type: must be one of faq|runbook|known_issue|module|environment|glossary", IsError: true}, nil
+	}
+	if strings.TrimSpace(in.Title) == "" || strings.TrimSpace(in.BodyMD) == "" {
+		return tool.Result{Output: "title and body_md are required", IsError: true}, nil
+	}
+
+	confidence := in.Confidence
+	if confidence != "high" && confidence != "medium" && confidence != "low" {
+		confidence = "medium"
+	}
+
+	op := "created"
+	var existingID string
+	var existingSources []string
+	if _, existingMeta, err := t.kb.Read(t.state.projectKey, cleanPath); err == nil {
+		op = "updated"
+		existingID = existingMeta.ID
+		existingSources = existingMeta.Sources
+	}
+
+	docID := existingID
+	if docID == "" {
+		docID = domain.NewID("kb")
+	}
+
+	sources := mergeUniqueSources(existingSources, t.state.jobID, in.SourceFiles)
+	meta := builtin.DocMeta{
+		ID:         docID,
+		Type:       in.Type,
+		Title:      strings.TrimSpace(in.Title),
+		Tags:       in.Tags,
+		Modules:    in.Modules,
+		Symptoms:   in.Symptoms,
+		Status:     "active",
+		Confidence: confidence,
+		Sources:    sources,
+		Author:     "kb_migrator",
+		UpdatedAt:  time.Now().UTC().Format(time.RFC3339),
+	}
+
+	// Strip accidental frontmatter if the model included one inside body_md.
+	_, cleanBody := builtin.ParseFrontmatter(in.BodyMD)
+	if strings.TrimSpace(cleanBody) == "" {
+		cleanBody = strings.TrimSpace(in.BodyMD)
+	}
+	rendered, err := RenderKBDoc(meta, cleanBody)
+	if err != nil {
+		return tool.Result{Output: "render frontmatter failed: " + err.Error(), IsError: true}, nil
+	}
+
+	reason := strings.TrimSpace(in.Reason)
+	if reason == "" {
+		reason = "知识库迁移导入"
+	}
+	commit, err := t.kb.Write(t.state.projectKey, cleanPath, rendered, "kb_migrator", fmt.Sprintf("%s (%s)", reason, t.state.jobID))
+	if err != nil {
+		return tool.Result{Output: "write kb failed: " + err.Error(), IsError: true}, nil
+	}
+
+	t.state.mu.Lock()
+	t.state.writtenDocs = append(t.state.writtenDocs, domain.KBImportWrittenDoc{
+		Op:          op,
+		Path:        cleanPath,
+		Title:       meta.Title,
+		Type:        meta.Type,
+		GitCommit:   commit,
+		SourceFiles: in.SourceFiles,
+		Reason:      reason,
+	})
+	t.state.mu.Unlock()
+
+	out, _ := json.Marshal(map[string]any{
+		"op":         op,
+		"path":       cleanPath,
+		"git_commit": commit,
+		"id":         docID,
+	})
+	return tool.Result{Output: string(out)}, nil
+}
+
+// --- Tool 7: finish_migration ---
+
+type finishMigrationTool struct{ state *migrationState }
+
+func (t *finishMigrationTool) Name() string { return "finish_migration" }
+func (t *finishMigrationTool) Description() string {
+	return "完成全部源文档的阅读与迁移后调用，提交结构化迁移总结、跳过项与人工复核建议"
+}
+func (t *finishMigrationTool) Schema() json.RawMessage {
+	return json.RawMessage(`{
+		"type":"object",
+		"properties":{
+			"summary":{"type":"string","description":"本次知识库迁移的整体总结"},
+			"skipped_items":{
+				"type":"array",
+				"items":{
+					"type":"object",
+					"properties":{
+						"source_path":{"type":"string"},
+						"reason":{"type":"string"}
+					},
+					"required":["source_path","reason"]
+				}
+			},
+			"warnings":{"type":"array","items":{"type":"string"},"description":"需要人工复核的歧义、过时信息或潜在风险"}
+		},
+		"required":["summary"]
+	}`)
+}
+func (t *finishMigrationTool) Permission() tool.Permission { return tool.PermTicketMutate }
+func (t *finishMigrationTool) Yields() bool                { return true }
+func (t *finishMigrationTool) Run(_ context.Context, args json.RawMessage, _ *tool.Env) (tool.Result, error) {
+	var in struct {
+		Summary      string                       `json:"summary"`
+		SkippedItems []domain.KBImportSkippedItem `json:"skipped_items"`
+		Warnings     []string                     `json:"warnings"`
+	}
+	if err := json.Unmarshal(args, &in); err != nil {
+		return tool.Result{Output: err.Error(), IsError: true}, nil
+	}
+	t.state.mu.Lock()
+	t.state.summary = strings.TrimSpace(in.Summary)
+	t.state.skippedItems = append(t.state.skippedItems, in.SkippedItems...)
+	t.state.warnings = append(t.state.warnings, in.Warnings...)
+	t.state.mu.Unlock()
+	return tool.Result{Output: "迁移报告已提交", Yields: true}, nil
+}
+
+// RenderKBDoc serializes DocMeta as YAML frontmatter followed by Markdown body.
+func RenderKBDoc(meta builtin.DocMeta, body string) (string, error) {
+	fm, err := yaml.Marshal(meta)
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	b.WriteString("---\n")
+	b.Write(fm)
+	b.WriteString("---\n\n")
+	b.WriteString(strings.TrimSpace(body))
+	b.WriteString("\n")
+	return b.String(), nil
+}
+
+func mergeUniqueSources(existing []string, jobID string, sourceFiles []string) []string {
+	seen := make(map[string]bool, len(existing)+len(sourceFiles)+1)
+	var out []string
+	add := func(s string) {
+		s = strings.TrimSpace(s)
+		if s != "" && !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	for _, s := range existing {
+		add(s)
+	}
+	if len(sourceFiles) == 0 {
+		add("import:" + jobID)
+	} else {
+		for _, sf := range sourceFiles {
+			add(fmt.Sprintf("import:%s:%s", jobID, sf))
+		}
+	}
+	return out
+}

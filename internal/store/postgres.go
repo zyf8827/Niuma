@@ -404,3 +404,94 @@ func (p *PostgresStore) ListMemoryChanges(ctx context.Context, projectID string,
 	}
 	return out, rows.Err()
 }
+
+func (p *PostgresStore) CreateKBImportJob(ctx context.Context, j *domain.KBImportJob) error {
+	srcRaw, _ := json.Marshal(j.SourceFiles)
+	writtenRaw, _ := json.Marshal(j.WrittenDocs)
+	skippedRaw, _ := json.Marshal(j.SkippedItems)
+	warnRaw, _ := json.Marshal(j.Warnings)
+	_, err := p.pool.Exec(ctx, `
+		INSERT INTO kb_import_jobs (
+			id, project_id, run_id, filename, archive_size, instructions, model, status, actor,
+			source_files, written_docs, skipped_items, summary, warnings, error, steps, tokens_in, tokens_out,
+			created_at, started_at, completed_at
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)`,
+		j.ID, j.ProjectID, j.RunID, j.Filename, j.ArchiveSize, j.Instructions, j.Model, string(j.Status), j.Actor,
+		srcRaw, writtenRaw, skippedRaw, j.Summary, warnRaw, j.Error, j.Steps, j.TokensIn, j.TokensOut,
+		j.CreatedAt, j.StartedAt, j.CompletedAt)
+	return err
+}
+
+func (p *PostgresStore) UpdateKBImportJob(ctx context.Context, j *domain.KBImportJob) error {
+	srcRaw, _ := json.Marshal(j.SourceFiles)
+	writtenRaw, _ := json.Marshal(j.WrittenDocs)
+	skippedRaw, _ := json.Marshal(j.SkippedItems)
+	warnRaw, _ := json.Marshal(j.Warnings)
+	tag, err := p.pool.Exec(ctx, `
+		UPDATE kb_import_jobs SET
+			run_id=$2, model=$3, status=$4, source_files=$5, written_docs=$6, skipped_items=$7,
+			summary=$8, warnings=$9, error=$10, steps=$11, tokens_in=$12, tokens_out=$13,
+			started_at=$14, completed_at=$15
+		WHERE id=$1`,
+		j.ID, j.RunID, j.Model, string(j.Status), srcRaw, writtenRaw, skippedRaw,
+		j.Summary, warnRaw, j.Error, j.Steps, j.TokensIn, j.TokensOut,
+		j.StartedAt, j.CompletedAt)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (p *PostgresStore) GetKBImportJob(ctx context.Context, id string) (*domain.KBImportJob, error) {
+	return p.scanKBImportJob(p.pool.QueryRow(ctx, `
+		SELECT id, project_id, run_id, filename, archive_size, instructions, model, status, actor,
+			source_files, written_docs, skipped_items, summary, warnings, error, steps, tokens_in, tokens_out,
+			created_at, started_at, completed_at
+		FROM kb_import_jobs WHERE id=$1`, id))
+}
+
+func (p *PostgresStore) ListKBImportJobs(ctx context.Context, projectID string) ([]*domain.KBImportJob, error) {
+	rows, err := p.pool.Query(ctx, `
+		SELECT id, project_id, run_id, filename, archive_size, instructions, model, status, actor,
+			source_files, written_docs, skipped_items, summary, warnings, error, steps, tokens_in, tokens_out,
+			created_at, started_at, completed_at
+		FROM kb_import_jobs WHERE ($1='' OR project_id=$1) ORDER BY created_at DESC`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*domain.KBImportJob
+	for rows.Next() {
+		j, err := p.scanKBImportJob(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, j)
+	}
+	return out, rows.Err()
+}
+
+func (p *PostgresStore) scanKBImportJob(row pgx.Row) (*domain.KBImportJob, error) {
+	var j domain.KBImportJob
+	var status string
+	var srcRaw, writtenRaw, skippedRaw, warnRaw []byte
+	if err := row.Scan(
+		&j.ID, &j.ProjectID, &j.RunID, &j.Filename, &j.ArchiveSize, &j.Instructions, &j.Model, &status, &j.Actor,
+		&srcRaw, &writtenRaw, &skippedRaw, &j.Summary, &warnRaw, &j.Error, &j.Steps, &j.TokensIn, &j.TokensOut,
+		&j.CreatedAt, &j.StartedAt, &j.CompletedAt,
+	); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	j.Status = domain.KBImportStatus(status)
+	_ = json.Unmarshal(srcRaw, &j.SourceFiles)
+	_ = json.Unmarshal(writtenRaw, &j.WrittenDocs)
+	_ = json.Unmarshal(skippedRaw, &j.SkippedItems)
+	_ = json.Unmarshal(warnRaw, &j.Warnings)
+	return &j, nil
+}

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
+	"mendora/internal/agents/kbmigrator"
 	"mendora/internal/auth"
 	"mendora/internal/channel/dingtalk"
 	"mendora/internal/config"
@@ -96,6 +98,9 @@ func (s *Server) Router() http.Handler {
 			r.Post("/projects/{id}/kb/search", s.handleKBSearch)
 			r.Get("/projects/{id}/kb/history", s.handleKBHistory)
 			r.Post("/projects/{id}/kb/rollback", s.handleKBRollback)
+			r.Post("/projects/{id}/kb/import", s.handleKBImport)
+			r.Get("/projects/{id}/kb/imports", s.handleListKBImports)
+			r.Get("/projects/{id}/kb/imports/{job_id}", s.handleGetKBImport)
 
 			// Tickets
 			r.Get("/tickets", s.handleListTickets)
@@ -1080,6 +1085,156 @@ func (s *Server) handleKBRollback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"rolled_back": body.Commit, "new_commit": newCommit})
+}
+
+func (s *Server) handleKBImport(w http.ResponseWriter, r *http.Request) {
+	p, err := s.store.GetProject(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "project not found")
+		return
+	}
+
+	s.cfgMu.RLock()
+	llmCfg := s.cfg.LLM
+	chCfg := s.cfg.Channel
+	dataDir := s.cfg.Storage.DataDir
+	s.cfgMu.RUnlock()
+
+	resolved, err := llm.ResolveModel(domain.AgentRoleCurator, p.AgentConfig.Models, llmCfg)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "未解析到可用的迁移模型，请先在系统设置配置模型档位: "+err.Error())
+		return
+	}
+	prov, ok := llmCfg.Providers[resolved.Profile.Provider]
+	if !ok {
+		writeErr(w, http.StatusBadRequest, "模型供应商 "+resolved.Profile.Provider+" 未在系统设置中定义")
+		return
+	}
+	if strings.TrimSpace(prov.APIKey) == "" {
+		writeErr(w, http.StatusBadRequest, "模型供应商 "+resolved.Profile.Provider+" 未配置 API Key，请先在系统设置中配置凭证后再执行知识库迁移")
+		return
+	}
+
+	if err := r.ParseMultipartForm(128 << 20); err != nil {
+		writeErr(w, http.StatusBadRequest, "解析上传文件失败: "+err.Error())
+		return
+	}
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "请上传 .zip 格式的知识库压缩包")
+		return
+	}
+	defer file.Close()
+
+	filename := filepath.Base(header.Filename)
+	if !strings.HasSuffix(strings.ToLower(filename), ".zip") {
+		writeErr(w, http.StatusBadRequest, "仅支持上传 .zip 压缩包")
+		return
+	}
+
+	jobID := domain.NewID("kbimp")
+	importDir := filepath.Join(dataDir, "kb_imports", jobID)
+	srcDir := filepath.Join(importDir, "src")
+	zipPath := filepath.Join(importDir, "archive.zip")
+	if err := os.MkdirAll(importDir, 0o755); err != nil {
+		writeErr(w, http.StatusInternalServerError, "创建导入暂存目录失败: "+err.Error())
+		return
+	}
+	cleanupOnErr := func() { _ = os.RemoveAll(importDir) }
+
+	dst, err := os.Create(zipPath)
+	if err != nil {
+		cleanupOnErr()
+		writeErr(w, http.StatusInternalServerError, "保存压缩包失败: "+err.Error())
+		return
+	}
+	writtenSize, copyErr := io.Copy(dst, file)
+	_ = dst.Close()
+	if copyErr != nil {
+		cleanupOnErr()
+		writeErr(w, http.StatusInternalServerError, "写入压缩包失败: "+copyErr.Error())
+		return
+	}
+
+	limits := kbmigrator.ExtractLimits{
+		MaxBytes:            int64(chCfg.MaxArchiveExtractMB) << 20,
+		MaxFiles:            chCfg.MaxArchiveExtractFiles,
+		MaxCompressionRatio: chCfg.MaxArchiveCompressionRatio,
+	}
+	srcFiles, warnings, err := kbmigrator.ExtractArchive(zipPath, srcDir, limits)
+	if err != nil {
+		cleanupOnErr()
+		writeErr(w, http.StatusBadRequest, "解析知识库压缩包失败: "+err.Error())
+		return
+	}
+
+	u := auth.CurrentUser(r.Context())
+	job := &domain.KBImportJob{
+		ID:           jobID,
+		ProjectID:    p.ID,
+		Filename:     filename,
+		ArchiveSize:  writtenSize,
+		Instructions: strings.TrimSpace(r.FormValue("instructions")),
+		Model:        resolved.Profile.Model,
+		Status:       domain.KBImportStatusQueued,
+		Actor:        "human:" + u.Username,
+		SourceFiles:  srcFiles,
+		Warnings:     warnings,
+		CreatedAt:    time.Now().UTC(),
+	}
+	if err := s.store.CreateKBImportJob(r.Context(), job); err != nil {
+		cleanupOnErr()
+		writeErr(w, http.StatusInternalServerError, "创建迁移任务失败: "+err.Error())
+		return
+	}
+
+	gateway := llm.NewGateway(llmCfg, nil)
+	migrator := kbmigrator.New(s.store, s.kb, gateway, s.sse.Publish)
+	go func() {
+		defer func() { _ = os.RemoveAll(importDir) }()
+		runCtx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+		defer cancel()
+		s.logger.Info("kb migration agent started", "job_id", job.ID, "project_id", p.ID, "files", len(srcFiles), "model", resolved.Profile.Model)
+		doneJob, runErr := migrator.Run(runCtx, kbmigrator.MigrateRequest{
+			Job:              job,
+			Project:          p,
+			SourceDir:        srcDir,
+			ProfileName:      resolved.ProfileName,
+			ModelName:        resolved.Profile.Model,
+			MaxContextTokens: resolved.Profile.MaxContext,
+		})
+		if runErr != nil {
+			s.logger.Error("kb migration agent failed", "job_id", job.ID, "project_id", p.ID, "error", runErr)
+			return
+		}
+		s.logger.Info("kb migration agent completed", "job_id", doneJob.ID, "project_id", p.ID, "written", len(doneJob.WrittenDocs), "skipped", len(doneJob.SkippedItems))
+	}()
+
+	writeJSON(w, http.StatusAccepted, job)
+}
+
+func (s *Server) handleListKBImports(w http.ResponseWriter, r *http.Request) {
+	p, err := s.store.GetProject(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "project not found")
+		return
+	}
+	items, err := s.store.ListKBImportJobs(r.Context(), p.ID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) handleGetKBImport(w http.ResponseWriter, r *http.Request) {
+	projectID := chi.URLParam(r, "id")
+	job, err := s.store.GetKBImportJob(r.Context(), chi.URLParam(r, "job_id"))
+	if err != nil || job.ProjectID != projectID {
+		writeErr(w, http.StatusNotFound, "kb import job not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, job)
 }
 
 func (s *Server) appendEvent(r *http.Request, ticketID, typ, actor string, payload any) {

@@ -122,3 +122,28 @@ CREATE TABLE IF NOT EXISTS agent_memory_changes (
   rolled_back BOOLEAN NOT NULL DEFAULT FALSE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+CREATE TABLE IF NOT EXISTS kb_import_jobs (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  run_id TEXT NOT NULL DEFAULT '',
+  filename TEXT NOT NULL,
+  archive_size BIGINT NOT NULL DEFAULT 0,
+  instructions TEXT NOT NULL DEFAULT '',
+  model TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL,
+  actor TEXT NOT NULL,
+  source_files JSONB NOT NULL DEFAULT '[]'::jsonb,
+  written_docs JSONB NOT NULL DEFAULT '[]'::jsonb,
+  skipped_items JSONB NOT NULL DEFAULT '[]'::jsonb,
+  summary TEXT NOT NULL DEFAULT '',
+  warnings JSONB NOT NULL DEFAULT '[]'::jsonb,
+  error TEXT NOT NULL DEFAULT '',
+  steps INT NOT NULL DEFAULT 0,
+  tokens_in INT NOT NULL DEFAULT 0,
+  tokens_out INT NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  started_at TIMESTAMPTZ,
+  completed_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_kb_import_jobs_project ON kb_import_jobs(project_id, created_at DESC);

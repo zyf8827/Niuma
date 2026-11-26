@@ -1,7 +1,8 @@
-import { BookOutlined, RollbackOutlined, SearchOutlined } from '@ant-design/icons';
+import { BookOutlined, ImportOutlined, RollbackOutlined, SearchOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button, Card, Col, Input, List, Popconfirm, Row, Select, Space, Tabs, Tag, Typography, message } from 'antd';
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { api } from '../api/client';
 
 export function KnowledgePage() {
@@ -73,19 +74,28 @@ export function KnowledgePage() {
   return (
     <Space direction="vertical" size={16} style={{ width: '100%' }}>
       <Card size="small">
-        <Space>
-          <BookOutlined />
-          <Typography.Text strong>公共知识库（Markdown Git 事实源 + RRF 混合检索）</Typography.Text>
-          <Select
-            style={{ width: 260 }}
-            value={activeProjectId}
-            onChange={(v) => {
-              setProjectId(v);
-              setSelectedPath('');
-            }}
-            options={projects.map((p) => ({ value: p.id, label: `${p.key} · ${p.name}` }))}
-          />
-        </Space>
+        <Row justify="space-between" align="middle">
+          <Col>
+            <Space>
+              <BookOutlined />
+              <Typography.Text strong>公共知识库（Markdown Git 事实源 + RRF 混合检索）</Typography.Text>
+              <Select
+                style={{ width: 260 }}
+                value={activeProjectId}
+                onChange={(v) => {
+                  setProjectId(v);
+                  setSelectedPath('');
+                }}
+                options={projects.map((p) => ({ value: p.id, label: `${p.key} · ${p.name}` }))}
+              />
+            </Space>
+          </Col>
+          <Col>
+            <Link to="/projects">
+              <Button icon={<ImportOutlined />}>在 Project 中智能导入知识库 (.zip)</Button>
+            </Link>
+          </Col>
+        </Row>
       </Card>
 
       <Tabs

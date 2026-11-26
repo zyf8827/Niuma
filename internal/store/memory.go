@@ -21,6 +21,7 @@ type MemoryStore struct {
 	agentRuns     map[string]*domain.AgentRun
 	agentEvents   map[string][]*domain.AgentEvent
 	memoryChanges []*domain.AgentMemoryChange
+	kbImportJobs  map[string]*domain.KBImportJob
 }
 
 func NewMemoryStore() *MemoryStore {
@@ -32,6 +33,7 @@ func NewMemoryStore() *MemoryStore {
 		ticketEvents: make(map[string][]*domain.TicketEvent),
 		agentRuns:    make(map[string]*domain.AgentRun),
 		agentEvents:  make(map[string][]*domain.AgentEvent),
+		kbImportJobs: make(map[string]*domain.KBImportJob),
 	}
 }
 
@@ -290,5 +292,66 @@ func (m *MemoryStore) ListMemoryChanges(_ context.Context, projectID string, rol
 			out = append(out, &cp)
 		}
 	}
+	return out, nil
+}
+
+func cloneKBImportJob(j *domain.KBImportJob) *domain.KBImportJob {
+	cp := *j
+	if j.SourceFiles != nil {
+		cp.SourceFiles = append([]domain.KBImportSourceFile(nil), j.SourceFiles...)
+	}
+	if j.WrittenDocs != nil {
+		cp.WrittenDocs = make([]domain.KBImportWrittenDoc, len(j.WrittenDocs))
+		for i, d := range j.WrittenDocs {
+			d.SourceFiles = append([]string(nil), d.SourceFiles...)
+			cp.WrittenDocs[i] = d
+		}
+	}
+	if j.SkippedItems != nil {
+		cp.SkippedItems = append([]domain.KBImportSkippedItem(nil), j.SkippedItems...)
+	}
+	if j.Warnings != nil {
+		cp.Warnings = append([]string(nil), j.Warnings...)
+	}
+	return &cp
+}
+
+func (m *MemoryStore) CreateKBImportJob(_ context.Context, j *domain.KBImportJob) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.kbImportJobs[j.ID] = cloneKBImportJob(j)
+	return nil
+}
+
+func (m *MemoryStore) UpdateKBImportJob(_ context.Context, j *domain.KBImportJob) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.kbImportJobs[j.ID]; !ok {
+		return ErrNotFound
+	}
+	m.kbImportJobs[j.ID] = cloneKBImportJob(j)
+	return nil
+}
+
+func (m *MemoryStore) GetKBImportJob(_ context.Context, id string) (*domain.KBImportJob, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	j, ok := m.kbImportJobs[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	return cloneKBImportJob(j), nil
+}
+
+func (m *MemoryStore) ListKBImportJobs(_ context.Context, projectID string) ([]*domain.KBImportJob, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var out []*domain.KBImportJob
+	for _, j := range m.kbImportJobs {
+		if projectID == "" || j.ProjectID == projectID {
+			out = append(out, cloneKBImportJob(j))
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
 	return out, nil
 }

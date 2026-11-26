@@ -44,6 +44,7 @@ const (
 	AgentRoleTicket        AgentRole = "ticket"
 	AgentRoleCurator       AgentRole = "curator"
 	AgentRoleMemoryReflect AgentRole = "memory_reflect"
+	AgentRoleKBMigrator    AgentRole = "kb_migrator"
 )
 
 type Project struct {
@@ -240,10 +241,10 @@ type Conclusion struct {
 	VerifiedFacts  []string   `json:"verified_facts"`
 	Evidence       []Evidence `json:"evidence"`
 	UnverifiedGaps []string   `json:"unverified_gaps"`
-	RootCause      string     `json:"root_cause"`      // Technical view (Web & Dev notifications only)
-	SolutionTech   string     `json:"solution_tech"`   // Technical fix steps (Web & Dev only)
-	UserAdvice     string     `json:"user_advice"`     // Non-technical advice for IM reporter
-	Confidence     string     `json:"confidence"`      // high | medium | low
+	RootCause      string     `json:"root_cause"`    // Technical view (Web & Dev notifications only)
+	SolutionTech   string     `json:"solution_tech"` // Technical fix steps (Web & Dev only)
+	UserAdvice     string     `json:"user_advice"`   // Non-technical advice for IM reporter
+	Confidence     string     `json:"confidence"`    // high | medium | low
 	AffectedScope  string     `json:"affected_scope"`
 }
 
@@ -332,4 +333,59 @@ type AgentMemoryChange struct {
 	Summary         string    `json:"summary"`
 	RolledBack      bool      `json:"rolled_back"`
 	CreatedAt       time.Time `json:"created_at"`
+}
+
+type KBImportStatus string
+
+const (
+	KBImportStatusQueued    KBImportStatus = "queued"
+	KBImportStatusRunning   KBImportStatus = "running"
+	KBImportStatusCompleted KBImportStatus = "completed"
+	KBImportStatusFailed    KBImportStatus = "failed"
+)
+
+type KBImportSourceFile struct {
+	Path      string `json:"path"`
+	SizeBytes int64  `json:"size_bytes"`
+	Lines     int    `json:"lines"`
+	Ext       string `json:"ext"`
+}
+
+type KBImportWrittenDoc struct {
+	Op          string   `json:"op"` // created | updated
+	Path        string   `json:"path"`
+	Title       string   `json:"title"`
+	Type        string   `json:"type"`
+	GitCommit   string   `json:"git_commit"`
+	SourceFiles []string `json:"source_files,omitempty"`
+	Reason      string   `json:"reason,omitempty"`
+}
+
+type KBImportSkippedItem struct {
+	SourcePath string `json:"source_path"`
+	Reason     string `json:"reason"`
+}
+
+type KBImportJob struct {
+	ID           string                `json:"id"`
+	ProjectID    string                `json:"project_id"`
+	RunID        string                `json:"run_id,omitempty"`
+	Filename     string                `json:"filename"`
+	ArchiveSize  int64                 `json:"archive_size"`
+	Instructions string                `json:"instructions,omitempty"`
+	Model        string                `json:"model,omitempty"`
+	Status       KBImportStatus        `json:"status"`
+	Actor        string                `json:"actor"`
+	SourceFiles  []KBImportSourceFile  `json:"source_files,omitempty"`
+	WrittenDocs  []KBImportWrittenDoc  `json:"written_docs,omitempty"`
+	SkippedItems []KBImportSkippedItem `json:"skipped_items,omitempty"`
+	Summary      string                `json:"summary,omitempty"`
+	Warnings     []string              `json:"warnings,omitempty"`
+	Error        string                `json:"error,omitempty"`
+	Steps        int                   `json:"steps"`
+	TokensIn     int                   `json:"tokens_in"`
+	TokensOut    int                   `json:"tokens_out"`
+	CreatedAt    time.Time             `json:"created_at"`
+	StartedAt    *time.Time            `json:"started_at,omitempty"`
+	CompletedAt  *time.Time            `json:"completed_at,omitempty"`
 }

@@ -53,4 +53,10 @@ type Store interface {
 	// Agent Memory Changes
 	RecordMemoryChange(ctx context.Context, c *domain.AgentMemoryChange) error
 	ListMemoryChanges(ctx context.Context, projectID string, role domain.AgentRole) ([]*domain.AgentMemoryChange, error)
+
+	// Knowledge Base Migration Jobs
+	CreateKBImportJob(ctx context.Context, j *domain.KBImportJob) error
+	UpdateKBImportJob(ctx context.Context, j *domain.KBImportJob) error
+	GetKBImportJob(ctx context.Context, id string) (*domain.KBImportJob, error)
+	ListKBImportJobs(ctx context.Context, projectID string) ([]*domain.KBImportJob, error)
 }

@@ -4,6 +4,7 @@ import type {
   AgentMemoryPayload,
   AgentRole,
   AgentRun,
+  KBImportJob,
   Project,
   ProjectAgentConfig,
   SandboxCheckReport,
@@ -141,6 +142,19 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ commit }),
     }),
+  kbImportZip: (projectId: string, file: File, instructions?: string) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    if (instructions) fd.append('instructions', instructions);
+    return request<KBImportJob>(`/api/v1/projects/${projectId}/kb/import`, {
+      method: 'POST',
+      body: fd,
+    });
+  },
+  listKBImports: (projectId: string) =>
+    request<{ items: KBImportJob[] }>(`/api/v1/projects/${projectId}/kb/imports`),
+  getKBImport: (projectId: string, jobId: string) =>
+    request<KBImportJob>(`/api/v1/projects/${projectId}/kb/imports/${jobId}`),
 
   // System
   getSystemConfig: () => request<SystemConfigPayload>('/api/v1/system/config'),

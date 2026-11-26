@@ -1,10 +1,11 @@
-import { RollbackOutlined, SaveOutlined, SyncOutlined } from '@ant-design/icons';
+import { InboxOutlined, RollbackOutlined, SaveOutlined, SyncOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Alert,
   Button,
   Card,
   Col,
+  Collapse,
   Form,
   Input,
   InputNumber,
@@ -17,18 +18,28 @@ import {
   Tabs,
   Tag,
   Typography,
+  Upload,
   message,
 } from 'antd';
+import type { UploadFile } from 'antd';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../api/client';
-import type { AgentRole, ProjectAgentConfig } from '../types/domain';
+import type { AgentRole, KBImportJob, KBImportStatus, ProjectAgentConfig } from '../types/domain';
 
 const ROLE_LABELS: Record<AgentRole, string> = {
   dispatcher: '调度 Agent (Dispatcher)',
   ticket: '工单 Agent (Ticket)',
   curator: '总结 Agent (Curator)',
   memory_reflect: '记忆反思任务 (Reflection)',
+  kb_migrator: '知识库迁移 Agent (KB Migrator)',
+};
+
+const IMPORT_STATUS_TAG: Record<KBImportStatus, { color: string; label: string }> = {
+  queued: { color: 'default', label: '排队中' },
+  running: { color: 'processing', label: '迁移智能体运行中' },
+  completed: { color: 'success', label: '迁移完成' },
+  failed: { color: 'error', label: '迁移失败' },
 };
 
 export function ProjectsPage() {
@@ -61,7 +72,30 @@ export function ProjectsPage() {
   const [profileMD, setProfileMD] = useState('');
   const [memContent, setMemContent] = useState('');
   const [memSummary, setMemSummary] = useState('');
+  const [importFileList, setImportFileList] = useState<UploadFile[]>([]);
+  const [importInstructions, setImportInstructions] = useState('');
+  const [traceRunId, setTraceRunId] = useState('');
   const [cfgForm] = Form.useForm<ProjectAgentConfig>();
+
+  const { data: kbImportsData } = useQuery({
+    queryKey: ['kb-imports', activeId],
+    queryFn: () => api.listKBImports(activeId),
+    enabled: !!activeId,
+    refetchInterval: (query) => {
+      const items = query.state.data?.items ?? [];
+      return items.some((j) => j.status === 'queued' || j.status === 'running') ? 2500 : false;
+    },
+  });
+
+  const { data: traceEventsData } = useQuery({
+    queryKey: ['agent-events', traceRunId],
+    queryFn: () => api.listAgentEvents(traceRunId),
+    enabled: !!traceRunId,
+    refetchInterval: () => {
+      const activeJob = (kbImportsData?.items ?? []).find((j) => j.run_id === traceRunId);
+      return activeJob && (activeJob.status === 'queued' || activeJob.status === 'running') ? 2500 : false;
+    },
+  });
 
   useEffect(() => {
     if (memData) setMemContent(memData.content);
@@ -118,6 +152,25 @@ export function ProjectsPage() {
   const reflectMut = useMutation({
     mutationFn: () => api.triggerMemoryReflect(activeId, memRole),
     onSuccess: (res) => message.success(res.message),
+  });
+
+  const importKBMut = useMutation({
+    mutationFn: () => {
+      const f = importFileList[0]?.originFileObj as File | undefined;
+      if (!f) {
+        return Promise.reject(new Error('请先选择要导入的 .zip 知识库压缩包'));
+      }
+      return api.kbImportZip(activeId, f, importInstructions);
+    },
+    onSuccess: (job: KBImportJob) => {
+      message.success(`知识库迁移任务已启动 (${job.id})，迁移智能体正在阅读并重构 ${job.source_files?.length ?? 0} 个源文件`);
+      setImportFileList([]);
+      setImportInstructions('');
+      qc.invalidateQueries({ queryKey: ['kb-imports', activeId] });
+      qc.invalidateQueries({ queryKey: ['kb-tree', activeId] });
+      qc.invalidateQueries({ queryKey: ['kb-history', activeId] });
+    },
+    onError: (e: Error) => message.error(e.message),
   });
 
   const profileOptions = [
@@ -553,6 +606,202 @@ export function ProjectsPage() {
                                 </Space>
                               </List.Item>
                             )}
+                          />
+                        </Card>
+                      </Space>
+                    ),
+                  },
+                  {
+                    key: 'kb_import',
+                    label: '知识库导入 (迁移 Agent)',
+                    children: (
+                      <Space direction="vertical" style={{ width: '100%' }} size={16}>
+                        <Alert
+                          type="info"
+                          showIcon
+                          message="跨 Agent 记忆迁移式导入：上传外部知识库 .zip 后，将由独立的「知识库迁移智能体」逐篇阅读、结合本项目档案与现有知识库去重合并，重新按 Mendora 规范格式（YAML Frontmatter + 分类目录）写入并提交 Git。"
+                        />
+
+                        <Card size="small" title="上传外部知识库压缩包 (.zip)">
+                          <Space direction="vertical" style={{ width: '100%' }} size={12}>
+                            <Upload.Dragger
+                              accept=".zip"
+                              maxCount={1}
+                              fileList={importFileList}
+                              beforeUpload={() => false}
+                              onChange={({ fileList }) => setImportFileList(fileList.slice(-1))}
+                            >
+                              <p className="ant-upload-drag-icon">
+                                <InboxOutlined />
+                              </p>
+                              <p className="ant-upload-text">点击或拖拽 .zip 知识库压缩包到此处</p>
+                              <p className="ant-upload-hint">
+                                支持 Markdown / TXT / HTML（Confluence、Notion 导出）/ YAML / JSON / CSV 等文本资料，内置防压缩炸弹与路径安全校验
+                              </p>
+                            </Upload.Dragger>
+
+                            <Input.TextArea
+                              rows={3}
+                              placeholder="可选：给迁移智能体的背景说明或迁移要求（例如：重点提炼线上报错排查手册，忽略 2023 年前的旧版本文档，遇到与现有条目冲突以新文档为准）"
+                              value={importInstructions}
+                              onChange={(e) => setImportInstructions(e.target.value)}
+                            />
+
+                            <Space>
+                              <Button
+                                type="primary"
+                                loading={importKBMut.isPending}
+                                disabled={importFileList.length === 0}
+                                onClick={() => importKBMut.mutate()}
+                              >
+                                启动知识库迁移智能体
+                              </Button>
+                              <Link to="/knowledge">
+                                <Button>前往知识库查看与回滚</Button>
+                              </Link>
+                            </Space>
+                          </Space>
+                        </Card>
+
+                        <Card size="small" title={`迁移任务记录 (${kbImportsData?.items?.length ?? 0})`}>
+                          <List
+                            dataSource={kbImportsData?.items ?? []}
+                            locale={{ emptyText: '暂无知识库迁移记录，上传 .zip 后即可启动迁移智能体' }}
+                            renderItem={(job) => {
+                              const st = IMPORT_STATUS_TAG[job.status] ?? { color: 'default', label: job.status };
+                              return (
+                                <List.Item>
+                                  <Space direction="vertical" style={{ width: '100%' }} size={8}>
+                                    <Row justify="space-between" align="middle">
+                                      <Col>
+                                        <Space wrap>
+                                          <Tag color={st.color}>{st.label}</Tag>
+                                          <Typography.Text strong>{job.filename}</Typography.Text>
+                                          <Tag>{job.id}</Tag>
+                                          {job.model && <Tag color="geekblue">{job.model}</Tag>}
+                                        </Space>
+                                      </Col>
+                                      <Col>
+                                        <Space>
+                                          <Typography.Text type="secondary">
+                                            源文件 {job.source_files?.length ?? 0} · 写入 {job.written_docs?.length ?? 0} · 跳过{' '}
+                                            {job.skipped_items?.length ?? 0} · 步数 {job.steps}
+                                          </Typography.Text>
+                                          {job.run_id && (
+                                            <Button
+                                              size="small"
+                                              onClick={() => setTraceRunId(traceRunId === job.run_id ? '' : job.run_id || '')}
+                                            >
+                                              {traceRunId === job.run_id ? '收起轨迹' : '查看 Agent 轨迹'}
+                                            </Button>
+                                          )}
+                                        </Space>
+                                      </Col>
+                                    </Row>
+
+                                    {job.error && <Alert type="error" showIcon message={job.error} />}
+                                    {job.summary && <Typography.Paragraph style={{ marginBottom: 0 }}>{job.summary}</Typography.Paragraph>}
+
+                                    {(job.written_docs?.length ?? 0) > 0 && (
+                                      <Collapse
+                                        size="small"
+                                        items={[
+                                          {
+                                            key: 'written',
+                                            label: `已重构写入的知识条目 (${job.written_docs?.length ?? 0})`,
+                                            children: (
+                                              <List
+                                                size="small"
+                                                dataSource={job.written_docs ?? []}
+                                                renderItem={(d) => (
+                                                  <List.Item>
+                                                    <Space wrap>
+                                                      <Tag color={d.op === 'created' ? 'green' : 'blue'}>
+                                                        {d.op === 'created' ? '新建' : '合并更新'}
+                                                      </Tag>
+                                                      <Tag>{d.type}</Tag>
+                                                      <Typography.Text strong>{d.title}</Typography.Text>
+                                                      <code>{d.path}</code>
+                                                      {d.git_commit && <Tag>{d.git_commit}</Tag>}
+                                                      {d.reason && <Typography.Text type="secondary">{d.reason}</Typography.Text>}
+                                                    </Space>
+                                                  </List.Item>
+                                                )}
+                                              />
+                                            ),
+                                          },
+                                        ]}
+                                      />
+                                    )}
+
+                                    {(job.skipped_items?.length ?? 0) > 0 && (
+                                      <Collapse
+                                        size="small"
+                                        items={[
+                                          {
+                                            key: 'skipped',
+                                            label: `智能体跳过的源文件 (${job.skipped_items?.length ?? 0})`,
+                                            children: (
+                                              <List
+                                                size="small"
+                                                dataSource={job.skipped_items ?? []}
+                                                renderItem={(s) => (
+                                                  <List.Item>
+                                                    <Space>
+                                                      <code>{s.source_path}</code>
+                                                      <Typography.Text type="secondary">{s.reason}</Typography.Text>
+                                                    </Space>
+                                                  </List.Item>
+                                                )}
+                                              />
+                                            ),
+                                          },
+                                        ]}
+                                      />
+                                    )}
+
+                                    {(job.warnings?.length ?? 0) > 0 && (
+                                      <Alert
+                                        type="warning"
+                                        showIcon
+                                        message="注意事项 / 人工复核建议"
+                                        description={
+                                          <ul style={{ margin: 0, paddingLeft: 18 }}>
+                                            {job.warnings?.map((w, idx) => (
+                                              <li key={idx}>{w}</li>
+                                            ))}
+                                          </ul>
+                                        }
+                                      />
+                                    )}
+
+                                    {traceRunId && traceRunId === job.run_id && (
+                                      <Card size="small" title={`迁移智能体执行轨迹 (${job.run_id})`}>
+                                        <List
+                                          size="small"
+                                          dataSource={traceEventsData?.items ?? []}
+                                          locale={{ emptyText: '等待事件...' }}
+                                          renderItem={(ev) => (
+                                            <List.Item>
+                                              <Space direction="vertical" style={{ width: '100%' }} size={2}>
+                                                <Space>
+                                                  <Tag>#{ev.seq}</Tag>
+                                                  <Tag color="purple">{ev.type}</Tag>
+                                                  <Typography.Text type="secondary">{ev.created_at}</Typography.Text>
+                                                </Space>
+                                                <Typography.Text code style={{ fontSize: 12, wordBreak: 'break-all' }}>
+                                                  {JSON.stringify(ev.payload).slice(0, 400)}
+                                                </Typography.Text>
+                                              </Space>
+                                            </List.Item>
+                                          )}
+                                        />
+                                      </Card>
+                                    )}
+                                  </Space>
+                                </List.Item>
+                              );
+                            }}
                           />
                         </Card>
                       </Space>

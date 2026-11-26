@@ -9,7 +9,7 @@ export interface User {
   active: boolean;
 }
 
-export type AgentRole = 'dispatcher' | 'ticket' | 'curator' | 'memory_reflect';
+export type AgentRole = 'dispatcher' | 'ticket' | 'curator' | 'memory_reflect' | 'kb_migrator';
 
 export interface ProjectModelConfig {
   default?: string;
@@ -291,4 +291,52 @@ export interface SandboxCheckReport {
   tools?: Record<string, string>;
   error?: string;
   checked_at: string;
+}
+
+export type KBImportStatus = 'queued' | 'running' | 'completed' | 'failed';
+
+export interface KBImportSourceFile {
+  path: string;
+  size_bytes: number;
+  lines: number;
+  ext: string;
+}
+
+export interface KBImportWrittenDoc {
+  op: 'created' | 'updated';
+  path: string;
+  title: string;
+  type: string;
+  git_commit: string;
+  source_files?: string[];
+  reason?: string;
+}
+
+export interface KBImportSkippedItem {
+  source_path: string;
+  reason: string;
+}
+
+export interface KBImportJob {
+  id: string;
+  project_id: string;
+  run_id?: string;
+  filename: string;
+  archive_size: number;
+  instructions?: string;
+  model?: string;
+  status: KBImportStatus;
+  actor: string;
+  source_files?: KBImportSourceFile[];
+  written_docs?: KBImportWrittenDoc[];
+  skipped_items?: KBImportSkippedItem[];
+  summary?: string;
+  warnings?: string[];
+  error?: string;
+  steps: number;
+  tokens_in: number;
+  tokens_out: number;
+  created_at: string;
+  started_at?: string;
+  completed_at?: string;
 }
