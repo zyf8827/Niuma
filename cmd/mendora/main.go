@@ -18,6 +18,7 @@ import (
 	"mendora/internal/harness/memory"
 	"mendora/internal/harness/sandbox"
 	"mendora/internal/knowledge/builtin"
+	"mendora/internal/scheduler"
 	"mendora/internal/store"
 )
 
@@ -60,6 +61,18 @@ func main() {
 	}
 
 	srv := api.NewServer(cfg, st, authSvc, memMgr, kbSvc, sbxMgr, logger)
+	schedCtx, schedCancel := context.WithCancel(context.Background())
+	defer schedCancel()
+	sched := scheduler.New(logger)
+	sched.Add("autoclose_answered", 10*time.Minute, func(ctx context.Context) error {
+		n, err := scheduler.AutoCloseAnswered(ctx, st, 72*time.Hour, time.Now().UTC())
+		if n > 0 {
+			logger.Info("auto-closed answered tickets", "count", n)
+		}
+		return err
+	})
+	sched.Start(schedCtx)
+
 	httpSrv := &http.Server{
 		Addr:              cfg.Server.Addr,
 		Handler:           srv.Router(),
