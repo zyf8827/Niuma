@@ -1,17 +1,26 @@
 <div align="center">
 
-# Mendora
+<h1>Mendora</h1>
 
-**基于多 Agent 架构的私有化智能技术支持系统**
+<p><strong>基于多 Agent 架构的私有化智能技术支持系统</strong></p>
 
-自动受理 IM 现场问题 · 隔离沙箱查代码与日志 · 客观证据驱动排障 · 人机协同技术协助 · 知识与经验持续沉淀
+<p>自动受理 IM 现场问题 · 隔离沙箱查代码与日志 · 客观证据驱动排障 · 人机协同技术协助 · 知识与经验持续沉淀</p>
 
-[![Go Version](https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go&logoColor=white)](go.mod)
-[![Frontend](https://img.shields.io/badge/React-18%20%7C%20TypeScript%20%7C%20AntD%205-61DAFB?logo=react&logoColor=black)](web/package.json)
-[![Database](https://img.shields.io/badge/PostgreSQL-16%20%2B%20pgvector-336791?logo=postgresql&logoColor=white)](deploy/docker-compose.yml)
-[![Sandbox](https://img.shields.io/badge/Sandbox-Docker%20Offline%20Isolated-2496ED?logo=docker&logoColor=white)](deploy/sandbox/Dockerfile)
+<p>
+  <a href="go.mod"><img alt="Go Version" src="https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go&amp;logoColor=white"></a>
+  <a href="web/package.json"><img alt="Frontend" src="https://img.shields.io/badge/React-18%20%7C%20TypeScript%20%7C%20AntD%205-61DAFB?logo=react&amp;logoColor=black"></a>
+  <a href="deploy/docker-compose.yml"><img alt="Database" src="https://img.shields.io/badge/PostgreSQL-16%20%2B%20pgvector-336791?logo=postgresql&amp;logoColor=white"></a>
+  <a href="deploy/sandbox/Dockerfile"><img alt="Sandbox" src="https://img.shields.io/badge/Sandbox-Docker%20Offline%20Isolated-2496ED?logo=docker&amp;logoColor=white"></a>
+</p>
 
-[核心特性](#核心特性) • [系统架构](#系统架构) • [快速开始](#快速开始) • [配置说明](#配置说明) • [项目结构](#项目结构) • [设计文档](#设计文档)
+<p>
+  <a href="#核心特性">核心特性</a> •
+  <a href="#系统架构">系统架构</a> •
+  <a href="#快速开始">快速开始</a> •
+  <a href="#配置说明">配置说明</a> •
+  <a href="#项目结构">项目结构</a> •
+  <a href="#设计文档">设计文档</a>
+</p>
 
 </div>
 
