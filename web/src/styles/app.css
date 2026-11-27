@@ -177,6 +177,57 @@ body,
   overflow: auto;
 }
 
+.mendora-timeline-item {
+  min-width: 0;
+}
+
+.mendora-timeline-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.mendora-timeline-actor {
+  flex: 1 1 0%;
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--mendora-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mendora-timeline-time {
+  flex-shrink: 0;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.mendora-timeline-chevron {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  color: var(--mendora-muted);
+}
+
+.mendora-timeline-header:hover .mendora-timeline-chevron {
+  color: var(--mendora-primary);
+}
+
+.mendora-timeline-summary {
+  min-width: 0;
+  margin-top: 4px;
+  font-size: 13px;
+}
+
+.mendora-timeline-item--expanded > .mendora-timeline-summary {
+  padding-bottom: 10px;
+  margin-bottom: 10px;
+  border-bottom: 1px dashed var(--mendora-border);
+}
+
 .mendora-tag-wrap {
   white-space: normal !important;
   height: auto !important;

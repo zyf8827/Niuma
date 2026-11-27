@@ -2,6 +2,7 @@ package repo
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -84,5 +85,13 @@ func TestService_MirrorSnapshotAndWorktree(t *testing.T) {
 
 	if err := svc.RemoveWorktree(ctx, "ERP", "ERP-1", "backend"); err != nil {
 		t.Fatalf("RemoveWorktree failed: %v", err)
+	}
+}
+
+func TestRedactGitError_HidesURLAndSecret(t *testing.T) {
+	cfg := Config{URL: "https://git.example.com/team/backend.git", Secret: "glpat-secret-token"}
+	err := errors.New("git fetch https://git.example.com/team/backend.git: 401 for glpat-secret-token")
+	if got, want := RedactGitError(err, cfg), "git fetch [remote]: 401 for [redacted]"; got != want {
+		t.Fatalf("RedactGitError() = %q, want %q", got, want)
 	}
 }

@@ -266,20 +266,24 @@ func (m *Manager) writeAndCommit(projectKey string, role domain.AgentRole, conte
 
 func DefaultTemplate(role domain.AgentRole) string {
 	switch role {
+	case domain.AgentRoleQA:
+		return Render(role, domain.DefaultMemoryMaxCharsPerRole,
+			"- 只根据当前项目知识库中可核验的原文作答。适用条件不明确时先追问。\n- 遇到有明确异常且无法靠知识库解决的事项，请建议转工单。",
+			"", time.Now())
 	case domain.AgentRoleDispatcher:
-		return Render(role, 4000,
+		return Render(role, domain.DefaultMemoryMaxCharsPerRole,
 			"- 所有发往群聊或单聊的回复严禁包含代码路径、表名、SQL、堆栈等技术术语，只给清晰可操作的业务建议。\n- 一旦工单进入转人工/人工接管（handling_mode=human），彻底停止任何 AI 回复，补充消息仅静默归档。\n- 测试消息、钉钉调试台消息、纯打招呼/寒暄、内部闲聊与纯礼貌致谢一律不得建单。",
 			"- 群聊中先发图片/视频后补文字，或多人接力讨论同一现象时，结合回溯窗口合并判断，避免拆成多张重复工单。\n- 单独发一张图片/视频且无文字说明、又无法归属到进行中工单时，先静默等待下文，不急于建单或打扰群聊。\n- 提问人仅说“报错了/打不开”且无现象细节时，礼貌追问所在页面、操作步骤、软件版本与报错截图。\n- 群聊补充信息归并到已有工单时，非明确追问进度则不必每次回复刷屏。",
 			time.Now(),
 		)
 	case domain.AgentRoleTicket:
-		return Render(role, 4000,
+		return Render(role, domain.DefaultMemoryMaxCharsPerRole,
 			"- 严禁猜测下结论，所有结论必须提供可核验的客观证据（知识库原文、代码位置@commit、日志/附件摘录或技术协助回复）；历史工单检索只作线索不作证据。\n- 缺少内部环境/日志/配置信息时，优先调用技术协助（HITL，request_tech_assist）而非直接转人工。\n- 提交结论时 user_advice 面向非技术用户，严禁泄露代码路径、SQL、堆栈或内部服务名。",
 			"- 排查顺序：先查项目知识库与历史相似工单，再查附件与代码快照，避免一上来全库盲目搜索。\n- 遇到多仓库项目（客户端/前端/服务端），先根据报错现象锁定责任端再精准 grep。\n- 遇到纯文字报错截图，优先在沙箱中使用离线 OCR/文本提取以节省视觉模型调用。\n- 调用 request_info 追问现场人员时，一次合并问清最关键的 1–3 个问题（版本、系统环境、复现步骤或截图）。",
 			time.Now(),
 		)
 	default:
-		return Render(role, 4000,
+		return Render(role, domain.DefaultMemoryMaxCharsPerRole,
 			"- 人工结论与解决版本（fixed_version）权重高于 AI 自动结论；已修复缺陷须同步更新 known-issues 中的解决版本。\n- 宁缺毋滥：测试工单、一次性现场脏数据、无确凿根因的无效工单必须 NOOP，严禁污染公共知识库。\n- 知识条目严禁写入客户隐私信息、账号密码或密钥凭证。",
 			"- 已有同主题知识条目时优先 UPDATE 合并更新并保留原有有效内容，避免产生重复碎片文档。\n- 将用户常说的口语化现象与高频报错关键词写入 symptoms 字段，提升后续检索召回率。",
 			time.Now(),

@@ -21,6 +21,33 @@ type TicketFilter struct {
 	Query        string
 }
 
+// LLMUsageFilter narrows usage aggregation. The zero value covers every agent.
+type LLMUsageFilter struct {
+	// TicketID keeps only the ticket agent of this ticket.
+	TicketID string
+}
+
+// LLMUsage is usage summed over one Beijing calendar day, model and role.
+// Day is YYYY-MM-DD, or empty for an in-memory record that has no timestamp.
+type LLMUsage struct {
+	Day            string
+	Model          string
+	Role           string
+	Calls          int64
+	TokensIn       int64
+	CachedTokensIn int64
+	TokensOut      int64
+}
+
+// TicketLLMUsage is the whole usage of one ticket's ticket agent.
+type TicketLLMUsage struct {
+	TicketID       string
+	Calls          int64
+	TokensIn       int64
+	CachedTokensIn int64
+	TokensOut      int64
+}
+
 // Store defines the persistence contract implemented by PostgreSQL and in-memory adapters.
 type Store interface {
 	// Users
@@ -43,6 +70,9 @@ type Store interface {
 	GetProjectRepo(ctx context.Context, projectID, repoID string) (*domain.ProjectRepo, error)
 	CreateProjectRepo(ctx context.Context, r *domain.ProjectRepo) error
 	UpdateProjectRepo(ctx context.Context, r *domain.ProjectRepo) error
+	// RecordProjectRepoSync saves the outcome of one mirror sync. A zero syncedAt means the
+	// attempt failed: LastSyncError is replaced and the last successful time is kept.
+	RecordProjectRepoSync(ctx context.Context, projectID, repoID string, syncedAt time.Time, syncErr string) error
 	DeleteProjectRepo(ctx context.Context, projectID, repoID string) error
 
 	// Tickets & Timeline
@@ -58,6 +88,10 @@ type Store interface {
 	CompleteTicketAgentEvent(ctx context.Context, id, token string) error
 
 	// Agent Runs & Events
+	FindQAFeedback(ctx context.Context, projectID, conversationID, senderID, quoteID string, since time.Time) (*domain.QARecord, error)
+	SaveQARecord(ctx context.Context, record domain.QARecord) error
+	ListQARecords(ctx context.Context, projectID string, limit, offset int) ([]domain.QARecord, error)
+
 	CreateAgentRun(ctx context.Context, r *domain.AgentRun) error
 	UpdateAgentRun(ctx context.Context, r *domain.AgentRun) error
 	GetAgentRunProjectID(ctx context.Context, runID string) (string, error)
@@ -65,7 +99,13 @@ type Store interface {
 	AppendAgentEvent(ctx context.Context, ev *domain.AgentEvent) error
 	ListAgentEvents(ctx context.Context, runID string) ([]*domain.AgentEvent, error)
 	AppendLLMCall(ctx context.Context, c *domain.LLMCall) error
-	ListLLMCalls(ctx context.Context) ([]*domain.LLMCall, error)
+	// SumLLMUsage aggregates usage by Beijing day, model and role. A run that
+	// carries tokens but no recorded call adds tokens without calls. PostgreSQL
+	// only sees such a run in a ticket report, which reads llm_calls; its
+	// rollups count recorded calls.
+	SumLLMUsage(ctx context.Context, f LLMUsageFilter) ([]LLMUsage, error)
+	// SumLLMUsageByTicket aggregates the ticket agent usage of every ticket.
+	SumLLMUsageByTicket(ctx context.Context) ([]TicketLLMUsage, error)
 
 	// Agent Memory Changes
 	RecordMemoryChange(ctx context.Context, c *domain.AgentMemoryChange) error
@@ -87,6 +127,7 @@ type Store interface {
 	FailInterruptedRuns(ctx context.Context, reason string) (int, error)
 
 	// SetChangeNotifier reports ticket, run, and knowledge-import writes after they commit.
+	// Model calls do not notify; the API rate-limits its own usage notices.
 	// A nil notifier disables it. The callback must not be invoked while a store lock is held.
 	SetChangeNotifier(Notifier)
 }

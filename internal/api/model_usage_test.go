@@ -15,57 +15,50 @@ import (
 	"mendora/internal/store"
 )
 
-func TestSummarizeModelUsage_TicketAgentOnlyAndHistoricalRuns(t *testing.T) {
-	calls := []*domain.LLMCall{
-		{TicketID: "t1", RunID: "r1", Role: domain.AgentRoleTicket, Model: "deepseek-chat", TokensIn: 10, TokensOut: 2},
-		{TicketID: "t1", RunID: "r1", Role: domain.AgentRoleTicket, Model: "deepseek-chat", TokensIn: 4, TokensOut: 1},
-		{Role: domain.AgentRoleDispatcher, Model: "qwen-plus", TokensIn: 8, TokensOut: 3},
-		{TicketID: "t1", Role: domain.AgentRoleCurator, Model: "deepseek-chat", TokensIn: 7, TokensOut: 1},
-	}
-	runs := []*domain.AgentRun{
-		{ID: "r1", TicketID: "t1", Role: domain.AgentRoleTicket, Model: "deepseek-chat", TokensIn: 100, TokensOut: 50},
-		{ID: "old", TicketID: "t1", Role: domain.AgentRoleTicket, Model: "qwen-plus", TokensIn: 5, TokensOut: 1},
-		{ID: "disp", Role: domain.AgentRoleDispatcher, Model: "qwen-plus", TokensIn: 20, TokensOut: 2},
+func TestSummarizeModelUsage_TicketReportOmitsRolesAndCountsUndatedUsage(t *testing.T) {
+	usage := []store.LLMUsage{
+		{Day: "2026-11-26", Model: "deepseek-chat", Role: "ticket", Calls: 2, TokensIn: 14, CachedTokensIn: 9, TokensOut: 3},
+		{Day: "2026-11-26", Model: "qwen-plus", Role: "ticket", TokensIn: 5, TokensOut: 1},
 	}
 
-	ticket := summarizeModelUsage(calls, runs, "t1")
-	if ticket.Totals.Calls != 2 || ticket.Totals.TokensIn != 19 || ticket.Totals.TokensOut != 4 {
+	ticket := summarizeModelUsage(usage, "t1")
+	if ticket.Totals.Calls != 2 || ticket.Totals.TokensIn != 19 || ticket.Totals.CachedTokensIn != 9 || ticket.Totals.TokensOut != 4 {
 		t.Fatalf("ticket totals %+v", ticket.Totals)
 	}
-	if len(ticket.Roles) != 0 || len(ticket.Models) != 2 {
+	if len(ticket.Roles) != 0 || len(ticket.Models) != 2 || ticket.Models[0].Key != "deepseek-chat" || ticket.Models[1].Calls != 0 {
 		t.Fatalf("ticket rows %+v", ticket)
 	}
 
-	all := summarizeModelUsage(calls, runs, "")
-	if all.Totals.Calls != 4 || all.Totals.TokensIn != 54 || all.Totals.TokensOut != 10 {
-		t.Fatalf("system totals %+v", all.Totals)
+	// Every agent belongs to the system report, and usage with no day still counts.
+	system := summarizeModelUsage(append(usage,
+		store.LLMUsage{Model: "qwen-plus", Role: "dispatcher", Calls: 1, TokensIn: 8, TokensOut: 3},
+		store.LLMUsage{TokensIn: 100, TokensOut: 100},
+	), "")
+	if system.Totals.Calls != 3 || system.Totals.TokensIn != 127 || system.Totals.TokensOut != 107 {
+		t.Fatalf("system totals %+v", system.Totals)
 	}
-	if len(all.Roles) != 3 {
-		t.Fatalf("roles %+v", all.Roles)
+	// Rows are sorted by tokens: the undated usage is the largest slice here.
+	if len(system.Roles) != 3 || system.Roles[0].Key != "unknown" || system.Roles[1].Key != "ticket" || system.Roles[2].Calls != 1 {
+		t.Fatalf("roles %+v", system.Roles)
 	}
-	if all.Days != nil || all.Weeks != nil || all.Months != nil {
-		t.Fatalf("undated usage should not form periods: %+v", all)
+	// The dispatcher call and the ticket's early run share a model row.
+	if len(system.Models) != 3 || system.Models[0].Key != "未命名模型" || system.Models[0].Calls != 0 || system.Models[2].Key != "qwen-plus" || system.Models[2].Calls != 1 || system.Models[2].TokensIn != 13 {
+		t.Fatalf("models %+v", system.Models)
 	}
 }
 
 func TestSummarizeModelUsage_PeriodBuckets(t *testing.T) {
-	thu := time.Date(2026, 11, 26, 15, 0, 0, 0, time.UTC)      // 2026-11-26 23:00 Beijing
-	fri := time.Date(2026, 11, 26, 16, 30, 0, 0, time.UTC)     // 2026-11-27 00:30 Beijing
-	nextMon := time.Date(2026, 11, 29, 16, 30, 0, 0, time.UTC) // 2026-11-30 00:30 Beijing
-	dec := time.Date(2026, 12, 1, 2, 0, 0, 0, time.UTC)        // 2026-12-01 10:00 Beijing
-	calls := []*domain.LLMCall{
-		{TicketID: "t1", RunID: "r1", Role: domain.AgentRoleTicket, Model: "m", TokensIn: 10, TokensOut: 1, CreatedAt: thu},
-		{Role: domain.AgentRoleDispatcher, Model: "m", TokensIn: 4, TokensOut: 2, CreatedAt: fri},
-		{Role: domain.AgentRoleDispatcher, Model: "m", TokensIn: 7, TokensOut: 1, CreatedAt: nextMon},
-		{Role: domain.AgentRoleCurator, Model: "m", TokensIn: 3, TokensOut: 1, CreatedAt: dec},
-		{Role: domain.AgentRoleDispatcher, Model: "m", TokensIn: 100, TokensOut: 100},
-	}
-	runs := []*domain.AgentRun{
-		{ID: "r1", TicketID: "t1", Role: domain.AgentRoleTicket, Model: "m", TokensIn: 999, TokensOut: 999, StartedAt: fri},
-		{ID: "old", TicketID: "t1", Role: domain.AgentRoleTicket, Model: "old", TokensIn: 5, TokensOut: 2, StartedAt: thu},
+	// The store has already summed each Beijing day; buckets follow the day keys.
+	usage := []store.LLMUsage{
+		{Day: "2026-11-26", Model: "m", Role: "ticket", Calls: 1, TokensIn: 10, TokensOut: 1},
+		{Day: "2026-11-26", Model: "old", Role: "ticket", TokensIn: 5, TokensOut: 2},
+		{Day: "2026-11-27", Model: "m", Role: "dispatcher", Calls: 1, TokensIn: 4, TokensOut: 2},
+		{Day: "2026-11-30", Model: "m", Role: "dispatcher", Calls: 1, TokensIn: 7, TokensOut: 1},
+		{Day: "2026-12-01", Model: "m", Role: "curator", Calls: 1, TokensIn: 3, TokensOut: 1},
+		{Model: "m", Role: "dispatcher", Calls: 1, TokensIn: 100, TokensOut: 100},
 	}
 
-	all := summarizeModelUsage(calls, runs, "")
+	all := summarizeModelUsage(usage, "")
 	if all.Totals.Calls != 5 || all.Totals.TokensIn != 129 || all.Totals.TokensOut != 107 {
 		t.Fatalf("totals %+v", all.Totals)
 	}
@@ -84,7 +77,7 @@ func TestSummarizeModelUsage_PeriodBuckets(t *testing.T) {
 		{Start: "2026-12", Calls: 1, TokensIn: 3, TokensOut: 1},
 	})
 
-	ticket := summarizeModelUsage(calls, runs, "t1")
+	ticket := summarizeModelUsage(usage[:2], "t1")
 	if ticket.Totals.Calls != 1 || ticket.Totals.TokensIn != 15 || ticket.Totals.TokensOut != 3 {
 		t.Fatalf("ticket totals %+v", ticket.Totals)
 	}
@@ -111,7 +104,7 @@ func checkBuckets(t *testing.T, name string, got, want []ModelUsageBucket) {
 	}
 }
 
-func TestBuildAgentRuntime_TicketUsageIgnoresDispatcher(t *testing.T) {
+func TestBuildAgentRuntime_TicketUsage(t *testing.T) {
 	now := time.Date(2026, 11, 26, 9, 0, 0, 0, time.UTC)
 	prj := &domain.Project{ID: "prj_1", Key: "ERP", Name: "ERP", Status: "active"}
 	tickets := []*domain.Ticket{{
@@ -120,17 +113,38 @@ func TestBuildAgentRuntime_TicketUsageIgnoresDispatcher(t *testing.T) {
 	}}
 	runs := []*domain.AgentRun{{
 		ID: "run-ticket", ProjectID: prj.ID, TicketID: "live", Role: domain.AgentRoleTicket,
-		Status: "running", Model: "deepseek-chat", TokensIn: 100, TokensOut: 40, StartedAt: now,
+		Status: "running", Model: "deepseek-chat", StartedAt: now,
 	}}
-	calls := []*domain.LLMCall{
-		{TicketID: "live", RunID: "run-ticket", Role: domain.AgentRoleTicket, Model: "deepseek-chat", TokensIn: 30, CachedTokensIn: 20, TokensOut: 10},
-		{ProjectID: prj.ID, Role: domain.AgentRoleDispatcher, Model: "qwen-plus", TokensIn: 999, CachedTokensIn: 500, TokensOut: 999},
-		{TicketID: "live", Role: domain.AgentRoleCurator, Model: "deepseek-chat", TokensIn: 50, TokensOut: 5},
+	usage := []store.TicketLLMUsage{
+		{TicketID: "live", Calls: 1, TokensIn: 30, CachedTokensIn: 20, TokensOut: 10},
+		{TicketID: "elsewhere", Calls: 9, TokensIn: 999, TokensOut: 999},
 	}
-	snap := buildAgentRuntime([]*domain.Project{prj}, tickets, runs, nil, calls)
+	snap := buildAgentRuntime([]*domain.Project{prj}, tickets, runs, nil, usage)
 	node := snap.Projects[0].Agents[0]
 	if node.ID != "live" || node.Calls != 1 || node.TokensIn != 30 || node.CachedTokensIn != 20 || node.TokensOut != 10 {
 		t.Fatalf("ticket card %+v", node)
+	}
+}
+
+func TestUsageReloadLimiter_OneNoticePerRunPerInterval(t *testing.T) {
+	var limiter usageReloadLimiter
+	start := time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)
+	if !limiter.allow("run-a", start) {
+		t.Fatal("the first call of a run must notify")
+	}
+	if limiter.allow("run-a", start.Add(time.Second)) {
+		t.Fatal("a second call inside the interval must stay quiet")
+	}
+	if !limiter.allow("run-b", start.Add(time.Second)) {
+		t.Fatal("another run has its own slot")
+	}
+	if !limiter.allow("run-a", start.Add(usageReloadInterval)) {
+		t.Fatal("a call after the interval must notify")
+	}
+	limiter.allow("run-old", start)
+	// Every other run has been quiet for a lifespan, so only run-a keeps a slot.
+	if !limiter.allow("run-a", start.Add(usageReloadLifespan+time.Second)) || len(limiter.last) != 1 {
+		t.Fatalf("expired slots are dropped: %+v", limiter.last)
 	}
 }
 

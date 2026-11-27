@@ -90,7 +90,8 @@ func TestBotSender_ConclusionCardUsesPublicURL(t *testing.T) {
 		t.Fatalf("empty public url must not emit a ticket link: %s", raw)
 	}
 
-	if err := sender.SendConclusionCard(context.Background(), ts.URL, tk, "https://mendora.example.com/"); err != nil {
+	const page = "https://mendora.example.com/public/tickets/tkt_1/signature"
+	if err := sender.SendConclusionCard(context.Background(), ts.URL, tk, page); err != nil {
 		t.Fatal(err)
 	}
 	var payload struct {
@@ -102,11 +103,7 @@ func TestBotSender_ConclusionCardUsesPublicURL(t *testing.T) {
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		t.Fatal(err)
 	}
-	page := "https://mendora.example.com/tickets/tkt_1"
-	if !strings.Contains(payload.ActionCard.Text, "[查看工单]("+page+")") {
-		t.Fatalf("card text missing ticket link: %s", payload.ActionCard.Text)
-	}
-	if len(payload.ActionCard.Btns) != 3 || payload.ActionCard.Btns[0]["actionURL"] != page+"?card_action=confirm_resolved" {
+	if len(payload.ActionCard.Btns) != 1 || payload.ActionCard.Btns[0]["actionURL"] != page {
 		t.Fatalf("unexpected buttons: %+v", payload.ActionCard.Btns)
 	}
 }

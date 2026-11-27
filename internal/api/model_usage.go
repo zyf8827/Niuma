@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -12,6 +13,7 @@ import (
 	"mendora/internal/domain"
 	"mendora/internal/harness/llm"
 	"mendora/internal/harness/runtime"
+	"mendora/internal/store"
 )
 
 func (s *Server) llmGateway(cfg config.LLMConfig) *llm.OpenAICompatGateway {
@@ -65,12 +67,50 @@ func (s *Server) RecordLLMCall(ctx context.Context, usage llm.CallUsage) {
 	}
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
-	if err := s.store.AppendLLMCall(saveCtx, rec); err != nil && s.logger != nil {
-		s.logger.Warn("record llm call failed", "model", usage.Model, "error", err)
+	if err := s.store.AppendLLMCall(saveCtx, rec); err != nil {
+		if s.logger != nil {
+			s.logger.Warn("record llm call failed", "model", usage.Model, "error", err)
+		}
+		return
+	}
+	if s.usageReloads.allow(usage.RunID, time.Now()) {
+		s.live.Publish(store.Change{Kind: "usage", ProjectID: usage.ProjectID, TicketID: usage.TicketID, RunID: usage.RunID})
 	}
 }
 
-// ModelUsageTotals is input, output and call count for one slice of usage.
+// usageReloadInterval is how often one run may tell the usage views to reload.
+const usageReloadInterval = 5 * time.Second
+
+// usageReloadLifespan is how long a run keeps its reload slot after its last notice.
+const usageReloadLifespan = time.Minute
+
+// usageReloadLimiter rate-limits "usage" notices. Every model call updates the
+// usage totals, but a notice per call would make each open page refetch several
+// times a second. A run's final total also arrives with its own "run" notice.
+type usageReloadLimiter struct {
+	mu   sync.Mutex
+	last map[string]time.Time
+}
+
+func (l *usageReloadLimiter) allow(key string, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if last, ok := l.last[key]; ok && now.Sub(last) < usageReloadInterval {
+		return false
+	}
+	for run, last := range l.last {
+		if now.Sub(last) >= usageReloadLifespan {
+			delete(l.last, run)
+		}
+	}
+	if l.last == nil {
+		l.last = make(map[string]time.Time)
+	}
+	l.last[key] = now
+	return true
+}
+
+// ModelUsageTotals is calls, input, cached input and output tokens for one slice of usage.
 type ModelUsageTotals struct {
 	Calls          int `json:"calls"`
 	TokensIn       int `json:"tokens_in"`
@@ -143,126 +183,62 @@ func (s *Server) handleTicketModelUsage(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) modelUsageReport(ctx context.Context, ticketID string) (ModelUsageReport, error) {
-	calls, err := s.store.ListLLMCalls(ctx)
+	usage, err := s.store.SumLLMUsage(ctx, store.LLMUsageFilter{TicketID: ticketID})
 	if err != nil {
 		return ModelUsageReport{}, err
 	}
-	runs, err := s.store.ListAgentRuns(ctx, ticketID)
-	if err != nil {
-		return ModelUsageReport{}, err
-	}
-	return summarizeModelUsage(calls, runs, ticketID), nil
+	return summarizeModelUsage(usage, ticketID), nil
 }
 
-func summarizeModelUsage(calls []*domain.LLMCall, runs []*domain.AgentRun, ticketID string) ModelUsageReport {
-	models, roles, days := accumulateUsage(calls, runs, ticketID)
-	report := ModelUsageReport{Models: usageRows(models)}
-	report.Days, report.Weeks, report.Months = periodBuckets(days)
-	if ticketID == "" {
-		report.Roles = usageRows(roles)
-	}
-	for _, row := range report.Models {
-		report.Totals.Calls += row.Calls
-		report.Totals.TokensIn += row.TokensIn
-		report.Totals.CachedTokensIn += row.CachedTokensIn
-		report.Totals.TokensOut += row.TokensOut
-	}
-	return report
-}
-
-func ticketAgentUsageByTicket(calls []*domain.LLMCall, runs []*domain.AgentRun) map[string]ModelUsageTotals {
-	ids := map[string]struct{}{}
-	for _, c := range calls {
-		if c != nil && c.Role == domain.AgentRoleTicket && c.TicketID != "" {
-			ids[c.TicketID] = struct{}{}
-		}
-	}
-	for _, run := range runs {
-		if run != nil && run.Role == domain.AgentRoleTicket && run.TicketID != "" && (run.TokensIn != 0 || run.TokensOut != 0) {
-			ids[run.TicketID] = struct{}{}
-		}
-	}
-	out := map[string]ModelUsageTotals{}
-	for id := range ids {
-		report := summarizeModelUsage(calls, runs, id)
-		out[id] = report.Totals
-	}
-	return out
-}
-
-// shortcut: runs recorded before llm_calls contribute tokens only, with zero calls.
-func accumulateUsage(calls []*domain.LLMCall, runs []*domain.AgentRun, ticketID string) (map[string]ModelUsageTotals, map[string]ModelUsageTotals, map[string]datedUsage) {
+// summarizeModelUsage groups summed usage by model, role and period.
+// Usage without a day counts toward the totals only.
+func summarizeModelUsage(usage []store.LLMUsage, ticketID string) ModelUsageReport {
 	models := map[string]ModelUsageTotals{}
 	roles := map[string]ModelUsageTotals{}
 	days := map[string]datedUsage{}
-	covered := map[string]struct{}{}
-	add := func(model, role string, at time.Time, n, in, cachedIn, out int) {
+	for _, u := range usage {
+		model, role := u.Model, u.Role
 		if model == "" {
 			model = "未命名模型"
 		}
 		if role == "" {
 			role = "unknown"
 		}
-		m := models[model]
-		m.Calls += n
-		m.TokensIn += in
-		m.CachedTokensIn += cachedIn
-		m.TokensOut += out
-		models[model] = m
-		r := roles[role]
-		r.Calls += n
-		r.TokensIn += in
-		r.CachedTokensIn += cachedIn
-		r.TokensOut += out
-		roles[role] = r
-		if at.IsZero() {
-			return
+		part := ModelUsageTotals{Calls: int(u.Calls), TokensIn: int(u.TokensIn), CachedTokensIn: int(u.CachedTokensIn), TokensOut: int(u.TokensOut)}
+		addUsage(models, model, part)
+		addUsage(roles, role, part)
+		if u.Day == "" {
+			continue
 		}
-		key := at.In(shanghai).Format("2006-01-02")
-		day := days[key]
-		day.totals.Calls += n
-		day.totals.TokensIn += in
-		day.totals.CachedTokensIn += cachedIn
-		day.totals.TokensOut += out
+		day := days[u.Day]
+		day.totals = addTotals(day.totals, part)
 		if day.models == nil {
 			day.models = map[string]ModelUsageTotals{}
 		}
-		dm := day.models[model]
-		dm.Calls += n
-		dm.TokensIn += in
-		dm.CachedTokensIn += cachedIn
-		dm.TokensOut += out
-		day.models[model] = dm
-		days[key] = day
+		addUsage(day.models, model, part)
+		days[u.Day] = day
 	}
-	match := func(id string, role domain.AgentRole) bool {
-		if ticketID == "" {
-			return true
-		}
-		return id == ticketID && role == domain.AgentRoleTicket
+	report := ModelUsageReport{Models: usageRows(models)}
+	report.Days, report.Weeks, report.Months = periodBuckets(days)
+	if ticketID == "" {
+		report.Roles = usageRows(roles)
 	}
-	for _, c := range calls {
-		if c == nil || !match(c.TicketID, c.Role) {
-			continue
-		}
-		if c.RunID != "" {
-			covered[c.RunID] = struct{}{}
-		}
-		add(c.Model, string(c.Role), c.CreatedAt, 1, c.TokensIn, c.CachedTokensIn, c.TokensOut)
+	for _, row := range report.Models {
+		report.Totals = addTotals(report.Totals, ModelUsageTotals{Calls: row.Calls, TokensIn: row.TokensIn, CachedTokensIn: row.CachedTokensIn, TokensOut: row.TokensOut})
 	}
-	for _, run := range runs {
-		if run == nil || !match(run.TicketID, run.Role) {
-			continue
-		}
-		if _, ok := covered[run.ID]; ok {
-			continue
-		}
-		if run.TokensIn == 0 && run.TokensOut == 0 {
-			continue
-		}
-		add(run.Model, string(run.Role), run.StartedAt, 0, run.TokensIn, 0, run.TokensOut)
-	}
-	return models, roles, days
+	return report
+}
+
+func addUsage(dst map[string]ModelUsageTotals, key string, part ModelUsageTotals) {
+	dst[key] = addTotals(dst[key], part)
+}
+
+func addTotals(cur, part ModelUsageTotals) ModelUsageTotals {
+	cur.Calls += part.Calls
+	cur.TokensIn += part.TokensIn
+	cur.CachedTokensIn += part.CachedTokensIn
+	cur.TokensOut += part.TokensOut
+	return cur
 }
 
 func periodBuckets(days map[string]datedUsage) (dayRows, weekRows, monthRows []ModelUsageBucket) {
@@ -288,12 +264,7 @@ func periodBuckets(days map[string]datedUsage) (dayRows, weekRows, monthRows []M
 }
 
 func addBucket(dst map[string]ModelUsageTotals, key string, v ModelUsageTotals) {
-	cur := dst[key]
-	cur.Calls += v.Calls
-	cur.TokensIn += v.TokensIn
-	cur.CachedTokensIn += v.CachedTokensIn
-	cur.TokensOut += v.TokensOut
-	dst[key] = cur
+	dst[key] = addTotals(dst[key], v)
 }
 
 func weekStart(day string) string {

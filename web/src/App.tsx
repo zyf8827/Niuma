@@ -7,6 +7,7 @@ import { AppLayout } from './layouts/AppLayout';
 import { DashboardPage } from './pages/DashboardPage';
 import { LoginPage } from './pages/LoginPage';
 import { ProjectDetailPage } from './pages/ProjectDetailPage';
+import { PublicTicketPage } from './pages/PublicTicketPage';
 import { ProjectsPage } from './pages/ProjectsPage';
 import { SystemSettingsPage } from './pages/SystemSettingsPage';
 import { TicketDetailPage } from './pages/TicketDetailPage';
@@ -97,7 +98,10 @@ export default function App() {
     >
       <QueryClientProvider client={queryClient}>
         <BrowserRouter>
-          <AuthGate />
+          <Routes>
+            <Route path="/public/tickets/*" element={<PublicTicketPage />} />
+            <Route path="*" element={<AuthGate />} />
+          </Routes>
         </BrowserRouter>
       </QueryClientProvider>
     </ConfigProvider>

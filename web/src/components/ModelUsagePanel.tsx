@@ -1,11 +1,13 @@
 import { useQuery } from '@tanstack/react-query';
-import { Alert, Col, Empty, Row, Segmented, Spin, Statistic, Table, Typography, theme } from 'antd';
-import { useState, type ReactNode } from 'react';
+import { Alert, Empty, Segmented, Spin, Typography, theme } from 'antd';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { api } from '../api/client';
+import { cacheHitPercent, formatTokens } from '../format';
 import type { ModelUsageReport, ModelUsageRow } from '../types/domain';
 
 const roleLabel: Record<string, string> = {
   dispatcher: '调度 Agent',
+  qa: '问答 Agent',
   ticket: '工单 Agent',
   curator: '知识整理',
   memory_reflect: '记忆反思',
@@ -19,16 +21,6 @@ type HeatMode = 'day' | 'week' | 'sum';
 type RangeDays = 7 | 30;
 
 type DayStat = { tokens: number; calls: number; models: Map<string, number> };
-
-function formatTokens(value: number) {
-  return value.toLocaleString('zh-CN');
-}
-
-function cacheHitPercent(cached: number | undefined, tokensIn: number) {
-  if (!cached || cached <= 0 || tokensIn <= 0) return null;
-  const pct = Math.min(100, (cached / tokensIn) * 100);
-  return `${pct >= 10 ? pct.toFixed(1).replace(/\.0$/, '') : pct.toFixed(1)}%`;
-}
 
 function compactNumber(value: number) {
   const abs = Math.abs(value);
@@ -167,6 +159,25 @@ function monotonePath(xs: number[], ys: number[]) {
   return path;
 }
 
+// useElementWidth tracks the width of an element, for charts that must not
+// scale with their container and grids that pick a column count from it.
+// The width is null until the element has been measured.
+function useElementWidth<T extends HTMLElement>() {
+  const ref = useRef<T>(null);
+  const [width, setWidth] = useState<number | null>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const update = () => setWidth(el.clientWidth);
+    update();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(update);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  return [ref, width] as const;
+}
+
 export function ModelUsagePanel({
   ticketId,
   showRoles,
@@ -176,7 +187,7 @@ export function ModelUsagePanel({
   ticketId?: string;
   showRoles?: boolean;
   periods?: boolean;
-  footnote: string;
+  footnote?: string;
 }) {
   const query = useQuery({
     queryKey: ticketId ? ['ticket-model-usage', ticketId] : ['model-usage'],
@@ -206,96 +217,125 @@ export function ModelUsageBody({
   report: ModelUsageReport;
   showRoles?: boolean;
   periods?: boolean;
-  footnote: string;
+  footnote?: string;
 }) {
   if (periods) return <UsageDashboard report={report} showRoles={showRoles} footnote={footnote} />;
-  return <UsageTables report={report} showRoles={showRoles} footnote={footnote} />;
+  return <UsageBreakdown report={report} showRoles={showRoles} footnote={footnote} />;
 }
 
-function UsageTables({ report, showRoles, footnote }: { report: ModelUsageReport; showRoles?: boolean; footnote: string }) {
+// The ticket card sits in a sidebar that is only 300–470px wide on desktop
+// screens. It is laid out by its own width: no viewport breakpoints and no
+// fixed column widths, which overflow or collapse in there.
+function UsageBreakdown({ report, showRoles, footnote }: { report: ModelUsageReport; showRoles?: boolean; footnote?: string }) {
+  const { token } = theme.useToken();
   const empty = report.totals.calls === 0 && report.totals.tokens_in === 0 && report.totals.tokens_out === 0;
   const cachedTotal = report.totals.cached_tokens_in ?? 0;
   const cachedRate = cacheHitPercent(cachedTotal, report.totals.tokens_in);
-  const columns = [
-    { title: '调用次数', dataIndex: 'calls', width: 100, render: (value: number) => formatTokens(value) },
-    { title: '输入 Token', dataIndex: 'tokens_in', width: 120, render: (value: number) => formatTokens(value) },
-    {
-      title: '缓存命中',
-      dataIndex: 'cached_tokens_in',
-      width: 140,
-      render: (value: number | undefined, row: ModelUsageRow) => {
-        if (!value || value <= 0) return '—';
-        const pct = cacheHitPercent(value, row.tokens_in);
-        return pct ? `${formatTokens(value)} (${pct})` : formatTokens(value);
-      },
-    },
-    { title: '输出 Token', dataIndex: 'tokens_out', width: 120, render: (value: number) => formatTokens(value) },
-    { title: '合计', dataIndex: 'total', width: 110, render: (value: number) => formatTokens(value) },
+  const stats = [
+    { title: '调用次数', value: formatTokens(report.totals.calls), note: '' },
+    { title: '输入 Token', value: formatTokens(report.totals.tokens_in), note: '' },
+    { title: '输入缓存命中', value: cachedRate ?? '0%', note: cachedTotal > 0 ? `命中 ${formatTokens(cachedTotal)}` : '' },
+    { title: '输出 Token', value: formatTokens(report.totals.tokens_out), note: '' },
+    { title: '合计 Token', value: formatTokens(report.totals.tokens_in + report.totals.tokens_out), note: '' },
   ];
   return (
     <div>
-      <Row gutter={[12, 12]}>
-        <Col xs={12} md={4}>
-          <Statistic title="调用次数" value={report.totals.calls} />
-        </Col>
-        <Col xs={12} md={5}>
-          <Statistic title="输入 Token" value={report.totals.tokens_in} />
-        </Col>
-        <Col xs={12} md={5}>
-          <Statistic
-            title="输入缓存命中"
-            value={cachedRate ?? '0%'}
-            suffix={cachedTotal > 0 ? <Typography.Text type="secondary" style={{ fontSize: 12 }}>({formatTokens(cachedTotal)})</Typography.Text> : undefined}
-          />
-        </Col>
-        <Col xs={12} md={5}>
-          <Statistic title="输出 Token" value={report.totals.tokens_out} />
-        </Col>
-        <Col xs={12} md={5}>
-          <Statistic title="合计 Token" value={report.totals.tokens_in + report.totals.tokens_out} />
-        </Col>
-      </Row>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(112px, 1fr))', gap: '14px 16px' }}>
+        {stats.map((stat) => (
+          <div key={stat.title} style={{ minWidth: 0 }}>
+            <div style={{ fontSize: 14, color: token.colorTextDescription, whiteSpace: 'nowrap' }}>{stat.title}</div>
+            <div
+              style={{
+                marginTop: 4,
+                fontSize: 22,
+                lineHeight: 1.3,
+                color: token.colorTextHeading,
+                fontVariantNumeric: 'tabular-nums',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {stat.value}
+            </div>
+            {stat.note ? (
+              <div style={{ marginTop: 2, fontSize: 12, color: token.colorTextTertiary, whiteSpace: 'nowrap' }}>
+                {stat.note}
+              </div>
+            ) : null}
+          </div>
+        ))}
+      </div>
       {empty ? (
         <Empty style={{ marginTop: 24 }} description="还没有模型调用" />
       ) : (
         <>
-          <Typography.Text strong style={{ display: 'block', margin: '16px 0 8px' }}>
-            按模型
-          </Typography.Text>
-          <Table
-            size="small"
-            pagination={false}
-            rowKey="key"
-            dataSource={rows(report.models, (key) => key)}
-            columns={[{ title: '模型', dataIndex: 'label', ellipsis: true }, ...columns]}
-          />
-          {showRoles ? (
-            <>
-              <Typography.Text strong style={{ display: 'block', margin: '16px 0 8px' }}>
-                按 Agent
-              </Typography.Text>
-              <Table
-                size="small"
-                pagination={false}
-                rowKey="key"
-                dataSource={rows(report.roles, (key) => roleLabel[key] ?? key)}
-                columns={[{ title: 'Agent', dataIndex: 'label' }, ...columns]}
-              />
-            </>
-          ) : null}
+          <UsageList title="按模型" items={report.models} labelOf={(key) => key} />
+          {showRoles ? <UsageList title="按 Agent" items={report.roles} labelOf={(key) => roleLabel[key] ?? key} /> : null}
         </>
       )}
-      <Typography.Paragraph type="secondary" style={{ marginTop: 12, marginBottom: 0 }}>
-        {footnote}
-      </Typography.Paragraph>
+      {footnote ? (
+        <Typography.Paragraph type="secondary" style={{ marginTop: 12, marginBottom: 0 }}>
+          {footnote}
+        </Typography.Paragraph>
+      ) : null}
     </div>
   );
 }
 
-function UsageDashboard({ report, showRoles, footnote }: { report: ModelUsageReport; showRoles?: boolean; footnote: string }) {
+// UsageList shows one model or agent per row. The same figures need a table
+// about 600px wide; rows wrap instead, so nothing is cut off in the sidebar.
+function UsageList({ title, items, labelOf }: { title: string; items: ModelUsageRow[] | undefined; labelOf: (key: string) => string }) {
+  const { token } = theme.useToken();
+  const list = rows(items, labelOf);
+  return (
+    <>
+      <Typography.Text strong style={{ display: 'block', margin: '16px 0 2px' }}>
+        {title}
+      </Typography.Text>
+      {list.map((row, index) => {
+        const hit = cacheHitPercent(row.cached_tokens_in, row.tokens_in);
+        return (
+          <div
+            key={row.key}
+            style={{ padding: '8px 0', borderBottom: index < list.length - 1 ? `1px solid ${token.colorBorderSecondary}` : undefined }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 12 }}>
+              <Typography.Text strong ellipsis style={{ flex: '1 1 0%', minWidth: 0, display: 'block' }}>
+                {row.label}
+              </Typography.Text>
+              <Typography.Text type="secondary" style={{ flex: '0 0 auto', fontVariantNumeric: 'tabular-nums' }}>
+                {formatTokens(row.calls)} 次
+              </Typography.Text>
+            </div>
+            <div
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                gap: '2px 12px',
+                marginTop: 2,
+                fontSize: 12,
+                color: token.colorTextSecondary,
+                fontVariantNumeric: 'tabular-nums',
+              }}
+            >
+              <span>
+                输入 {formatTokens(row.tokens_in)}
+                {hit ? `（缓存 ${hit}）` : ''}
+              </span>
+              <span>输出 {formatTokens(row.tokens_out)}</span>
+              <span>合计 {formatTokens(row.total)}</span>
+            </div>
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
+function UsageDashboard({ report, showRoles, footnote }: { report: ModelUsageReport; showRoles?: boolean; footnote?: string }) {
   const { token } = theme.useToken();
   const [heat, setHeat] = useState<HeatMode>('day');
   const [range, setRange] = useState<RangeDays>(7);
+  const [stripRef, stripWidth] = useElementWidth<HTMLDivElement>();
   const byDay = indexDays(report);
   const today = shanghaiToday();
   const totalTokens = report.totals.tokens_in + report.totals.tokens_out;
@@ -315,6 +355,10 @@ function UsageDashboard({ report, showRoles, footnote }: { report: ModelUsageRep
     { label: '峰值日 Token', value: compactNumber(peak), sub: '' },
     { label: '调用次数', value: formatTokens(report.totals.calls), sub: '' },
   ];
+  // Four figures across when they fit, two across otherwise. A divider only
+  // separates neighbours that share a row.
+  const stripCols = (stripWidth ?? 1200) >= 600 ? 4 : 2;
+  const divider = `1px solid ${token.colorBorderSecondary}`;
   const panelStyle = {
     marginTop: 16,
     padding: 16,
@@ -324,15 +368,24 @@ function UsageDashboard({ report, showRoles, footnote }: { report: ModelUsageRep
   };
   return (
     <div>
-      <div style={{ ...panelStyle, marginTop: 0, display: 'flex', flexWrap: 'wrap', padding: 0 }}>
+      <div
+        ref={stripRef}
+        style={{
+          ...panelStyle,
+          marginTop: 0,
+          display: 'grid',
+          gridTemplateColumns: `repeat(${stripCols}, minmax(0, 1fr))`,
+          padding: 0,
+        }}
+      >
         {stats.map((item, index) => (
           <div
             key={item.label}
             style={{
-              flex: '1 1 150px',
               textAlign: 'center',
               padding: '16px 8px',
-              borderLeft: index ? `1px solid ${token.colorBorderSecondary}` : undefined,
+              borderLeft: index % stripCols ? divider : undefined,
+              borderTop: index >= stripCols ? divider : undefined,
             }}
           >
             <div style={{ fontSize: 22, fontWeight: 600, letterSpacing: '-0.03em' }}>{item.value}</div>
@@ -381,91 +434,127 @@ function UsageDashboard({ report, showRoles, footnote }: { report: ModelUsageRep
         <ModelShare report={report} showRoles={showRoles} />
       </section>
 
-      <Typography.Paragraph type="secondary" style={{ marginTop: 12, marginBottom: 0 }}>
-        {footnote}
-      </Typography.Paragraph>
+      {footnote ? (
+        <Typography.Paragraph type="secondary" style={{ marginTop: 12, marginBottom: 0 }}>
+          {footnote}
+        </Typography.Paragraph>
+      ) : null}
     </div>
   );
 }
 
 function PanelHead({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, marginBottom: 12 }}>
+    <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '8px 12px', marginBottom: 12 }}>
       <Typography.Text strong>{title}</Typography.Text>
       {children}
     </div>
   );
 }
 
-function Heatmap({ byDay, today, mode }: { byDay: Map<string, DayStat>; today: string; mode: HeatMode }) {
-  const [tip, setTip] = useState<{ x: number; y: number; title: string; detail: string } | null>(null);
+// HeatDay is one cell of the activity grid; title and detail are its tip.
+type HeatDay = { date: string; future: boolean; value: number; title: string; detail: string };
+type HeatColumn = { sunday: string; month: string; days: HeatDay[] };
+
+const heatWeeks = 53;
+const heatGap = 3;
+// Below about 740px the cells would be too small to hit, so the grid keeps
+// this width and scrolls instead of shrinking any further.
+const heatMinWidth = heatWeeks * 10 + (heatWeeks - 1) * heatGap;
+const heatGridStyle = {
+  minWidth: heatMinWidth,
+  width: '100%',
+  display: 'grid',
+  gridTemplateColumns: `repeat(${heatWeeks}, minmax(0, 1fr))`,
+  gap: heatGap,
+};
+
+// heatWeekColumns lays out the last 53 Sunday-to-Saturday weeks up to today.
+function heatWeekColumns(byDay: Map<string, DayStat>, today: string, mode: HeatMode): HeatColumn[] {
   const start = addDays(today, -weekdaySun0(today) - 52 * 7);
-  const columns = Array.from({ length: 53 }, (_, week) => {
+  let cumTokens = 0;
+  let cumCalls = 0;
+  return Array.from({ length: heatWeeks }, (_, week) => {
     const sunday = addDays(start, week * 7);
     const saturday = addDays(sunday, 6);
-    const labelDate = saturday > today ? today : saturday;
-    let weekTokens = 0;
-    let weekCalls = 0;
-    let cumTokens = 0;
-    let cumCalls = 0;
-    for (const [date, stat] of byDay) {
-      if (date >= sunday && date <= saturday && date <= today) {
-        weekTokens += stat.tokens;
-        weekCalls += stat.calls;
-      }
-      if (date <= labelDate) {
-        cumTokens += stat.tokens;
-        cumCalls += stat.calls;
-      }
-    }
+    const weekDate = saturday > today ? today : saturday;
     const days = Array.from({ length: 7 }, (_, offset) => {
       const date = addDays(sunday, offset);
-      const stat = byDay.get(date);
       const future = date > today;
-      const dayTokens = stat?.tokens ?? 0;
-      let colorValue = 0;
-      if (!future) {
-        if (mode === 'day') colorValue = dayTokens;
-        else if (mode === 'week') colorValue = dayTokens > 0 ? weekTokens : 0;
-        else colorValue = dayTokens > 0 ? cumThrough(byDay, date).tokens : 0;
-      }
-      let title = zhDate(date);
-      let detail = `${tooltipTokens(dayTokens)} · ${stat?.calls ?? 0} 次调用`;
+      const dayTokens = future ? 0 : byDay.get(date)?.tokens ?? 0;
+      const dayCalls = future ? 0 : byDay.get(date)?.calls ?? 0;
+      cumTokens += dayTokens;
+      cumCalls += dayCalls;
+      return { date, future, dayTokens, dayCalls, cumTokens, cumCalls };
+    });
+    const weekTokens = days.reduce((sum, day) => sum + day.dayTokens, 0);
+    const weekCalls = days.reduce((sum, day) => sum + day.dayCalls, 0);
+    // The week and running-total views paint only days that had calls, so the
+    // shape of the activity stays visible, and every tip matches its colour.
+    const cells = days.map((day): HeatDay => {
       if (mode === 'week') {
-        title = `${zhDate(labelDate)} 当周`;
-        detail = `${tooltipTokens(weekTokens)} · ${weekCalls} 次调用`;
-      } else if (mode === 'sum') {
-        title = `截至 ${zhDate(labelDate)} 当周累计`;
-        detail = `${tooltipTokens(cumTokens)} · ${cumCalls} 次调用`;
+        return {
+          date: day.date,
+          future: day.future,
+          value: day.dayTokens > 0 ? weekTokens : 0,
+          title: `${zhDate(weekDate)} 当周`,
+          detail: `${tooltipTokens(weekTokens)} · ${weekCalls} 次调用`,
+        };
       }
-      return { date, future, colorValue, title, detail };
+      if (mode === 'sum') {
+        return {
+          date: day.date,
+          future: day.future,
+          value: day.dayTokens > 0 ? day.cumTokens : 0,
+          title: `截至 ${zhDate(day.date)} 累计`,
+          detail: `${tooltipTokens(day.cumTokens)} · ${day.cumCalls} 次调用`,
+        };
+      }
+      return {
+        date: day.date,
+        future: day.future,
+        value: day.dayTokens,
+        title: zhDate(day.date),
+        detail: `${tooltipTokens(day.dayTokens)} · ${day.dayCalls} 次调用`,
+      };
     });
     const firstOfMonth = days.find((day) => day.date.endsWith('-01') && !day.future);
-    const month = firstOfMonth ? `${Number(firstOfMonth.date.slice(5, 7))}月` : '';
-    return { sunday, month, days };
+    return { sunday, month: firstOfMonth ? `${Number(firstOfMonth.date.slice(5, 7))}月` : '', days: cells };
   });
+}
+
+function Heatmap({ byDay, today, mode }: { byDay: Map<string, DayStat>; today: string; mode: HeatMode }) {
+  const [tip, setTip] = useState<{ x: number; y: number; title: string; detail: string } | null>(null);
+  const scroller = useRef<HTMLDivElement>(null);
+  // When the grid scrolls, open on the most recent week rather than on empty history.
+  useEffect(() => {
+    const el = scroller.current;
+    if (el) el.scrollLeft = el.scrollWidth;
+  }, []);
+
+  const columns = heatWeekColumns(byDay, today, mode);
   const nextMonth = columns.findIndex((column) => column.month);
   if (columns[0] && (nextMonth < 0 || nextMonth >= 3)) {
     columns[0].month = `${Number(columns[0].sunday.slice(5, 7))}月`;
   }
   let max = 0;
   for (const column of columns) {
-    for (const day of column.days) if (day.colorValue > max) max = day.colorValue;
+    for (const day of column.days) if (day.value > max) max = day.value;
   }
   return (
-    <div style={{ position: 'relative', overflowX: 'auto' }} onMouseLeave={() => setTip(null)}>
-      <div style={{ display: 'flex', gap: 3, minWidth: 'max-content', paddingBottom: 4 }}>
+    <div ref={scroller} style={{ position: 'relative', overflowX: 'auto', paddingBottom: 4 }} onMouseLeave={() => setTip(null)}>
+      <div style={{ ...heatGridStyle, height: 16, overflow: 'hidden' }}>
         {columns.map((column) => (
-          <div key={column.sunday} style={{ width: 12, position: 'relative', height: 16, flex: '0 0 auto' }}>
+          <div key={column.sunday} style={{ position: 'relative' }}>
             {column.month ? (
               <span style={{ position: 'absolute', left: 0, top: 0, fontSize: 11, color: '#64748b', whiteSpace: 'nowrap' }}>{column.month}</span>
             ) : null}
           </div>
         ))}
       </div>
-      <div style={{ display: 'flex', gap: 3, minWidth: 'max-content' }}>
+      <div style={heatGridStyle}>
         {columns.map((column) => (
-          <div key={column.sunday} style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+          <div key={column.sunday} style={{ display: 'flex', flexDirection: 'column', gap: heatGap }}>
             {column.days.map((day) => (
               <div
                 key={day.date}
@@ -482,10 +571,10 @@ function Heatmap({ byDay, today, mode }: { byDay: Map<string, DayStat>; today: s
                   });
                 }}
                 style={{
-                  width: 12,
-                  height: 12,
+                  width: '100%',
+                  aspectRatio: '1',
                   borderRadius: 3,
-                  background: day.future ? '#e8edf5' : heatLevel(day.colorValue, max),
+                  background: day.future ? '#e8edf5' : heatLevel(day.value, max),
                 }}
               />
             ))}
@@ -517,21 +606,10 @@ function Heatmap({ byDay, today, mode }: { byDay: Map<string, DayStat>; today: s
   );
 }
 
-function cumThrough(byDay: Map<string, DayStat>, date: string) {
-  let tokens = 0;
-  let calls = 0;
-  for (const [day, stat] of byDay) {
-    if (day <= date) {
-      tokens += stat.tokens;
-      calls += stat.calls;
-    }
-  }
-  return { tokens, calls };
-}
-
 function TrendChart({ byDay, today, range }: { byDay: Map<string, DayStat>; today: string; range: RangeDays }) {
   const { token } = theme.useToken();
   const [hover, setHover] = useState<number | null>(null);
+  const [boxRef, boxWidth] = useElementWidth<HTMLDivElement>();
   const dates = Array.from({ length: range }, (_, index) => addDays(today, index - (range - 1)));
   const totals = new Map<string, number>();
   for (const date of dates) {
@@ -552,8 +630,10 @@ function TrendChart({ byDay, today, range }: { byDay: Map<string, DayStat>; toda
     }),
   }));
   const max = Math.max(1, ...series.flatMap((item) => item.values));
-  const width = 720;
-  const height = 220;
+  // One viewBox unit is one CSS pixel at any panel width, so labels and lines
+  // keep their size instead of scaling with the chart.
+  const width = Math.max(280, boxWidth ?? 720);
+  const height = Math.max(180, Math.min(240, Math.round(width * 0.28)));
   const left = 52;
   const right = 12;
   const top = 16;
@@ -563,9 +643,14 @@ function TrendChart({ byDay, today, range }: { byDay: Map<string, DayStat>; toda
   const xAt = (index: number) => left + (dates.length === 1 ? plotW / 2 : (plotW * index) / (dates.length - 1));
   const yAt = (value: number) => top + plotH - (plotH * value) / max;
   const hasData = series.some((item) => item.values.some((value) => value > 0));
-  const labelStep = range === 7 ? 1 : 5;
+  // A date label is about 52px wide. Show every few dates so labels never
+  // collide, and always the latest one, which would otherwise fall off the edge.
+  const labelStep = Math.max(range === 7 ? 1 : 3, Math.ceil((dates.length * 52) / plotW));
+  const last = dates.length - 1;
+  const showLabel = (index: number) => index === last || (index % labelStep === 0 && last - index >= labelStep);
+  const anchor = (index: number) => (index === 0 ? 'start' : index === last ? 'end' : 'middle');
   return (
-    <div>
+    <div ref={boxRef}>
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px 14px', margin: '10px 0' }}>
         {series.map((item) => (
           <span key={item.key} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: token.colorTextSecondary }}>
@@ -608,8 +693,8 @@ function TrendChart({ byDay, today, range }: { byDay: Map<string, DayStat>; toda
           );
         })}
         {dates.map((date, index) =>
-          index % labelStep === 0 || index === dates.length - 1 ? (
-            <text key={date} x={xAt(index)} y={height - 8} textAnchor="middle" fontSize="11" fill={token.colorTextSecondary}>
+          showLabel(index) ? (
+            <text key={date} x={xAt(index)} y={height - 8} textAnchor={anchor(index)} fontSize="11" fill={token.colorTextSecondary}>
               {monthDay(date)}
             </text>
           ) : null,
@@ -659,8 +744,10 @@ function ModelShare({ report, showRoles }: { report: ModelUsageReport; showRoles
   const roleRows = rows(report.roles, (key) => roleLabel[key] ?? key);
   const roleMax = Math.max(1, ...roleRows.map((row) => row.total));
   return (
-    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 20, alignItems: 'center', marginTop: 12 }}>
-      <svg viewBox="0 0 160 160" width="100%" style={{ maxWidth: 220, margin: '0 auto', display: 'block' }} role="img" aria-label="模型占比">
+    // The ring and its legend form one centred group. The legend stops growing
+    // on wide panels, and drops below the ring on narrow ones.
+    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'center', gap: '20px 48px', marginTop: 12 }}>
+      <svg viewBox="0 0 160 160" style={{ flex: '0 1 200px', maxWidth: 200, display: 'block' }} role="img" aria-label="模型占比">
         <circle cx="80" cy="80" r={radius} fill="none" stroke={token.colorFillSecondary} strokeWidth="16" />
         <g transform="rotate(-90 80 80)">
           {whole > 0
@@ -689,7 +776,7 @@ function ModelShare({ report, showRoles }: { report: ModelUsageReport; showRoles
           {compactNumber(whole)}
         </text>
       </svg>
-      <div>
+      <div style={{ flex: '1 1 320px', maxWidth: 560, minWidth: 0 }}>
         {slices.length === 0 ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有模型调用" /> : null}
         {slices.map((slice, index) => {
           const row = modelByKey.get(slice.key);
@@ -719,7 +806,7 @@ function ModelShare({ report, showRoles }: { report: ModelUsageReport; showRoles
                   <span style={{ height: 6, borderRadius: 99, background: token.colorFillSecondary }}>
                     <span style={{ display: 'block', height: 6, borderRadius: 99, width: `${(row.total / roleMax) * 100}%`, background: token.colorPrimary }} />
                   </span>
-                  <span style={{ fontSize: 12, color: token.colorTextSecondary }}>
+                  <span style={{ fontSize: 12, color: token.colorTextSecondary, whiteSpace: 'nowrap' }}>
                     {compactNumber(row.total)}
                     {hitPct ? ` · 缓存 ${hitPct}` : ''}
                   </span>

@@ -24,7 +24,6 @@ import {
   Space,
   Tabs,
   Tag,
-  Timeline,
   Typography,
   Upload,
   message,
@@ -36,6 +35,7 @@ import { api } from '../api/client';
 import { AgentExecutionRecords } from '../components/AgentExecutionRecords';
 import { CodeEditor } from '../components/CodeEditor';
 import { ModelUsagePanel } from '../components/ModelUsagePanel';
+import { TicketTimeline, attachmentDisplayName, formatTimelineTime, resolutionLabel } from '../components/TicketTimeline';
 import { HandlingModeTag, IssueKindTag, PriorityTag, TicketStatusTag, priorityLevel } from '../components/TicketBadges';
 import type { AgentEvent } from '../types/domain';
 
@@ -45,111 +45,12 @@ function formatFileSize(size: number): string {
   return `${(size / 1024 / 1024).toFixed(1)} MB`;
 }
 
-function attachmentDisplayName(name: string): string {
-  return name.replace(/^file_[0-9A-Z]{26}_/, '');
-}
-
-const timelineEventMeta: Record<string, { label: string; color: string }> = {
-  im_message: { label: 'IM 消息', color: 'blue' },
-  status_changed: { label: '状态变更', color: 'geekblue' },
-  agent_note: { label: 'Agent 排查笔记', color: 'cyan' },
-  agent_report: { label: 'Agent 回复', color: 'purple' },
-  summary_updated: { label: '摘要更新', color: 'default' },
-  tech_assist_requested: { label: '请求技术协助', color: 'orange' },
-  tech_assist_replied: { label: '协作补充', color: 'green' },
-  conclusion_set: { label: '结论更新', color: 'green' },
-  human_relay_sent: { label: '人工代发回复', color: 'magenta' },
-  issue_fixed: { label: '已标记修复', color: 'green' },
-  kb_curated: { label: '知识库沉淀', color: 'gold' },
-  notification_sent: { label: '通知已发送', color: 'default' },
-  agent_budget_exhausted: { label: 'Agent 预算耗尽', color: 'red' },
-  agent_run_unavailable: { label: 'Agent 暂不可用', color: 'red' },
-  agent_outcome_missing: { label: '智能体未提交结论', color: 'orange' },
-};
-
-const statusLabelMap: Record<string, string> = {
-  investigating: '排查中',
-  waiting_info: '待补充',
-  waiting_tech_assist: '待技术协助',
-  confirmed_issue: '已确认问题',
-  answered: '已答复',
-  escalated: '已转人工',
-  human_handling: '人工处理中',
-  closed: '已关闭',
-};
-
 const closeOutcomes = [
   { value: 'resolved', label: '已解决' },
   { value: 'unresolved', label: '未解决' },
   { value: 'duplicate', label: '重复工单' },
   { value: 'invalid', label: '无需处理' },
 ];
-
-const resolutionLabels: Record<string, string> = {
-  ...Object.fromEntries(closeOutcomes.map(({ value, label }) => [value, label])),
-  fixed: '已修复',
-  manual: '人工关闭',
-  reporter_confirmed: '提问人已确认解决',
-  auto_closed: '已答复后自动归档',
-  waiting_info_timeout: '未解决 · 等待补充超时',
-};
-
-const statusReasonMap: Record<string, string> = {
-  dingtalk_dispatcher_created: '钉钉调度建单',
-  'ticket created': '创建工单',
-  auto_closed: '超时自动关闭',
-};
-
-function formatTimelineTime(value?: string): string {
-  if (!value) return '';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleString('zh-CN', {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  });
-}
-
-function summarizeTimelinePayload(type: string, raw: unknown): string | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const p = raw as Record<string, unknown>;
-  if (type === 'status_changed' && typeof p.to === 'string') {
-    const toLabel = statusLabelMap[p.to] ?? p.to;
-    const rawReason = typeof p.reason === 'string' ? p.reason : '';
-    const reasonLabel = rawReason ? (statusReasonMap[rawReason] ?? rawReason) : '';
-    if (p.action === 'return_to_ai' && p.human_collaboration && typeof p.human_collaboration === 'object') {
-      const materials = p.human_collaboration as { posts?: number; attachments?: number };
-      return `智能体继续处理 · 人工期间补充 ${materials.posts ?? 0} 条，附件 ${materials.attachments ?? 0} 个`;
-    }
-    if (p.action === 'close' && typeof p.resolution === 'string') {
-      return `已关闭 · ${resolutionLabels[p.resolution] ?? p.resolution}`;
-    }
-    return `状态变更为 ${toLabel}${reasonLabel ? ` · ${reasonLabel}` : ''}`;
-  }
-  if (type === 'im_message' && typeof p.text === 'string') {
-    const sender = typeof p.sender_name === 'string' && p.sender_name ? `${p.sender_name}: ` : '';
-    return `${sender}${p.text}`;
-  }
-  if (type === 'human_relay_sent' && typeof p.content === 'string') {
-    return `代发回复：${p.content}`;
-  }
-  if (type === 'tech_assist_requested' && Array.isArray(p.questions) && p.questions.length > 0) {
-    return String(p.questions[0]);
-  }
-  if (type === 'tech_assist_replied') {
-    const text = typeof p.content_md === 'string' ? p.content_md.trim() : '';
-    const fileCount = Array.isArray(p.files) ? p.files.length : 0;
-    return text || (fileCount > 0 ? `补充了 ${fileCount} 个附件` : null);
-  }
-  if ((type === 'agent_budget_exhausted' || type === 'agent_outcome_missing') && typeof p.message === 'string') {
-    return p.message;
-  }
-  return null;
-}
 
 export function TicketDetailPage() {
   const { id = '' } = useParams();
@@ -300,7 +201,7 @@ export function TicketDetailPage() {
 
   const aiConclusion = ticket.ai_conclusion;
   const hasAIConclusion = Boolean(aiConclusion?.evidence?.length && (aiConclusion.summary?.trim() || aiConclusion.user_advice?.trim()));
-  const outcomeLabel = ticket.resolution ? (resolutionLabels[ticket.resolution] ?? ticket.resolution)
+  const outcomeLabel = ticket.resolution ? resolutionLabel(ticket.resolution)
     : ticket.status === 'confirmed_issue' ? '已确认问题，待修复' : '';
   const showOutcomeDialog = (mode: 'close' | 'edit') => {
     outcomeForm.setFieldsValue({ resolution: undefined, human_conclusion_md: ticket.human_conclusion_md ?? '' });
@@ -675,51 +576,7 @@ export function TicketDetailPage() {
                       timelineItems.length === 0 ? (
                         <Typography.Text type="secondary">暂无时间线记录</Typography.Text>
                       ) : (
-                        <Timeline
-                          items={timelineItems.map((ev) => {
-                            const summaryText = summarizeTimelinePayload(ev.type, ev.payload);
-                            const meta = timelineEventMeta[ev.type] ?? { label: ev.type, color: 'geekblue' };
-                            const timeText = formatTimelineTime(ev.created_at);
-                            return {
-                              children: (
-                                <div>
-                                  <div
-                                    style={{
-                                      display: 'flex',
-                                      justifyContent: 'space-between',
-                                      alignItems: 'center',
-                                      flexWrap: 'wrap',
-                                      gap: 6,
-                                    }}
-                                  >
-                                    <Space wrap size={6}>
-                                      <Tag color={meta.color} style={{ marginInlineEnd: 0 }}>
-                                        {meta.label}
-                                      </Tag>
-                                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                                        {ev.actor}
-                                      </Typography.Text>
-                                    </Space>
-                                    {timeText && (
-                                      <Typography.Text
-                                        type="secondary"
-                                        style={{ fontSize: 12, fontVariantNumeric: 'tabular-nums' }}
-                                      >
-                                        {timeText}
-                                      </Typography.Text>
-                                    )}
-                                  </div>
-                                  {summaryText && (
-                                    <Typography.Paragraph style={{ margin: '6px 0 4px', fontSize: 13 }}>
-                                      {summaryText}
-                                    </Typography.Paragraph>
-                                  )}
-                                  <pre className="mendora-json-pre">{JSON.stringify(ev.payload, null, 2)}</pre>
-                                </div>
-                              ),
-                            };
-                          })}
-                        />
+                        <TicketTimeline events={timelineItems} />
                       ),
                   },
                   {
@@ -794,10 +651,7 @@ export function TicketDetailPage() {
             )}
             </Card>
             <Card title="模型消耗">
-              <ModelUsagePanel
-                ticketId={id}
-                footnote="只统计这张工单的工单 Agent。调度 Agent 的消耗记在系统设置的模型用量里，不记在工单上。"
-              />
+              <ModelUsagePanel ticketId={id} />
             </Card>
           </Space>
         </Col>

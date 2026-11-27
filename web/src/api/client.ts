@@ -4,6 +4,7 @@ import type {
   AgentRuntimeSnapshot,
   AgentMemoryPayload,
   AgentRole,
+  QARecord,
   AgentRun,
   AuthSource,
   DingTalkBotStatusResponse,
@@ -117,6 +118,9 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ commit }),
     }),
+
+  listQARecords: (projectId: string, page: number) =>
+    request<{ items: QARecord[]; has_more: boolean }>(`/api/v1/projects/${projectId}/qa-records?page=${page}`),
 
   // Tickets
   listTickets: (params?: { project_id?: string; status?: string; mode?: string; issue_kind?: string; q?: string }) => {

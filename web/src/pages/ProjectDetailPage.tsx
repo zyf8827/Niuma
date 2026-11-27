@@ -32,6 +32,7 @@ import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { api } from '../api/client';
 import { CodeEditor } from '../components/CodeEditor';
+import { ProjectQARecords } from '../components/ProjectQARecords';
 import { ProjectReposPanel } from '../components/ProjectReposPanel';
 import { HandlingModeTag, IssueKindTag, PriorityTag, TicketStatusTag, priorityLevels } from '../components/TicketBadges';
 import { ProjectKBPanel } from '../components/kb/ProjectKBPanel';
@@ -45,6 +46,7 @@ const ROLE_LABELS: Record<AgentRole, string> = {
   curator: '总结 Agent',
   memory_reflect: '记忆反思',
   kb_migrator: '知识库导入',
+  qa: '问答 Agent',
 };
 
 function AgentSectionTitle({ title, hint }: { title: string; hint?: string }) {
@@ -303,7 +305,8 @@ export function ProjectDetailPage() {
                   <Table<Ticket>
                     size="small"
                     rowKey="id"
-                    scroll={{ x: 'max-content' }}
+                    tableLayout="fixed"
+                    scroll={{ x: 720 }}
                     loading={ticketsLoading}
                     dataSource={ticketsData?.items ?? []}
                     onRow={(record) => ({
@@ -311,17 +314,22 @@ export function ProjectDetailPage() {
                       style: { cursor: 'pointer' },
                     })}
                     columns={[
-                      { title: '编号', dataIndex: 'number', width: 110, render: (v: string) => <Typography.Text strong>{v}</Typography.Text> },
-                      { title: '标题', dataIndex: 'title' },
-                      { title: '状态', dataIndex: 'status', width: 120, render: (s) => <TicketStatusTag status={s} /> },
-                      { title: '模式', dataIndex: 'handling_mode', width: 100, render: (m) => <HandlingModeTag mode={m} /> },
-                      { title: '类型', dataIndex: 'issue_kind', width: 100, render: (k) => <IssueKindTag kind={k} /> },
-                      { title: '优先级', dataIndex: 'priority', width: 90, render: (v: string) => <PriorityTag priority={v} /> },
-                      { title: '上报人', dataIndex: 'reporter_name', width: 130, render: (v: string) => v || '-' },
+                      { title: '编号', dataIndex: 'number', width: 100, ellipsis: true, render: (v: string) => <Typography.Text strong>{v}</Typography.Text> },
+                      { title: '标题', dataIndex: 'title', ellipsis: true },
+                      { title: '状态', dataIndex: 'status', width: 110, render: (s) => <TicketStatusTag status={s} /> },
+                      { title: '模式', dataIndex: 'handling_mode', width: 92, render: (m) => <HandlingModeTag mode={m} /> },
+                      { title: '类型', dataIndex: 'issue_kind', width: 84, render: (k) => <IssueKindTag kind={k} /> },
+                      { title: '优先级', dataIndex: 'priority', width: 80, render: (v: string) => <PriorityTag priority={v} /> },
+                      { title: '上报人', dataIndex: 'reporter_name', width: 110, ellipsis: true, render: (v: string) => v || '-' },
                     ]}
                   />
                 </Space>
               ),
+            },
+            {
+              key: 'qa',
+              label: '问答记录',
+              children: <ProjectQARecords key={projectId} projectId={projectId} active={activeTab === 'qa'} />,
             },
             {
               key: 'runtime',
@@ -489,17 +497,6 @@ export function ProjectDetailPage() {
                                 <Col xs={24} sm={12} md={8}>
                                   <Form.Item name={['correlation', 'file_lead_window_minutes']} label="文件邻近归属窗 (分钟)" extra="尚未实现，保存后不会改变归属">
                                     <InputNumber min={1} max={60} style={{ width: '100%' }} />
-                                  </Form.Item>
-                                </Col>
-                                <AgentSectionTitle title="知识库快速答复" hint="能力还没做。这两项可以保存，目前不会生效。" />
-                                <Col xs={24} sm={12} md={8}>
-                                  <Form.Item name={['dispatcher', 'allow_quick_answer']} label="允许知识库快速答复" valuePropName="checked">
-                                    <Switch />
-                                  </Form.Item>
-                                </Col>
-                                <Col xs={24} sm={12} md={8}>
-                                  <Form.Item name={['dispatcher', 'quick_answer_min_score']} label="快速答复最低命中分">
-                                    <InputNumber min={0.5} max={1} step={0.05} style={{ width: '100%' }} />
                                   </Form.Item>
                                 </Col>
                                 <Col span={24}>
@@ -689,7 +686,7 @@ export function ProjectDetailPage() {
                                     <Select options={optionsForKind('llm', false, '继承项目默认')} />
                                   </Form.Item>
                                 </Col>
-                                <AgentSectionTitle title="角色记忆" hint="打开后每 24 小时更新调度、工单、总结三个角色的 Learned 区块。不读取下面的 Cron。" />
+                                <AgentSectionTitle title="角色记忆" hint="打开后每 24 小时更新调度、问答、工单和总结角色的 Learned 区块。不读取下面的 Cron。" />
                                 <Col xs={24} sm={12} lg={6}>
                                   <Form.Item name={['memory', 'auto_reflect_enabled']} label="启用自动记忆反思" valuePropName="checked">
                                     <Switch />
@@ -755,7 +752,7 @@ export function ProjectDetailPage() {
                           value={memRole}
                           onChange={setMemRole}
                           style={{ width: 200 }}
-                          options={(['dispatcher', 'ticket', 'curator'] as AgentRole[]).map((r) => ({
+                          options={(['dispatcher', 'qa', 'ticket', 'curator'] as AgentRole[]).map((r) => ({
                             value: r,
                             label: ROLE_LABELS[r],
                           }))}

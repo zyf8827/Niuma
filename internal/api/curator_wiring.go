@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -143,6 +144,12 @@ func (s *Server) ReflectAllProjectMemories(ctx context.Context) error {
 		if err != nil || strings.TrimSpace(llmCfg.Providers[resolved.Profile.Provider].APIKey) == "" {
 			continue
 		}
+		c := curator.New(s.store, s.kb, s.mem, s.llmGateway(llmCfg))
+		qaCtx, cancelQA := context.WithTimeout(ctx, 2*time.Minute)
+		if _, err := c.ReflectRoleMemory(qaCtx, prj, domain.AgentRoleQA, nil, resolved.ProfileName); err != nil && !errors.Is(err, store.ErrNotFound) {
+			s.logger.Warn("scheduled QA memory reflection failed", "project_id", prj.ID, "error", err)
+		}
+		cancelQA()
 		samples, err := s.store.ListTickets(ctx, store.TicketFilter{ProjectID: prj.ID})
 		if err != nil || len(samples) == 0 {
 			continue
@@ -150,7 +157,6 @@ func (s *Server) ReflectAllProjectMemories(ctx context.Context) error {
 		if len(samples) > 20 {
 			samples = samples[:20]
 		}
-		c := curator.New(s.store, s.kb, s.mem, s.llmGateway(llmCfg))
 		for _, role := range []domain.AgentRole{domain.AgentRoleDispatcher, domain.AgentRoleTicket, domain.AgentRoleCurator} {
 			rCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 			if _, err := c.ReflectRoleMemory(rCtx, prj, role, samples, resolved.ProfileName); err != nil {

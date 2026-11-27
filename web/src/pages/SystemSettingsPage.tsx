@@ -606,13 +606,14 @@ export function SystemSettingsPage() {
                       <Table
                         size="small"
                         pagination={false}
-                        scroll={{ x: 'max-content' }}
+                        tableLayout="fixed"
+                        scroll={{ x: 900 }}
                         rowKey={(_, i) => String(i)}
                         dataSource={providers}
                         columns={[
                           {
                             title: '标识',
-                            width: 120,
+                            width: 104,
                             render: (_, r, i) => (
                               <Input
                                 value={r.key}
@@ -622,7 +623,7 @@ export function SystemSettingsPage() {
                           },
                           {
                             title: '显示名称',
-                            width: 170,
+                            width: 150,
                             render: (_, r, i) => (
                               <Input
                                 value={r.name}
@@ -642,7 +643,7 @@ export function SystemSettingsPage() {
                           },
                           {
                             title: '环境变量名',
-                            width: 170,
+                            width: 150,
                             render: (_, r, i) => (
                               <Input
                                 value={r.api_key_env}
@@ -653,22 +654,27 @@ export function SystemSettingsPage() {
                           },
                           {
                             title: 'API Key（可选直填）',
-                            width: 220,
+                            width: 248,
                             render: (_, r, i) => (
                               <Space size={4} style={{ width: '100%' }}>
                                 <Input.Password
                                   autoComplete="new-password"
                                   value={r.api_key}
-                                  placeholder={r.has_api_key ? '已配置（留空保持不变）' : '留空则读取环境变量'}
+                                  placeholder={r.has_api_key ? '留空保持不变' : '留空则读取环境变量'}
                                   onChange={(e) => setProviders((arr) => arr.map((x, idx) => (idx === i ? { ...x, api_key: e.target.value } : x)))}
                                 />
-                                {r.has_api_key && <Tag color="green">已配置</Tag>}
+                                {r.has_api_key && (
+                                  <Tag color="green" style={{ marginInlineEnd: 0 }}>
+                                    已配置
+                                  </Tag>
+                                )}
                               </Space>
                             ),
                           },
                           {
                             title: '操作',
-                            width: 60,
+                            width: 48,
+                            fixed: 'right',
                             render: (_, __, i) => (
                               <Button
                                 danger
@@ -707,30 +713,48 @@ export function SystemSettingsPage() {
                         <Table
                           size="small"
                           pagination={false}
-                          scroll={{ x: 'max-content' }}
+                          tableLayout="fixed"
+                          scroll={{ x: 900 }}
                           locale={{ emptyText: `暂未配置${currentKindMeta.label}` }}
                           rowKey={(item) => String(item.idx)}
                           dataSource={indexedProfiles}
                           columns={[
                             {
                               title: '配置名',
-                              width: 150,
-                              render: (_, { row }) => <Typography.Text strong>{row.key}</Typography.Text>,
+                              width: 140,
+                              render: (_, { row }) => (
+                                <Typography.Text strong ellipsis={{ tooltip: row.key }} style={{ maxWidth: '100%' }}>
+                                  {row.key}
+                                </Typography.Text>
+                              ),
                             },
                             {
                               title: '供应商',
-                              width: 180,
+                              width: 170,
                               render: (_, { row }) => {
                                 const pr = providers.find((p) => p.key === row.provider);
-                                return pr?.name ? `${pr.name} (${pr.key})` : row.provider;
+                                const label = pr?.name ? `${pr.name} (${pr.key})` : row.provider;
+                                return (
+                                  <Typography.Text ellipsis={{ tooltip: label }} style={{ maxWidth: '100%' }}>
+                                    {label}
+                                  </Typography.Text>
+                                );
                               },
                             },
                             {
                               title: '模型 ID',
-                              render: (_, { row }) => <code>{row.model || '-'}</code>,
+                              render: (_, { row }) => {
+                                const model = row.model || '-';
+                                return (
+                                  <Typography.Text code ellipsis={{ tooltip: model }} style={{ maxWidth: '100%' }}>
+                                    {model}
+                                  </Typography.Text>
+                                );
+                              },
                             },
                             {
                               title: '规格与请求参数',
+                              width: 230,
                               render: (_, { row }) => {
                                 const paramCount = row.params ? Object.keys(row.params).length : 0;
                                 return (
@@ -749,7 +773,8 @@ export function SystemSettingsPage() {
                             },
                             {
                               title: '操作',
-                              width: 210,
+                              width: 216,
+                              fixed: 'right',
                               render: (_, { row, idx }) => (
                                 <Space size={4}>
                                   <Button
@@ -1038,13 +1063,7 @@ export function SystemSettingsPage() {
                 label: '接入与通知',
                 children: (
                   <Space direction="vertical" size={12} style={{ width: '100%' }}>
-                    <Alert
-                      type="info"
-                      showIcon
-                      message="企业内部应用机器人已改为按项目独立绑定"
-                      description="请前往「项目 → 选择具体项目 → 钉钉接入」配置每个项目的专属机器人（AppKey / AppSecret，支持 Stream 长连接与 HTTP 回调），以确保不同项目的群聊与 1 对 1 单聊任务严格隔离、回复不串线。"
-                    />
-                    <Typography.Title level={5} style={{ marginTop: 4 }}>
+                    <Typography.Title level={5} style={{ marginTop: 0 }}>
                       IM 与附件
                     </Typography.Title>
                     <Row gutter={16}>

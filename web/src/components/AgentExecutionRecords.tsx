@@ -10,6 +10,7 @@ import {
 } from '@ant-design/icons';
 import { Button, Segmented, Space, Tag, Typography } from 'antd';
 import { useEffect, useMemo, useState } from 'react';
+import { cacheHitPercent } from '../format';
 import type { AgentEvent, AgentRun } from '../types/domain';
 
 interface AgentExecutionRecordsProps {
@@ -189,10 +190,8 @@ function summarizeEvent(ev: AgentEvent): {
       const tin = typeof p.tokens_in === 'number' ? p.tokens_in : null;
       const cachedIn = typeof p.cached_tokens_in === 'number' ? p.cached_tokens_in : 0;
       const tout = typeof p.tokens_out === 'number' ? p.tokens_out : null;
-      const cachePart =
-        tin != null && tin > 0 && cachedIn > 0
-          ? `(缓存${Math.min(100, (cachedIn / tin) * 100).toFixed(0)}%)`
-          : '';
+      const hit = tin != null ? cacheHitPercent(cachedIn, tin) : null;
+      const cachePart = hit ? `(缓存${hit})` : '';
       const tokenPart = tin != null && tout != null ? `↑${tin.toLocaleString()}${cachePart} ↓${tout.toLocaleString()}` : '';
       const content = typeof p.content === 'string' ? p.content.trim() : '';
       const actionPart = toolCalls > 0 ? `调用 ${toolCalls} 个工具` : finish === 'stop' ? '文本答复' : finish;

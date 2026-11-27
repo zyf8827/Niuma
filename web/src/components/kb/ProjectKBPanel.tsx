@@ -621,8 +621,8 @@ export function ProjectKBPanel({ projectId }: { projectId: string }) {
         vertical
         gap={12}
         style={{
-          width: 300,
-          flex: '0 0 300px',
+          width: 'clamp(240px, 26vw, 300px)',
+          flex: '0 0 auto',
           minHeight: 560,
           padding: 12,
           border: '1px solid #f0f0f0',
@@ -760,7 +760,8 @@ export function ProjectKBPanel({ projectId }: { projectId: string }) {
       >
         <Flex vertical gap={8} style={{ padding: 12, borderBottom: '1px solid #f0f0f0' }}>
           <Flex justify="space-between" align="flex-start" gap={12} wrap="wrap">
-            <Flex vertical gap={4} style={{ minWidth: 0, flex: 1 }}>
+            {/* A real flex-basis makes the toolbar wrap below the title on narrow screens instead of crushing it. */}
+            <Flex vertical gap={4} style={{ minWidth: 0, flex: '1 1 240px' }}>
               <Typography.Text strong ellipsis>
                 {selectedPath ? docTitle || selectedPath : '未选择文档'}
               </Typography.Text>

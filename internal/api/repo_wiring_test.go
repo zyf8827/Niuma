@@ -191,3 +191,103 @@ func TestRepoWiring_SnapshotWorktreeGuideAndCodeEvidence(t *testing.T) {
 		t.Fatalf("expected ticket answered with code evidence, got %+v", updated)
 	}
 }
+
+func TestRepoWiring_SyncRecordsTimeAndRedactedError(t *testing.T) {
+	ctx := t.Context()
+	st := store.NewMemoryStore()
+	prj := &domain.Project{ID: "prj_sync", Key: "SYN", Name: "同步测试", Status: "active"}
+	if err := st.CreateProject(ctx, prj); err != nil {
+		t.Fatal(err)
+	}
+	hash, err := auth.HashPassword("testpass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	user := &domain.User{ID: "admin", Username: "admin", DisplayName: "Admin", PasswordHash: hash, Role: domain.RoleSuperAdmin, Active: true}
+	if err := st.CreateUser(ctx, user); err != nil {
+		t.Fatal(err)
+	}
+
+	sysCfg := config.Default()
+	sysCfg.Storage.DataDir = t.TempDir()
+	authSvc := auth.NewService(st)
+	_, token, err := authSvc.Login(ctx, user.Username, "testpass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kb := builtin.NewService(sysCfg.Storage.DataDir)
+	s := NewServer(sysCfg, st, authSvc, nil, kb, nil, slog.Default())
+	router := s.Router()
+
+	createRepo := func(name, url string) *domain.ProjectRepo {
+		t.Helper()
+		payload, err := json.Marshal(map[string]string{"name": name, "url": url, "prod_branch": "main"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+prj.ID+"/repos", bytes.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(&http.Cookie{Name: auth.CookieName, Value: token})
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		if w.Code != http.StatusCreated {
+			t.Fatalf("create repo %s failed: %d %s", name, w.Code, w.Body)
+		}
+		var created domain.ProjectRepo
+		if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil {
+			t.Fatal(err)
+		}
+		if created.LastSyncedAt != nil || created.LastSyncError != "" {
+			t.Fatalf("new repo already carries sync state: %+v", created)
+		}
+		return &created
+	}
+	waitSync := func(repoID string, done func(*domain.ProjectRepo) bool) *domain.ProjectRepo {
+		t.Helper()
+		until := time.Now().Add(10 * time.Second)
+		for {
+			r, err := st.GetProjectRepo(ctx, prj.ID, repoID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if done(r) {
+				return r
+			}
+			if time.Now().After(until) {
+				t.Fatalf("sync outcome of repo %s was not recorded: %+v", repoID, r)
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+	}
+
+	before := time.Now()
+	syncedRepo := createRepo("backend", initTestGitRepo(t))
+	synced := waitSync(syncedRepo.ID, func(r *domain.ProjectRepo) bool { return r.LastSyncedAt != nil })
+	if synced.LastSyncError != "" || synced.LastSyncedAt.Before(before) {
+		t.Fatalf("successful sync = %+v, want a time after %s and no error", synced, before)
+	}
+
+	missingURL := filepath.Join(t.TempDir(), "missing-backend.git")
+	failedRepo := createRepo("unreachable", missingURL)
+	failed := waitSync(failedRepo.ID, func(r *domain.ProjectRepo) bool { return r.LastSyncError != "" })
+	if failed.LastSyncedAt != nil {
+		t.Fatalf("failed sync recorded a time: %+v", failed)
+	}
+	if strings.Contains(failed.LastSyncError, missingURL) {
+		t.Fatalf("stored sync error exposes the remote: %q", failed.LastSyncError)
+	}
+
+	listReq := httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+prj.ID+"/repos", nil)
+	listReq.AddCookie(&http.Cookie{Name: auth.CookieName, Value: token})
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, listReq)
+	var list struct {
+		Items []domain.ProjectRepo `json:"items"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil {
+		t.Fatalf("decode repo list %s: %v", w.Body, err)
+	}
+	if len(list.Items) != 2 || list.Items[0].LastSyncedAt == nil || list.Items[0].LastSyncError != "" || list.Items[1].LastSyncedAt != nil || list.Items[1].LastSyncError == "" {
+		t.Fatalf("repo list lost sync state: %+v", list.Items)
+	}
+}

@@ -201,6 +201,33 @@ func TestDingTalkWiring_CallbackDispatcherCorrelationSilenceAndRelay(t *testing.
 	}
 	createdTicketID = createdTickets[0].ID
 
+	pageURL := s.publicTicketURL(createdTicketID)
+	apiPath := "/api/v1" + strings.TrimPrefix(pageURL, sysCfg.Server.PublicBaseURL)
+	publicGET := func(path string, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		if response.Code != status {
+			t.Fatalf("ticket response got %d, want %d", response.Code, status)
+		}
+		return response
+	}
+	publicResponse := publicGET(apiPath, http.StatusOK)
+	var publicFields map[string]json.RawMessage
+	if err := json.Unmarshal(publicResponse.Body.Bytes(), &publicFields); err != nil {
+		t.Fatal(err)
+	}
+	if len(publicFields) != 6 || string(publicFields["title"]) != `"登录页面报 500"` ||
+		string(publicFields["status"]) != `"investigating"` || publicResponse.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("unexpected public payload: %s", publicResponse.Body)
+	}
+	publicGET(apiPath[:strings.LastIndex(apiPath, "/")+1]+strings.Repeat("A", 43), http.StatusNotFound)
+	publicGET("/api/v1/tickets/"+createdTicketID, http.StatusUnauthorized)
+	key, err := loadTicketLinkKey(sysCfg.Storage.DataDir)
+	if err != nil || !strings.HasSuffix(pageURL, "/"+ticketLinkSignature(key, createdTicketID)) {
+		t.Fatal("ticket link signature did not survive a key reload")
+	}
+
 	// 2. Duplicate push/pull of the same msg_1 is deduplicated and creates no second ticket.
 	actionDup, _, err := s.ProcessDingTalkMessage(ctx, prj.ID, channel.InboundMessage{
 		Channel: "dingtalk", ConvPlatformID: "cid_dt_1", ConvType: channel.ConvGroup,
@@ -225,6 +252,11 @@ func TestDingTalkWiring_CallbackDispatcherCorrelationSilenceAndRelay(t *testing.
 	// 4. Ticket agent runs and sends conclusion ActionCard back to DingTalk sessionWebhook.
 	if err := s.ProcessTicketAgentEvent(context.Background()); err != nil {
 		t.Fatal(err)
+	}
+	if body := publicGET(apiPath, http.StatusOK).Body.String(); !strings.Contains(body, `"status":"answered"`) ||
+		!strings.Contains(body, `"user_advice":"请清除浏览器缓存后重新登录。"`) ||
+		strings.Contains(body, "缓存导致登录失败") || strings.Contains(body, kbPath) {
+		t.Fatalf("unexpected public conclusion: %s", body)
 	}
 
 	// 5. Takeover to human mode -> AI outbound is silenced, but manual relay succeeds.
@@ -254,6 +286,24 @@ func TestDingTalkWiring_CallbackDispatcherCorrelationSilenceAndRelay(t *testing.
 		t.Fatalf("relay-reply failed: %d %s", relayResp.Code, relayResp.Body)
 	}
 
+	conclusionReq := httptest.NewRequest(http.MethodPut, "/api/v1/tickets/"+createdTicketID+"/human-conclusion", strings.NewReader(`{"human_conclusion_md":"已确认，请重新连接设备。"}`))
+	conclusionReq.AddCookie(&http.Cookie{Name: auth.CookieName, Value: token})
+	conclusionResp := httptest.NewRecorder()
+	router.ServeHTTP(conclusionResp, conclusionReq)
+	if conclusionResp.Code != http.StatusOK {
+		t.Fatalf("save human conclusion failed: %d %s", conclusionResp.Code, conclusionResp.Body)
+	}
+	var publicAfterRelay publicTicket
+	if err := json.Unmarshal(publicGET(apiPath, http.StatusOK).Body.Bytes(), &publicAfterRelay); err != nil {
+		t.Fatal(err)
+	}
+	if publicAfterRelay.HumanConclusionMD != "已确认，请重新连接设备。" || publicAfterRelay.Status != domain.TicketStatusHumanHandling {
+		t.Fatalf("unexpected public human conclusion: %+v", publicAfterRelay)
+	}
+	if reply := publicAfterRelay.LatestReply; reply == nil || reply.Content != "工程师已介入，请稍候 5 分钟重试。" || reply.CreatedAt.IsZero() {
+		t.Fatalf("unexpected public reply: %+v", reply)
+	}
+
 	mu.Lock()
 	defer mu.Unlock()
 	// Expected outbound messages: 1) Dispatcher text ack, 2) Ticket conclusion ActionCard, 3) Manual relay Markdown.
@@ -263,6 +313,14 @@ func TestDingTalkWiring_CallbackDispatcherCorrelationSilenceAndRelay(t *testing.
 	if outbound[0]["msgtype"] != "text" || outbound[1]["msgtype"] != "actionCard" || outbound[2]["msgtype"] != "markdown" {
 		t.Fatalf("unexpected outbound msgtypes: %v, %v, %v", outbound[0]["msgtype"], outbound[1]["msgtype"], outbound[2]["msgtype"])
 	}
+	if ack := outbound[0]["text"].(map[string]any)["content"].(string); !strings.Contains(ack, pageURL) {
+		t.Fatal("DingTalk acknowledgment is missing the public ticket link")
+	}
+	cardButtons := outbound[1]["actionCard"].(map[string]any)["btns"].([]any)
+	if len(cardButtons) != 1 || cardButtons[0].(map[string]any)["actionURL"] != pageURL {
+		t.Fatal("DingTalk conclusion card must link to the public ticket page")
+	}
+
 }
 
 func TestDingTalkWiring_GroupBindingColdStartAntiLoopAndFallback(t *testing.T) {
@@ -1778,5 +1836,18 @@ esac
 	}
 	if !foundFile {
 		t.Fatalf("expected unmentioned Desktop.zip from re-pull loop to be silently merged into ticket events, got %+v", events)
+	}
+}
+
+func TestClaimDispatcher_QAFeedbackBypassesDebounce(t *testing.T) {
+	srv := &Server{}
+	sess := &dingtalkSession{}
+	cfg := domain.DispatcherConfig{DebounceSeconds: 8, DebounceMaxSeconds: 45}
+	msg := channel.InboundMessage{Text: "还是不行"}
+	if !srv.claimDispatcherRun(sess, "project", msg, "dingtalk.qa_feedback", cfg) {
+		t.Fatal("confirmed QA feedback should run without debounce")
+	}
+	if sess.burst.timer != nil {
+		t.Fatal("confirmed QA feedback should not arm a debounce timer")
 	}
 }

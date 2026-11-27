@@ -5,7 +5,7 @@ import "sync"
 // Change is a coarse notice that a status view should reload.
 // Agent step progress stays on the per-run event stream.
 type Change struct {
-	Kind      string `json:"kind"` // ticket | run | kb_import | refresh
+	Kind      string `json:"kind"` // ticket | run | usage | kb_import | refresh
 	ProjectID string `json:"project_id,omitempty"`
 	TicketID  string `json:"ticket_id,omitempty"`
 	RunID     string `json:"run_id,omitempty"`

@@ -49,6 +49,7 @@ type User struct {
 type AgentRole string
 
 const (
+	AgentRoleQA            AgentRole = "qa"
 	AgentRoleDispatcher    AgentRole = "dispatcher"
 	AgentRoleTicket        AgentRole = "ticket"
 	AgentRoleCurator       AgentRole = "curator"
@@ -89,6 +90,10 @@ type ProjectRepo struct {
 	HasSecret   bool         `json:"has_secret"`
 	CreatedAt   time.Time    `json:"created_at"`
 	UpdatedAt   time.Time    `json:"updated_at"`
+	// LastSyncedAt is when the local mirror last synchronized with this configuration.
+	LastSyncedAt *time.Time `json:"last_synced_at,omitempty"`
+	// LastSyncError is the redacted error of the newest sync attempt; empty once a sync succeeds.
+	LastSyncError string `json:"last_sync_error,omitempty"`
 }
 
 type ExternalSourceConfig struct {
@@ -180,13 +185,11 @@ type ProjectSandboxConfig struct {
 }
 
 type DispatcherConfig struct {
-	LookbackMinutes     int     `json:"lookback_minutes"`
-	LookbackMaxMessages int     `json:"lookback_max_messages"`
-	AllowQuickAnswer    bool    `json:"allow_quick_answer"`
-	QuickAnswerMinScore float64 `json:"quick_answer_min_score"`
-	MaxStepsPerRun      int     `json:"max_steps_per_run"`
-	MaxTokensPerRun     int     `json:"max_tokens_per_run"`
-	MaxSecondsPerRun    int     `json:"max_seconds_per_run"`
+	LookbackMinutes     int `json:"lookback_minutes"`
+	LookbackMaxMessages int `json:"lookback_max_messages"`
+	MaxStepsPerRun      int `json:"max_steps_per_run"`
+	MaxTokensPerRun     int `json:"max_tokens_per_run"`
+	MaxSecondsPerRun    int `json:"max_seconds_per_run"`
 	// DebounceSeconds is the quiet period before one dispatcher run. 0 runs immediately.
 	DebounceSeconds int `json:"debounce_seconds"`
 	// DebounceMaxSeconds caps how long a busy conversation waits before the run starts.
@@ -243,9 +246,6 @@ func (c DispatcherConfig) Resolved() DispatcherConfig {
 	if c.DebounceSeconds > 0 && c.DebounceMaxSeconds < c.DebounceSeconds {
 		c.DebounceMaxSeconds = c.DebounceSeconds
 	}
-	if c.QuickAnswerMinScore <= 0 {
-		c.QuickAnswerMinScore = def.QuickAnswerMinScore
-	}
 	return c
 }
 
@@ -253,8 +253,6 @@ func defaultDispatcherConfig() DispatcherConfig {
 	return DispatcherConfig{
 		LookbackMinutes:     60,
 		LookbackMaxMessages: 200,
-		AllowQuickAnswer:    true,
-		QuickAnswerMinScore: 0.85,
 		MaxStepsPerRun:      16,
 		MaxTokensPerRun:     200000,
 		MaxSecondsPerRun:    180,
@@ -383,6 +381,9 @@ type AgentMemoryReflectConfig struct {
 	MaxCharsPerRole    int    `json:"max_chars_per_role"`
 }
 
+// DefaultMemoryMaxCharsPerRole caps one role's MEMORY.md (counted in characters) when a project leaves the limit unset.
+const DefaultMemoryMaxCharsPerRole = 10000
+
 type ProjectNotifyPolicy struct {
 	TechAssistTimeoutMinutes int    `json:"tech_assist_timeout_minutes"`
 	TechAssistOnTimeout      string `json:"tech_assist_on_timeout"` // remind_only | escalate
@@ -419,7 +420,7 @@ func DefaultProjectAgentConfig() ProjectAgentConfig {
 		Memory: AgentMemoryReflectConfig{
 			AutoReflectEnabled: true,
 			ReflectCron:        "0 3 * * *",
-			MaxCharsPerRole:    4000,
+			MaxCharsPerRole:    DefaultMemoryMaxCharsPerRole,
 		},
 		NotifyPolicy: ProjectNotifyPolicy{
 			TechAssistTimeoutMinutes: 60,
@@ -604,6 +605,37 @@ type AgentRun struct {
 	TokensOut  int        `json:"tokens_out"`
 	StartedAt  time.Time  `json:"started_at"`
 	EndedAt    *time.Time `json:"ended_at,omitempty"`
+}
+
+type QAStatus string
+
+const (
+	QARunning     QAStatus = "running"
+	QAAnswered    QAStatus = "answered"
+	QAClarify     QAStatus = "clarify"
+	QANoAnswer    QAStatus = "no_answer"
+	QANeedsTicket QAStatus = "needs_ticket"
+)
+
+type QARecord struct {
+	ID                string    `json:"id"`
+	ProjectID         string    `json:"project_id"`
+	Question          string    `json:"question"`
+	Status            QAStatus  `json:"status"`
+	Conclusion        string    `json:"conclusion"`
+	TicketID          string    `json:"ticket_id,omitempty"`
+	TicketNumber      string    `json:"ticket_number,omitempty"`
+	TransferFailed    bool      `json:"transfer_failed,omitempty"`
+	TokensIn          int       `json:"tokens_in"`
+	CachedTokensIn    int       `json:"cached_tokens_in,omitempty"`
+	TokensOut         int       `json:"tokens_out"`
+	CreatedAt         time.Time `json:"created_at"`
+	ConversationID    string    `json:"-"`
+	SenderID          string    `json:"-"`
+	QuestionMessageID string    `json:"-"`
+	AnswerMessageID   string    `json:"-"`
+	ConversationInput string    `json:"-"`
+	Delivered         bool      `json:"-"`
 }
 
 // LLMCall is one successful chat completion. Ticket attribution is only set for the ticket agent.

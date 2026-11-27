@@ -308,7 +308,7 @@ func (p *PostgresStore) scanProject(row pgx.Row) (*domain.Project, error) {
 	return &prj, nil
 }
 
-const projectRepoColumns = `id, project_id, name, description, url, prod_branch, auth_type, username, secret, created_at, updated_at`
+const projectRepoColumns = `id, project_id, name, description, url, prod_branch, auth_type, username, secret, created_at, updated_at, last_synced_at, last_sync_error`
 
 func (p *PostgresStore) ListProjectRepos(ctx context.Context, projectID string) ([]*domain.ProjectRepo, error) {
 	rows, err := p.pool.Query(ctx, `SELECT `+projectRepoColumns+` FROM project_repos WHERE project_id=$1 ORDER BY created_at ASC`, projectID)
@@ -360,6 +360,25 @@ func (p *PostgresStore) UpdateProjectRepo(ctx context.Context, r *domain.Project
 	return nil
 }
 
+func (p *PostgresStore) RecordProjectRepoSync(ctx context.Context, projectID, repoID string, syncedAt time.Time, syncErr string) error {
+	var lastSyncedAt *time.Time
+	if !syncedAt.IsZero() {
+		lastSyncedAt = &syncedAt
+	}
+	tag, err := p.pool.Exec(ctx, `
+		UPDATE project_repos
+		SET last_synced_at=COALESCE($3, last_synced_at), last_sync_error=$4
+		WHERE project_id=$1 AND id=$2`,
+		projectID, repoID, lastSyncedAt, syncErr)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (p *PostgresStore) DeleteProjectRepo(ctx context.Context, projectID, repoID string) error {
 	tag, err := p.pool.Exec(ctx, `DELETE FROM project_repos WHERE project_id=$1 AND id=$2`, projectID, repoID)
 	if err != nil {
@@ -374,7 +393,7 @@ func (p *PostgresStore) DeleteProjectRepo(ctx context.Context, projectID, repoID
 func (p *PostgresStore) scanProjectRepo(row pgx.Row) (*domain.ProjectRepo, error) {
 	var r domain.ProjectRepo
 	var authType string
-	if err := row.Scan(&r.ID, &r.ProjectID, &r.Name, &r.Description, &r.URL, &r.ProdBranch, &authType, &r.Username, &r.Secret, &r.CreatedAt, &r.UpdatedAt); err != nil {
+	if err := row.Scan(&r.ID, &r.ProjectID, &r.Name, &r.Description, &r.URL, &r.ProdBranch, &authType, &r.Username, &r.Secret, &r.CreatedAt, &r.UpdatedAt, &r.LastSyncedAt, &r.LastSyncError); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -817,39 +836,118 @@ func (p *PostgresStore) scanKBImportJob(row pgx.Row) (*domain.KBImportJob, error
 	return &j, nil
 }
 
+// llmUsageSource is every usage record: each call, plus the runs recorded
+// before llm_calls, which carry tokens but no calls (shortcut).
+// Day is the Beijing calendar day.
+const llmUsageSource = `
+	SELECT (created_at AT TIME ZONE 'Asia/Shanghai')::date AS day, ticket_id, model, role, 1 AS calls,
+		tokens_in, cached_tokens_in, tokens_out
+	FROM llm_calls
+	UNION ALL
+	SELECT (r.started_at AT TIME ZONE 'Asia/Shanghai')::date, r.ticket_id, r.model, r.role, 0,
+		r.tokens_in, 0, r.tokens_out
+	FROM agent_runs r
+	WHERE (r.tokens_in <> 0 OR r.tokens_out <> 0)
+		AND NOT EXISTS (SELECT 1 FROM llm_calls c WHERE c.run_id = r.id)`
+
+const llmUsageColumns = `to_char(day, 'YYYY-MM-DD'), model, role, calls, tokens_in, cached_tokens_in, tokens_out`
+
+// llmUsageSumColumns is llmUsageColumns for rows that are still summed per day, model and role.
+const llmUsageSumColumns = `to_char(day, 'YYYY-MM-DD'), model, role, sum(calls), sum(tokens_in), sum(cached_tokens_in), sum(tokens_out)`
+
+// AppendLLMCall stores one call and adds it to both usage rollups in the same
+// transaction, so the rollups cannot drift from llm_calls.
 func (p *PostgresStore) AppendLLMCall(ctx context.Context, c *domain.LLMCall) error {
-	_, err := p.pool.Exec(ctx, `
-		INSERT INTO llm_calls (id, project_id, ticket_id, run_id, role, profile, model, tokens_in, cached_tokens_in, tokens_out, created_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
-		c.ID, c.ProjectID, c.TicketID, c.RunID, string(c.Role), c.Profile, c.Model, c.TokensIn, c.CachedTokensIn, c.TokensOut, c.CreatedAt)
+	tx, err := p.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
-	p.changes.emit(Change{Kind: "run", ProjectID: c.ProjectID, TicketID: c.TicketID, RunID: c.RunID})
-	return nil
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO llm_calls (id, project_id, ticket_id, run_id, role, profile, model, tokens_in, cached_tokens_in, tokens_out, created_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+		c.ID, c.ProjectID, c.TicketID, c.RunID, string(c.Role), c.Profile, c.Model, c.TokensIn, c.CachedTokensIn, c.TokensOut, c.CreatedAt); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO llm_usage_daily (day, role, model, calls, tokens_in, cached_tokens_in, tokens_out)
+		VALUES (($1::timestamptz AT TIME ZONE 'Asia/Shanghai')::date, $2, $3, 1, $4, $5, $6)
+		ON CONFLICT (day, role, model) DO UPDATE SET
+			calls = llm_usage_daily.calls + 1,
+			tokens_in = llm_usage_daily.tokens_in + EXCLUDED.tokens_in,
+			cached_tokens_in = llm_usage_daily.cached_tokens_in + EXCLUDED.cached_tokens_in,
+			tokens_out = llm_usage_daily.tokens_out + EXCLUDED.tokens_out`,
+		c.CreatedAt, string(c.Role), c.Model, c.TokensIn, c.CachedTokensIn, c.TokensOut); err != nil {
+		return err
+	}
+	if c.Role != domain.AgentRoleTicket || c.TicketID == "" {
+		return tx.Commit(ctx)
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO llm_usage_by_ticket (ticket_id, calls, tokens_in, cached_tokens_in, tokens_out)
+		VALUES ($1, 1, $2, $3, $4)
+		ON CONFLICT (ticket_id) DO UPDATE SET
+			calls = llm_usage_by_ticket.calls + 1,
+			tokens_in = llm_usage_by_ticket.tokens_in + EXCLUDED.tokens_in,
+			cached_tokens_in = llm_usage_by_ticket.cached_tokens_in + EXCLUDED.cached_tokens_in,
+			tokens_out = llm_usage_by_ticket.tokens_out + EXCLUDED.tokens_out`,
+		c.TicketID, c.TokensIn, c.CachedTokensIn, c.TokensOut); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
-// shortcut: every call is loaded to aggregate; switch to grouped queries when this table gets large.
-func (p *PostgresStore) ListLLMCalls(ctx context.Context) ([]*domain.LLMCall, error) {
-	rows, err := p.pool.Query(ctx, `
-		SELECT id, project_id, ticket_id, run_id, role, profile, model, tokens_in, cached_tokens_in, tokens_out, created_at
-		FROM llm_calls ORDER BY created_at ASC`)
+// SumLLMUsage reads the day rollup. A ticket report has no rollup to read and
+// sums that ticket's raw rows instead.
+func (p *PostgresStore) SumLLMUsage(ctx context.Context, f LLMUsageFilter) ([]LLMUsage, error) {
+	var rows pgx.Rows
+	var err error
+	if f.TicketID == "" {
+		rows, err = p.pool.Query(ctx, `SELECT `+llmUsageColumns+` FROM llm_usage_daily ORDER BY day, model, role`)
+	} else {
+		rows, err = p.pool.Query(ctx, `
+			SELECT `+llmUsageSumColumns+` FROM (`+llmUsageSource+`) u
+			WHERE ticket_id = $1 AND role = $2
+			GROUP BY day, model, role
+			ORDER BY day, model, role`, f.TicketID, domain.AgentRoleTicket)
+	}
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []*domain.LLMCall
+	var out []LLMUsage
 	for rows.Next() {
-		var c domain.LLMCall
-		var role string
-		if err := rows.Scan(&c.ID, &c.ProjectID, &c.TicketID, &c.RunID, &role, &c.Profile, &c.Model, &c.TokensIn, &c.CachedTokensIn, &c.TokensOut, &c.CreatedAt); err != nil {
+		var u LLMUsage
+		if err := rows.Scan(&u.Day, &u.Model, &u.Role, &u.Calls, &u.TokensIn, &u.CachedTokensIn, &u.TokensOut); err != nil {
 			return nil, err
 		}
-		c.Role = domain.AgentRole(role)
-		out = append(out, &c)
+		out = append(out, u)
 	}
 	return out, rows.Err()
 }
+
+func (p *PostgresStore) SumLLMUsageByTicket(ctx context.Context) ([]TicketLLMUsage, error) {
+	rows, err := p.pool.Query(ctx, `
+		SELECT ticket_id, calls, tokens_in, cached_tokens_in, tokens_out
+		FROM llm_usage_by_ticket ORDER BY ticket_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []TicketLLMUsage
+	for rows.Next() {
+		var u TicketLLMUsage
+		if err := rows.Scan(&u.TicketID, &u.Calls, &u.TokensIn, &u.CachedTokensIn, &u.TokensOut); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+// AppendLLMCall keeps llm_usage_daily and llm_usage_by_ticket in step with
+// llm_calls. Nothing recomputes them afterwards: usage figures are for
+// reference, and calls recorded before the rollups existed are not backfilled.
 
 func (p *PostgresStore) GetAgentRunProjectID(ctx context.Context, runID string) (string, error) {
 	var projectID string

@@ -27,6 +27,12 @@ export function useLiveUpdates() {
       if (!timer) timer = window.setTimeout(flush, 200);
     };
     const refresh = (change: LiveChange) => {
+      if (change.kind === 'usage') {
+        // A model call only moves the usage totals; nothing else has changed.
+        schedule(['model-usage']);
+        if (change.ticket_id) schedule(['ticket-model-usage', change.ticket_id]);
+        return;
+      }
       schedule(['agent-runtime']);
       schedule(['model-usage']);
       schedule(['tickets']);

@@ -73,7 +73,7 @@ func (s *Service) SyncMirror(ctx context.Context, projectKey string, cfg Config)
 		}
 		defer os.RemoveAll(staging)
 		if _, err := runGitWithEnv(ctx, "", env, "clone", "--mirror", "--", cfg.URL, staging); err != nil {
-			return "", fmt.Errorf("clone mirror %s: %s", cfg.Name, redactGitError(err, cfg))
+			return "", fmt.Errorf("clone mirror %s: %s", cfg.Name, RedactGitError(err, cfg))
 		}
 		if err := os.Rename(staging, mirror); err != nil {
 			return "", err
@@ -84,16 +84,17 @@ func (s *Service) SyncMirror(ctx context.Context, projectKey string, cfg Config)
 		// Mirror remote branches directly, including non-fast-forward updates, without pruning local snapshot refs.
 		if _, err := runGitWithEnv(ctx, mirror, env, "fetch", "--atomic", "--prune", "--", cfg.URL,
 			"+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*"); err != nil {
-			return "", fmt.Errorf("fetch mirror %s: %s", cfg.Name, redactGitError(err, cfg))
+			return "", fmt.Errorf("fetch mirror %s: %s", cfg.Name, RedactGitError(err, cfg))
 		}
 		if _, err := runGit(ctx, mirror, "remote", "set-url", "origin", cfg.URL); err != nil {
-			return "", fmt.Errorf("update mirror remote %s: %s", cfg.Name, redactGitError(err, cfg))
+			return "", fmt.Errorf("update mirror remote %s: %s", cfg.Name, RedactGitError(err, cfg))
 		}
 	}
 	return mirrorCommit(ctx, mirror, cfg.ProdBranch)
 }
 
-func redactGitError(err error, cfg Config) string {
+// RedactGitError strips the remote URL and credential from a git error so the text can be stored or shown.
+func RedactGitError(err error, cfg Config) string {
 	msg := strings.ReplaceAll(err.Error(), cfg.URL, "[remote]")
 	if cfg.Secret != "" {
 		msg = strings.ReplaceAll(msg, cfg.Secret, "[redacted]")

@@ -46,6 +46,7 @@ type Server struct {
 	repoSyncMu     sync.Mutex
 	cfgMu          sync.RWMutex
 	cfg            *config.Config
+	ticketLinkKey  func() ([]byte, error)
 	store          store.Store
 	auth           *auth.Service
 	mem            *memory.Manager
@@ -57,6 +58,7 @@ type Server struct {
 	mediaIndex     *media.MediaVectorIndex
 	sse            *SSEBroker
 	live           *LiveBroker
+	usageReloads   usageReloadLimiter
 	scheduler      ScheduleLookup
 	logger         *slog.Logger
 	ticketMu       sync.Mutex
@@ -73,6 +75,7 @@ func (s *Server) SetScheduler(sched ScheduleLookup) {
 func NewServer(cfg *config.Config, st store.Store, authSvc *auth.Service, mem *memory.Manager, kb *builtin.Service, sbx *sandbox.Manager, logger *slog.Logger) *Server {
 	srv := &Server{
 		cfg:            cfg,
+		ticketLinkKey:  sync.OnceValues(func() ([]byte, error) { return loadTicketLinkKey(cfg.Storage.DataDir) }),
 		store:          st,
 		auth:           authSvc,
 		mem:            mem,
@@ -104,6 +107,7 @@ func (s *Server) Router() http.Handler {
 	})
 
 	r.Route("/api/v1", func(r chi.Router) {
+		r.Get("/public/tickets/{id}/{signature}", s.handlePublicTicket)
 		r.Get("/auth/login-options", s.handleLoginOptions)
 		r.Post("/auth/login", s.handleLogin)
 		r.Post("/auth/logout", s.handleLogout)
@@ -155,6 +159,7 @@ func (s *Server) Router() http.Handler {
 
 			// Tickets
 			r.Get("/tickets", s.handleListTickets)
+			r.Get("/projects/{id}/qa-records", s.handleListQARecords)
 			r.Get("/projects/{id}/tickets", s.handleListProjectTickets)
 			r.Post("/projects/{id}/tickets", s.handleCreateTicket)
 			r.Get("/tickets/{id}", s.handleGetTicket)
@@ -198,6 +203,11 @@ func (s *Server) Router() http.Handler {
 	})
 
 	if spa := web.SPAHandler(); spa != nil {
+		r.Get("/public/tickets/*", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Referrer-Policy", "no-referrer")
+			w.Header().Set("X-Robots-Tag", "noindex")
+			spa.ServeHTTP(w, r)
+		})
 		r.NotFound(spa.ServeHTTP)
 	}
 
@@ -691,18 +701,25 @@ func (s *Server) handleTriggerMemoryReflect(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	samples, err := s.store.ListTickets(r.Context(), store.TicketFilter{ProjectID: p.ID})
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "无法读取工单样本")
-		return
-	}
-	if len(samples) == 0 {
-		writeErr(w, http.StatusConflict, "当前项目没有可供反思的工单")
-		return
+	var samples []*domain.Ticket
+	if role != domain.AgentRoleQA {
+		samples, err = s.store.ListTickets(r.Context(), store.TicketFilter{ProjectID: p.ID})
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "无法读取工单样本")
+			return
+		}
+		if len(samples) == 0 {
+			writeErr(w, http.StatusConflict, "当前项目没有可供反思的工单")
+			return
+		}
 	}
 	const maxSamples = 20
 	commit, err := curator.New(s.store, s.kb, s.mem, s.llmGateway(llmCfg)).
 		ReflectRoleMemory(r.Context(), p, role, samples[:min(len(samples), maxSamples)], resolved.ProfileName)
+	if errors.Is(err, store.ErrNotFound) && role == domain.AgentRoleQA {
+		writeErr(w, http.StatusConflict, "当前项目没有可供反思的问答记录")
+		return
+	}
 	if errors.Is(err, memory.ErrMemoryChanged) {
 		writeErr(w, http.StatusConflict, "反思期间记忆已被修改，请重试")
 		return

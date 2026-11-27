@@ -2,13 +2,16 @@ package builtin
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -25,7 +28,7 @@ var (
 
 type DocMeta struct {
 	ID         string   `yaml:"id" json:"id"`
-	Type       string   `yaml:"type" json:"type"`             // faq | runbook | known_issue | module | environment | glossary
+	Type       string   `yaml:"type" json:"type"` // faq | runbook | known_issue | module | environment | glossary
 	Title      string   `yaml:"title" json:"title"`
 	Tags       []string `yaml:"tags" json:"tags,omitempty"`
 	Modules    []string `yaml:"modules" json:"modules,omitempty"`
@@ -124,6 +127,10 @@ func ParseFrontmatter(content string) (DocMeta, string) {
 }
 
 func (s *Service) ListTree(projectKey string) ([]DocSummary, error) {
+	return s.listTree(context.Background(), projectKey, false)
+}
+
+func (s *Service) listTree(ctx context.Context, projectKey string, pathsOnly bool) ([]DocSummary, error) {
 	dir := s.repoDir(projectKey)
 	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
 		return []DocSummary{}, nil
@@ -131,6 +138,9 @@ func (s *Service) ListTree(projectKey string) ([]DocSummary, error) {
 	var out []DocSummary
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if d.IsDir() {
@@ -143,6 +153,12 @@ func (s *Service) ListTree(projectKey string) ([]DocSummary, error) {
 			return nil
 		}
 		rel, _ := filepath.Rel(dir, path)
+		if pathsOnly {
+			if d.Type().IsRegular() {
+				out = append(out, DocSummary{Path: filepath.ToSlash(rel)})
+			}
+			return nil
+		}
 		raw, rerr := os.ReadFile(path)
 		if rerr != nil {
 			return nil
@@ -175,6 +191,44 @@ func (s *Service) Read(projectKey, relPath string) (string, DocMeta, error) {
 	}
 	meta, _ := ParseFrontmatter(string(raw))
 	return string(raw), meta, nil
+}
+
+// ReadIMAnswer confines reads to the project and limits answers to active documents.
+func (s *Service) ReadIMAnswer(projectKey, relPath string) (DocMeta, string, error) {
+	_, clean, err := s.safeJoin(projectKey, relPath)
+	if err != nil || slices.Contains(strings.Split(clean, "/"), ".git") {
+		return DocMeta{}, "", ErrNotFound
+	}
+	root, err := os.OpenRoot(s.repoDir(projectKey))
+	if err != nil {
+		return DocMeta{}, "", err
+	}
+	defer root.Close()
+	if info, err := root.Lstat(clean); err != nil || !info.Mode().IsRegular() {
+		return DocMeta{}, "", ErrNotFound
+	}
+	file, err := root.Open(clean)
+	if err != nil {
+		return DocMeta{}, "", err
+	}
+	defer file.Close()
+	const maxBytes = 256 * 1024
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxBytes {
+		return DocMeta{}, "", ErrNotFound
+	}
+	raw, err := io.ReadAll(io.LimitReader(file, maxBytes+1))
+	if err != nil || len(raw) > maxBytes {
+		return DocMeta{}, "", ErrNotFound
+	}
+	meta, body := ParseFrontmatter(string(raw))
+	if meta.Status != "active" {
+		return DocMeta{}, "", ErrNotFound
+	}
+	if meta.Title == "" {
+		meta.Title = strings.TrimSuffix(filepath.Base(clean), ".md")
+	}
+	return meta, body, nil
 }
 
 func (s *Service) Write(projectKey, relPath, content, actor, reason string) (string, error) {
@@ -284,10 +338,18 @@ func (s *Service) History(projectKey string, limit int) ([]CommitEntry, error) {
 
 // Search performs hybrid lexical + CJK-bigram scoring with RRF fusion and confidence weighting.
 func (s *Service) Search(projectKey, query string, topK int, includeDeprecated bool) ([]SearchResult, error) {
+	return s.search(context.Background(), projectKey, query, topK, includeDeprecated, false)
+}
+
+func (s *Service) SearchIMAnswers(ctx context.Context, projectKey, query string, topK int) ([]SearchResult, error) {
+	return s.search(ctx, projectKey, query, topK, false, true)
+}
+
+func (s *Service) search(ctx context.Context, projectKey, query string, topK int, includeDeprecated, imOnly bool) ([]SearchResult, error) {
 	if topK <= 0 {
 		topK = 5
 	}
-	docs, err := s.ListTree(projectKey)
+	docs, err := s.listTree(ctx, projectKey, imOnly)
 	if err != nil {
 		return nil, err
 	}
@@ -303,14 +365,28 @@ func (s *Service) Search(projectKey, query string, topK int, includeDeprecated b
 	}
 	var pool []scored
 	for _, d := range docs {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if !includeDeprecated && d.Meta.Status == "deprecated" {
 			continue
 		}
-		raw, _, err := s.Read(projectKey, d.Path)
-		if err != nil {
-			continue
+		var meta DocMeta
+		var body string
+		if imOnly {
+			var err error
+			meta, body, err = s.ReadIMAnswer(projectKey, d.Path)
+			if err != nil {
+				continue
+			}
+			meta.Sources = nil
+		} else {
+			raw, _, err := s.Read(projectKey, d.Path)
+			if err != nil {
+				continue
+			}
+			meta, body = ParseFrontmatter(raw)
 		}
-		meta, body := ParseFrontmatter(raw)
 		headerText := strings.Join(append([]string{meta.Title, meta.Type}, append(meta.Tags, meta.Symptoms...)...), " ")
 		bodyTerms := termFreq(tokenize(body))
 		headTerms := termFreq(tokenize(headerText))
@@ -328,10 +404,13 @@ func (s *Service) Search(projectKey, query string, topK int, includeDeprecated b
 			continue
 		}
 		snippet := extractSnippet(body, query, 220)
+		if !imOnly {
+			meta.Title = d.Meta.Title
+		}
 		pool = append(pool, scored{
 			res: SearchResult{
 				Path:       d.Path,
-				Title:      d.Meta.Title,
+				Title:      meta.Title,
 				Type:       meta.Type,
 				Snippet:    snippet,
 				Confidence: meta.Confidence,

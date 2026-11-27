@@ -15,10 +15,7 @@ func (s *Server) publicBaseURL() string {
 	return config.EffectivePublicBaseURL(s.cfg.Server.Addr, s.cfg.Server.PublicBaseURL)
 }
 
-// appendPublicTicketLink adds a markdown ticket link when the public origin is set.
-// An empty origin leaves the message unchanged instead of emitting a relative path.
-func appendPublicTicketLink(md, publicBase, ticketID string) string {
-	url := config.PublicTicketURL(publicBase, ticketID)
+func appendPublicTicketLink(md, url string) string {
 	if url == "" || strings.Contains(md, url) {
 		return md
 	}

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -34,6 +35,8 @@ type MemoryStore struct {
 	tickets       map[string]*domain.Ticket
 	ticketSeq     map[string]int
 	ticketEvents  map[string][]*domain.TicketEvent
+	qaRecords     map[string]domain.QARecord
+	qaTickets     map[string]string
 	agentRuns     map[string]*domain.AgentRun
 	agentEvents   map[string][]*domain.AgentEvent
 	llmCalls      []*domain.LLMCall
@@ -54,6 +57,8 @@ func NewMemoryStore() *MemoryStore {
 		tickets:      make(map[string]*domain.Ticket),
 		ticketSeq:    make(map[string]int),
 		ticketEvents: make(map[string][]*domain.TicketEvent),
+		qaRecords:    make(map[string]domain.QARecord),
+		qaTickets:    make(map[string]string),
 		agentRuns:    make(map[string]*domain.AgentRun),
 		agentEvents:  make(map[string][]*domain.AgentEvent),
 		kbImportJobs: make(map[string]*domain.KBImportJob),
@@ -257,6 +262,23 @@ func (m *MemoryStore) UpdateProjectRepo(_ context.Context, r *domain.ProjectRepo
 	return nil
 }
 
+func (m *MemoryStore) RecordProjectRepoSync(_ context.Context, projectID, repoID string, syncedAt time.Time, syncErr string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	existing, ok := m.projectRepos[repoID]
+	if !ok || existing.ProjectID != projectID {
+		return ErrNotFound
+	}
+	cp := *existing
+	if !syncedAt.IsZero() {
+		at := syncedAt
+		cp.LastSyncedAt = &at
+	}
+	cp.LastSyncError = syncErr
+	m.projectRepos[repoID] = &cp
+	return nil
+}
+
 func (m *MemoryStore) DeleteProjectRepo(_ context.Context, projectID, repoID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -300,9 +322,22 @@ func cloneTicket(t *domain.Ticket) *domain.Ticket {
 
 func (m *MemoryStore) CreateTicket(_ context.Context, t *domain.Ticket, events ...*domain.TicketEvent) error {
 	m.mu.Lock()
+	var qaIDs []string
+	for _, event := range events {
+		if id := qaRunID(event); id != "" {
+			if m.qaTickets[id] != "" || slices.Contains(qaIDs, id) {
+				m.mu.Unlock()
+				return ErrConflict
+			}
+			qaIDs = append(qaIDs, id)
+		}
+	}
 	m.tickets[t.ID] = cloneTicket(t)
 	for _, event := range events {
 		m.appendTicketEvent(event)
+	}
+	for _, id := range qaIDs {
+		m.qaTickets[id] = t.ID
 	}
 	m.mu.Unlock()
 	m.changes.emit(Change{Kind: "ticket", ProjectID: t.ProjectID, TicketID: t.ID})
@@ -459,19 +494,120 @@ func (m *MemoryStore) AppendLLMCall(_ context.Context, c *domain.LLMCall) error 
 	cp := *c
 	m.llmCalls = append(m.llmCalls, &cp)
 	m.mu.Unlock()
-	m.changes.emit(Change{Kind: "run", ProjectID: c.ProjectID, TicketID: c.TicketID, RunID: c.RunID})
 	return nil
 }
 
-// shortcut: every call is loaded to aggregate; switch to grouped queries when this list gets large.
-func (m *MemoryStore) ListLLMCalls(_ context.Context) ([]*domain.LLMCall, error) {
+// usageKey is the finest bucket usage is summed into.
+type usageKey struct {
+	ticketID string
+	day      string
+	model    string
+	role     string
+}
+
+// beijing is fixed at UTC+8. Beijing has no daylight saving.
+var beijing = time.FixedZone("Asia/Shanghai", 8*60*60)
+
+func usageDay(at time.Time) string {
+	if at.IsZero() {
+		return ""
+	}
+	return at.In(beijing).Format("2006-01-02")
+}
+
+// sumLLMUsage sums every call, and every run without a recorded call, in one pass.
+// shortcut: usage is summed again on every read; Postgres keeps rollups.
+func (m *MemoryStore) sumLLMUsage() map[usageKey]*LLMUsage {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	out := make([]*domain.LLMCall, len(m.llmCalls))
-	for i, c := range m.llmCalls {
-		cp := *c
-		out[i] = &cp
+	// shortcut: runs recorded before llm_calls contribute tokens only, with zero calls.
+	covered := make(map[string]struct{}, len(m.agentRuns))
+	out := make(map[usageKey]*LLMUsage)
+	add := func(k usageKey, calls, in, cached, outTokens int64) {
+		u := out[k]
+		if u == nil {
+			u = &LLMUsage{}
+			out[k] = u
+		}
+		u.Calls += calls
+		u.TokensIn += in
+		u.CachedTokensIn += cached
+		u.TokensOut += outTokens
 	}
+	for _, c := range m.llmCalls {
+		if c == nil {
+			continue
+		}
+		if c.RunID != "" {
+			covered[c.RunID] = struct{}{}
+		}
+		add(usageKey{c.TicketID, usageDay(c.CreatedAt), c.Model, string(c.Role)}, 1, int64(c.TokensIn), int64(c.CachedTokensIn), int64(c.TokensOut))
+	}
+	for _, run := range m.agentRuns {
+		if run == nil {
+			continue
+		}
+		if _, ok := covered[run.ID]; ok {
+			continue
+		}
+		if run.TokensIn == 0 && run.TokensOut == 0 {
+			continue
+		}
+		add(usageKey{run.TicketID, usageDay(run.StartedAt), run.Model, string(run.Role)}, 0, int64(run.TokensIn), 0, int64(run.TokensOut))
+	}
+	return out
+}
+
+func (m *MemoryStore) SumLLMUsage(_ context.Context, f LLMUsageFilter) ([]LLMUsage, error) {
+	sums := make(map[usageKey]LLMUsage)
+	for k, u := range m.sumLLMUsage() {
+		if f.TicketID != "" && (k.ticketID != f.TicketID || k.role != string(domain.AgentRoleTicket)) {
+			continue
+		}
+		id := usageKey{day: k.day, model: k.model, role: k.role}
+		sum := sums[id]
+		sum.Day, sum.Model, sum.Role = k.day, k.model, k.role
+		sum.Calls += u.Calls
+		sum.TokensIn += u.TokensIn
+		sum.CachedTokensIn += u.CachedTokensIn
+		sum.TokensOut += u.TokensOut
+		sums[id] = sum
+	}
+	out := make([]LLMUsage, 0, len(sums))
+	for _, sum := range sums {
+		out = append(out, sum)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Day != out[j].Day {
+			return out[i].Day < out[j].Day
+		}
+		if out[i].Model != out[j].Model {
+			return out[i].Model < out[j].Model
+		}
+		return out[i].Role < out[j].Role
+	})
+	return out, nil
+}
+
+func (m *MemoryStore) SumLLMUsageByTicket(_ context.Context) ([]TicketLLMUsage, error) {
+	sums := make(map[string]TicketLLMUsage)
+	for k, u := range m.sumLLMUsage() {
+		if k.ticketID == "" || k.role != string(domain.AgentRoleTicket) {
+			continue
+		}
+		sum := sums[k.ticketID]
+		sum.TicketID = k.ticketID
+		sum.Calls += u.Calls
+		sum.TokensIn += u.TokensIn
+		sum.CachedTokensIn += u.CachedTokensIn
+		sum.TokensOut += u.TokensOut
+		sums[k.ticketID] = sum
+	}
+	out := make([]TicketLLMUsage, 0, len(sums))
+	for _, sum := range sums {
+		out = append(out, sum)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].TicketID < out[j].TicketID })
 	return out, nil
 }
 

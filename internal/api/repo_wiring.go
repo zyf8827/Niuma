@@ -97,8 +97,13 @@ func (s *Server) syncConfiguredRepo(ctx context.Context, projectKey, projectID, 
 	}
 	syncCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
+	syncedAt, syncErr := time.Now().UTC(), ""
 	if _, err := s.repos.SyncMirror(syncCtx, projectKey, toRepoConfig(r)); err != nil {
 		s.logger.Warn("repo mirror sync failed", "project_id", projectID, "repo", r.Name, "error", err)
+		syncedAt, syncErr = time.Time{}, clipRunes(repo.RedactGitError(err, toRepoConfig(r)), 300)
+	}
+	if markErr := s.store.RecordProjectRepoSync(ctx, projectID, repoID, syncedAt, syncErr); markErr != nil {
+		s.logger.Warn("record repo sync failed", "project_id", projectID, "repo", r.Name, "error", markErr)
 	}
 }
 

@@ -40,6 +40,7 @@ type ProjectAgentRuntime struct {
 	ProjectStatus string        `json:"project_status"`
 	Channels      []RuntimeNode `json:"channels"`
 	Dispatcher    RuntimeNode   `json:"dispatcher"`
+	QA            RuntimeNode   `json:"qa"`
 	Agents        []RuntimeNode `json:"agents"`
 }
 
@@ -50,29 +51,29 @@ type RuntimeFact struct {
 }
 
 type RuntimeNode struct {
-	ID            string        `json:"id"`
-	Kind          string        `json:"kind"`
-	Title         string        `json:"title"`
-	Status        string        `json:"status"`
-	Detail        string        `json:"detail,omitempty"`
-	CurrentAction string        `json:"current_action,omitempty"`
-	NextRunAt     *time.Time    `json:"next_run_at,omitempty"`
-	ScheduleHint  string        `json:"schedule_hint,omitempty"`
-	Facts         []RuntimeFact `json:"facts,omitempty"`
-	TicketID      string        `json:"ticket_id,omitempty"`
-	TicketNumber  string        `json:"ticket_number,omitempty"`
-	TicketStatus  string        `json:"ticket_status,omitempty"`
-	HandlingMode  string        `json:"handling_mode,omitempty"`
-	Priority      string        `json:"priority,omitempty"`
-	RunID         string        `json:"run_id,omitempty"`
-	RunStatus     string        `json:"run_status,omitempty"`
+	ID             string        `json:"id"`
+	Kind           string        `json:"kind"`
+	Title          string        `json:"title"`
+	Status         string        `json:"status"`
+	Detail         string        `json:"detail,omitempty"`
+	CurrentAction  string        `json:"current_action,omitempty"`
+	NextRunAt      *time.Time    `json:"next_run_at,omitempty"`
+	ScheduleHint   string        `json:"schedule_hint,omitempty"`
+	Facts          []RuntimeFact `json:"facts,omitempty"`
+	TicketID       string        `json:"ticket_id,omitempty"`
+	TicketNumber   string        `json:"ticket_number,omitempty"`
+	TicketStatus   string        `json:"ticket_status,omitempty"`
+	HandlingMode   string        `json:"handling_mode,omitempty"`
+	Priority       string        `json:"priority,omitempty"`
+	RunID          string        `json:"run_id,omitempty"`
+	RunStatus      string        `json:"run_status,omitempty"`
 	Model          string        `json:"model,omitempty"`
 	TokensIn       int           `json:"tokens_in,omitempty"`
 	CachedTokensIn int           `json:"cached_tokens_in,omitempty"`
 	TokensOut      int           `json:"tokens_out,omitempty"`
 	Calls          int           `json:"calls,omitempty"`
-	StartedAt     *time.Time    `json:"started_at,omitempty"`
-	EndedAt       *time.Time    `json:"ended_at,omitempty"`
+	StartedAt      *time.Time    `json:"started_at,omitempty"`
+	EndedAt        *time.Time    `json:"ended_at,omitempty"`
 }
 
 func (s *Server) handleAgentRuntime(w http.ResponseWriter, r *http.Request) {
@@ -97,13 +98,13 @@ func (s *Server) handleAgentRuntime(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "无法读取知识库迁移任务")
 		return
 	}
-	calls, err := s.store.ListLLMCalls(ctx)
+	usage, err := s.store.SumLLMUsageByTicket(ctx)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "无法读取模型用量")
 		return
 	}
 
-	snap := buildAgentRuntime(projects, tickets, runs, jobs, calls)
+	snap := buildAgentRuntime(projects, tickets, runs, jobs, usage)
 
 	s.cfgMu.RLock()
 	llmCfg := s.cfg.LLM
@@ -449,7 +450,8 @@ func orderedProjectForRuntime(projects []*domain.Project, id string) *domain.Pro
 
 // buildAgentRuntime joins the live records into one topology per project.
 // Closed tickets are omitted. DingTalk and Dispatcher reflect active webhook/dws wiring.
-func buildAgentRuntime(projects []*domain.Project, tickets []*domain.Ticket, runs []*domain.AgentRun, jobs []*domain.KBImportJob, calls []*domain.LLMCall) AgentRuntimeSnapshot {
+// usage holds each ticket's ticket-agent totals.
+func buildAgentRuntime(projects []*domain.Project, tickets []*domain.Ticket, runs []*domain.AgentRun, jobs []*domain.KBImportJob, usage []store.TicketLLMUsage) AgentRuntimeSnapshot {
 	ordered := make([]*domain.Project, 0, len(projects))
 	for _, prj := range projects {
 		if prj != nil {
@@ -494,7 +496,10 @@ func buildAgentRuntime(projects []*domain.Project, tickets []*domain.Ticket, run
 	}
 
 	snap := AgentRuntimeSnapshot{Projects: []ProjectAgentRuntime{}}
-	usageByTicket := ticketAgentUsageByTicket(calls, runs)
+	usageByTicket := make(map[string]store.TicketLLMUsage, len(usage))
+	for _, u := range usage {
+		usageByTicket[u.TicketID] = u
+	}
 	for _, prj := range projects {
 		name := prj.Name
 		if name == "" {
@@ -546,6 +551,7 @@ func buildAgentRuntime(projects []*domain.Project, tickets []*domain.Ticket, run
 				},
 			},
 			Dispatcher: dispatcherNode,
+			QA:         supportNode(prj.ID, "qa", "问答 Agent", "idle", "由调度发起，按需检索项目知识库。", latestRoleRun(runs, prj.ID, domain.AgentRoleQA)),
 			Agents:     []RuntimeNode{},
 		}
 
@@ -565,11 +571,11 @@ func buildAgentRuntime(projects []*domain.Project, tickets []*domain.Ticket, run
 		})
 		for _, tk := range activeTickets {
 			node := ticketNode(tk, latestTicketRun(runs, tk.ID))
-			if usage, ok := usageByTicket[tk.ID]; ok {
-				node.TokensIn = usage.TokensIn
-				node.CachedTokensIn = usage.CachedTokensIn
-				node.TokensOut = usage.TokensOut
-				node.Calls = usage.Calls
+			if u, ok := usageByTicket[tk.ID]; ok {
+				node.TokensIn = int(u.TokensIn)
+				node.CachedTokensIn = int(u.CachedTokensIn)
+				node.TokensOut = int(u.TokensOut)
+				node.Calls = int(u.Calls)
 			}
 			view.Agents = append(view.Agents, node)
 		}
@@ -584,6 +590,7 @@ func buildAgentRuntime(projects []*domain.Project, tickets []*domain.Ticket, run
 		)
 
 		tally(&snap.Summary, view.Dispatcher.Status)
+		tally(&snap.Summary, view.QA.Status)
 		for _, node := range view.Agents {
 			tally(&snap.Summary, node.Status)
 		}
@@ -598,11 +605,6 @@ func buildDispatcherFacts(prj *domain.Project, runCount int, model string) []Run
 	if model != "" {
 		facts = append(facts, RuntimeFact{Label: "模型", Value: model, Tone: "info"})
 	}
-	qaLabel, qaTone := "关闭", "default"
-	if prj.AgentConfig.Dispatcher.AllowQuickAnswer {
-		qaLabel, qaTone = "开启", "success"
-	}
-	facts = append(facts, RuntimeFact{Label: "快速答复", Value: qaLabel, Tone: qaTone})
 	if prj.AgentConfig.Dispatcher.LookbackMinutes > 0 || prj.AgentConfig.Dispatcher.LookbackMaxMessages > 0 {
 		facts = append(facts, RuntimeFact{
 			Label: "上下文回溯",

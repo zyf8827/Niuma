@@ -8,6 +8,7 @@ import (
 
 	"mendora/internal/channel"
 	"mendora/internal/domain"
+	"mendora/internal/store"
 )
 
 type captureSender struct {
@@ -23,44 +24,31 @@ func (c *captureSender) SendMarkdown(context.Context, string, string, string, []
 	return "", nil
 }
 
-func TestBuildWorkbenchContext_IncludesPublicTicketLink(t *testing.T) {
-	prj := &domain.Project{Key: "ERP"}
-	tickets := []*domain.Ticket{{
-		ID: "tkt_1", Number: "ERP-1", Status: domain.TicketStatusInvestigating,
-		HandlingMode: domain.HandlingModeAI, Title: "导出失败",
-	}}
-	got := BuildWorkbenchContext(prj, nil, tickets, nil, "https://mendora.example.com")
-	if !strings.Contains(got, "链接:https://mendora.example.com/tickets/tkt_1") {
-		t.Fatalf("workbench missing ticket link: %s", got)
-	}
-	if !strings.Contains(got, "不要编造其它网址") {
-		t.Fatalf("workbench missing link instruction: %s", got)
-	}
-	without := BuildWorkbenchContext(prj, nil, tickets, nil, "")
-	if strings.Contains(without, "http") || strings.Contains(without, "/tickets/") {
-		t.Fatalf("empty public url should not invent a link: %s", without)
-	}
-}
-
 func TestGuardedReplyTool_AppendsTicketLink(t *testing.T) {
 	sender := &captureSender{}
+	st := store.NewMemoryStore()
+	if err := st.CreateTicket(context.Background(), &domain.Ticket{ID: "tkt_1"}); err != nil {
+		t.Fatal(err)
+	}
+	const page = "https://mendora.example.com/public/tickets/tkt_1/signature"
 	reply := &GuardedReplyTool{
-		Sender:        sender,
-		Guard:         channel.NewOutboundGuard(),
-		ConvID:        "cid",
-		PublicBaseURL: "https://mendora.example.com",
+		Sender:    sender,
+		Guard:     channel.NewOutboundGuard(),
+		ConvID:    "cid",
+		Store:     st,
+		TicketURL: func(*domain.Ticket) string { return page },
 	}
 	args, _ := json.Marshal(map[string]string{"ticket_id": "tkt_1", "text": "已受理，正在排查。"})
 	res, err := reply.Run(context.Background(), args, nil)
 	if err != nil || res.IsError {
 		t.Fatalf("reply failed: %+v err=%v", res, err)
 	}
-	if !strings.Contains(sender.text, "工单链接：https://mendora.example.com/tickets/tkt_1") {
+	if !strings.Contains(sender.text, "工单链接："+page) {
 		t.Fatalf("reply missing ticket link: %s", sender.text)
 	}
 
 	sender.text = ""
-	reply.PublicBaseURL = ""
+	reply.TicketURL = nil
 	res, err = reply.Run(context.Background(), args, nil)
 	if err != nil || res.IsError {
 		t.Fatalf("reply without base failed: %+v err=%v", res, err)

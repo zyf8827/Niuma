@@ -16,7 +16,7 @@ import {
   message,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
-import { useState } from 'react';
+import { useState, type CSSProperties } from 'react';
 import { api } from '../api/client';
 import type { ProjectRepo, ProjectRepoInput, RepoAuthType } from '../types/domain';
 
@@ -25,6 +25,64 @@ const AUTH_LABEL: Record<RepoAuthType, string> = {
   http_basic: '账号密码',
   token: '访问令牌',
 };
+
+const clipLine: CSSProperties = { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' };
+
+function formatSyncClock(value: string, withYear = false, withSeconds = false): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleString('zh-CN', {
+    ...(withYear ? { year: 'numeric' } : {}),
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    ...(withSeconds ? { second: '2-digit' } : {}),
+    hourCycle: 'h23',
+  });
+}
+
+// Age of the last sync, coarse enough to read at a glance; the exact time sits in the tooltip.
+function formatRelativeTime(value: string): string {
+  const diff = Date.now() - new Date(value).getTime();
+  if (diff < 60_000) return '刚刚';
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
+  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`;
+  if (diff < 7 * 86_400_000) return `${Math.floor(diff / 86_400_000)} 天前`;
+  return formatSyncClock(value);
+}
+
+function RepoSyncCell({ repo }: { repo: ProjectRepo }) {
+  const syncedAt = repo.last_synced_at;
+  const error = (repo.last_sync_error ?? '').trim();
+  if (error) {
+    return (
+      <Tooltip placement="topLeft" title={error}>
+        <div>
+          <Typography.Text type="danger">同步失败</Typography.Text>
+          {syncedAt && (
+            <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12 }}>
+              上次成功 {formatRelativeTime(syncedAt)}
+            </Typography.Text>
+          )}
+        </div>
+      </Tooltip>
+    );
+  }
+  if (!syncedAt) {
+    return <Typography.Text type="secondary">尚未同步</Typography.Text>;
+  }
+  return (
+    <Tooltip placement="topLeft" title={`最近一次同步：${formatSyncClock(syncedAt, true, true)}`}>
+      <div>
+        <span>{formatRelativeTime(syncedAt)}</span>
+        <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12 }}>
+          {formatSyncClock(syncedAt)}
+        </Typography.Text>
+      </div>
+    </Tooltip>
+  );
+}
 
 interface ProjectReposPanelProps {
   projectId: string;
@@ -39,10 +97,12 @@ export function ProjectReposPanel({ projectId, readonly = false }: ProjectReposP
   const authType = Form.useWatch('auth_type', form) ?? 'none';
   const clearSecret = Form.useWatch('clear_secret', form) === true;
 
+  // Poll so the relative sync age stays fresh and a sync that just finished shows up on its own.
   const repos = useQuery({
     queryKey: ['project-repos', projectId],
     queryFn: () => api.listProjectRepos(projectId),
     enabled: projectId.length > 0,
+    refetchInterval: 60_000,
   });
 
   const saveMut = useMutation({
@@ -116,18 +176,31 @@ export function ProjectReposPanel({ projectId, readonly = false }: ProjectReposP
     saveMut.mutate({ repoId: editing?.id, body });
   }
 
+  // Fixed layout with a numeric scroll floor keeps every column readable on a laptop screen:
+  // the Git address flexes and truncates instead of pushing the actions off-screen.
   const columns: ColumnsType<ProjectRepo> = [
-    { title: '仓库名称', dataIndex: 'name', width: 160, ellipsis: true },
     {
-      title: '用途备注',
-      dataIndex: 'description',
-      ellipsis: true,
-      render: (description: string) => description || '—',
+      title: '仓库',
+      dataIndex: 'name',
+      width: 130,
+      render: (_, record) => (
+        <div style={{ minWidth: 0 }} title={record.description || undefined}>
+          <div style={clipLine}>
+            <Typography.Text strong>{record.name}</Typography.Text>
+          </div>
+          {record.description && (
+            <div style={clipLine}>
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                {record.description}
+              </Typography.Text>
+            </div>
+          )}
+        </div>
+      ),
     },
     {
       title: 'Git 地址',
       dataIndex: 'url',
-      width: 280,
       ellipsis: { showTitle: false },
       render: (url: string) => (
         <Tooltip placement="topLeft" title={url}>
@@ -135,15 +208,37 @@ export function ProjectReposPanel({ projectId, readonly = false }: ProjectReposP
         </Tooltip>
       ),
     },
-    { title: '默认分支', dataIndex: 'prod_branch', width: 120 },
+    {
+      title: '默认分支',
+      dataIndex: 'prod_branch',
+      width: 200,
+      ellipsis: { showTitle: false },
+      // The last path segment is what tells branches apart; the full ref sits in the tooltip.
+      render: (branch: string) => {
+        const full = branch || 'main';
+        const short = full.slice(full.lastIndexOf('/') + 1);
+        return (
+          <Tooltip placement="topLeft" title={full}>
+            <Typography.Text style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', fontSize: 12 }}>
+              {short}
+            </Typography.Text>
+          </Tooltip>
+        );
+      },
+    },
+    { title: '最近同步', dataIndex: 'last_synced_at', width: 120, render: (_, record) => <RepoSyncCell repo={record} /> },
     {
       title: '认证方式',
       dataIndex: 'auth_type',
-      width: 220,
+      width: 160,
       render: (value: RepoAuthType, record) => (
         <Space size={4} wrap>
           <span>{AUTH_LABEL[value] ?? value}</span>
-          {record.has_secret ? <Tag color="green">已配置凭证</Tag> : null}
+          {record.has_secret ? (
+            <Tag color="green" style={{ marginInlineEnd: 0 }}>
+              已配置凭证
+            </Tag>
+          ) : null}
         </Space>
       ),
     },
@@ -153,7 +248,8 @@ export function ProjectReposPanel({ projectId, readonly = false }: ProjectReposP
     columns.push({
       title: '操作',
       key: 'actions',
-      width: 140,
+      width: 110,
+      fixed: 'right',
       render: (_, record) => (
         <Space size={0}>
           <Button type="link" size="small" onClick={() => openEdit(record)}>
@@ -202,7 +298,8 @@ export function ProjectReposPanel({ projectId, readonly = false }: ProjectReposP
       <Table<ProjectRepo>
         rowKey="id"
         size="small"
-        scroll={{ x: 'max-content' }}
+        tableLayout="fixed"
+        scroll={{ x: 880 }}
         loading={repos.isLoading}
         dataSource={repos.data?.items ?? []}
         columns={columns}

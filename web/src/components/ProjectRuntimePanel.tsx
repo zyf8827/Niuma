@@ -17,6 +17,7 @@ import type { KeyboardEvent, ReactNode } from 'react';
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../api/client';
+import { cacheHitPercent, formatTokens } from '../format';
 import { PriorityTag, TicketStatusTag } from './TicketBadges';
 import type {
   AgentRuntimeFact,
@@ -107,6 +108,7 @@ const kindMeta: Record<AgentRuntimeKind, { label: string; icon: ReactNode }> = {
   dingtalk: { label: 'IM 渠道', icon: <RobotOutlined /> },
   web: { label: '建单入口', icon: <GlobalOutlined /> },
   dispatcher: { label: '调度中枢', icon: <BranchesOutlined /> },
+  qa: { label: '知识问答', icon: <BookOutlined /> },
   ticket: { label: '工单排查', icon: <ThunderboltOutlined /> },
   curator: { label: '知识整理', icon: <BookOutlined /> },
   memory_reflect: { label: '记忆反思', icon: <ExperimentOutlined /> },
@@ -121,10 +123,6 @@ const factToneStyle: Record<AgentRuntimeFactTone, { color: string; bg: string; b
   danger: { color: '#be123c', bg: 'rgba(254, 242, 242, 0.95)', border: 'rgba(252, 165, 165, 0.65)' },
   accent: { color: '#6d28d9', bg: 'rgba(245, 243, 255, 0.92)', border: 'rgba(196, 181, 253, 0.6)' },
 };
-
-function formatTokens(value: number) {
-  return value.toLocaleString('zh-CN');
-}
 
 function formatDateTime(value?: string) {
   if (!value) return '';
@@ -252,6 +250,7 @@ function RuntimeCard({
     Boolean(node.detail) &&
     !(node.kind === 'kb_migrator' && node.facts && node.facts.length > 0 && node.status !== 'failed');
   const showUsage = (node.kind === 'ticket' || node.kind === 'kb_migrator') && Boolean(node.tokens_in || node.tokens_out || node.calls);
+  const cacheHit = cacheHitPercent(node.cached_tokens_in, node.tokens_in ?? 0);
 
   const timeLabel =
     node.kind === 'dingtalk'
@@ -386,16 +385,14 @@ function RuntimeCard({
             {showUsage ? (
               <Tooltip
                 title={
-                  node.cached_tokens_in && node.tokens_in
-                    ? `输入 ${formatTokens(node.tokens_in)}（缓存命中 ${formatTokens(node.cached_tokens_in)} · ${Math.min(100, (node.cached_tokens_in / node.tokens_in) * 100).toFixed(1).replace(/\.0$/, '')}%） / 输出 ${formatTokens(node.tokens_out ?? 0)}${node.calls ? ` · ${formatTokens(node.calls)} 次调用` : ''}`
+                  cacheHit
+                    ? `输入 ${formatTokens(node.tokens_in ?? 0)}（缓存命中 ${formatTokens(node.cached_tokens_in ?? 0)} · ${cacheHit}） / 输出 ${formatTokens(node.tokens_out ?? 0)}${node.calls ? ` · ${formatTokens(node.calls)} 次调用` : ''}`
                     : undefined
                 }
               >
                 <span>
                   Token 输入 {formatTokens(node.tokens_in ?? 0)}
-                  {node.cached_tokens_in && node.tokens_in
-                    ? `（缓存 ${Math.min(100, (node.cached_tokens_in / node.tokens_in) * 100).toFixed(0)}%）`
-                    : ''}{' '}
+                  {cacheHit ? `（缓存 ${cacheHit}）` : ''}{' '}
                   / 输出 {formatTokens(node.tokens_out ?? 0)}
                   {node.calls ? ` · ${formatTokens(node.calls)} 次` : ''}
                 </span>
@@ -467,7 +464,7 @@ function AgentGrid({
 }
 
 function countStatus(project: AgentRuntimeSnapshot['projects'][number], status: AgentRuntimeStatus) {
-  const nodes = [project.dispatcher, ...project.agents];
+  const nodes = [project.dispatcher, project.qa, ...project.agents];
   return nodes.filter((node) => node.status === status).length;
 }
 
@@ -592,7 +589,12 @@ export function ProjectRuntimePanel({ projectId }: { projectId: string }) {
             </div>
           </div>
 
-          <FlowConnector label="异步排查与沉淀" active={downstreamActive} />
+          <FlowConnector label="知识问答" active={project.qa.status === 'running'} />
+          <div style={{ width: '100%', maxWidth: 460, alignSelf: 'center' }}>
+            <RuntimeCard node={project.qa} nowMs={nowMs} />
+          </div>
+
+          <FlowConnector label="工单排查与知识沉淀" active={downstreamActive} />
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             <AgentGrid

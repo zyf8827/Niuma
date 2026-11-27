@@ -354,8 +354,8 @@ func (s *BotSender) SendMarkdown(ctx context.Context, webhookURL string, tk *dom
 	return s.postJSON(ctx, webhookURL, payload)
 }
 
-// SendConclusionCard sends a non-technical conclusion ActionCard with confirm/unresolved/escalate buttons.
-func (s *BotSender) SendConclusionCard(ctx context.Context, webhookURL string, tk *domain.Ticket, webBaseURL string) error {
+// SendConclusionCard sends a non-technical conclusion ActionCard with a link to the public ticket page.
+func (s *BotSender) SendConclusionCard(ctx context.Context, webhookURL string, tk *domain.Ticket, pageURL string) error {
 	if tk == nil || tk.AIConclusion == nil {
 		return fmt.Errorf("ticket conclusion required")
 	}
@@ -367,16 +367,9 @@ func (s *BotSender) SendConclusionCard(ctx context.Context, webhookURL string, t
 		"title": fmt.Sprintf("%s 处理建议", tk.Number),
 		"text":  text,
 	}
-	base := strings.TrimRight(strings.TrimSpace(webBaseURL), "/")
-	if base != "" && strings.TrimSpace(tk.ID) != "" {
-		page := base + "/tickets/" + tk.ID
-		card["text"] = text + "\n\n[查看工单](" + page + ")"
+	if pageURL != "" {
 		card["btnOrientation"] = "1"
-		card["btns"] = []map[string]string{
-			{"title": "已解决", "actionURL": page + "?card_action=confirm_resolved"},
-			{"title": "未解决", "actionURL": page + "?card_action=unresolved"},
-			{"title": "转人工", "actionURL": page + "?card_action=request_human"},
-		}
+		card["btns"] = []map[string]string{{"title": "查看工单", "actionURL": pageURL}}
 	}
 	var atIDs []string
 	if tk.ConversationType != string(channel.ConvDirect) {

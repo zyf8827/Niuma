@@ -1,0 +1,78 @@
+.public-ticket {
+  box-sizing: border-box;
+  min-height: 100vh;
+  min-height: 100dvh;
+  padding: clamp(16px, 7vw, 72px) clamp(12px, 4vw, 32px);
+  background: var(--mendora-bg);
+  color: var(--mendora-text);
+  overflow-wrap: anywhere;
+}
+
+.public-ticket__card {
+  max-width: 640px;
+  margin-inline: auto;
+  padding: clamp(20px, 5vw, 40px);
+  border: 1px solid var(--mendora-border);
+  border-radius: 16px;
+  background: var(--mendora-surface);
+}
+
+.public-ticket__number {
+  margin: 0 0 8px;
+  color: var(--mendora-muted);
+}
+
+.public-ticket h1 {
+  margin: 0;
+  font-size: clamp(22px, 5vw, 32px);
+  line-height: 1.35;
+}
+
+.public-ticket__details {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px 16px;
+  margin: 24px 0 0;
+  padding-top: 24px;
+  border-top: 1px solid var(--mendora-border);
+}
+
+.public-ticket__details dt {
+  margin-bottom: 6px;
+  color: var(--mendora-muted);
+}
+
+.public-ticket__details dd {
+  margin: 0;
+}
+
+@media (max-width: 360px) {
+  .public-ticket__details {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.public-ticket__section {
+  margin-top: 24px;
+}
+
+.public-ticket__section h2 {
+  margin: 0 0 8px;
+  font-size: 17px;
+}
+
+.public-ticket__section p,
+.public-ticket__section ul {
+  margin: 0 0 6px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+
+.public-ticket__section ul {
+  padding-inline-start: 1.25em;
+}
+
+.public-ticket__section time {
+  color: var(--mendora-muted);
+  font-size: 13px;
+}

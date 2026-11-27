@@ -35,7 +35,22 @@ export interface UpdateUserInput {
   password?: string;
 }
 
-export type AgentRole = 'dispatcher' | 'ticket' | 'curator' | 'memory_reflect' | 'kb_migrator';
+export interface QARecord {
+  id: string;
+  project_id: string;
+  question: string;
+  status: 'running' | 'answered' | 'clarify' | 'no_answer' | 'needs_ticket';
+  conclusion: string;
+  ticket_id?: string;
+  ticket_number?: string;
+  transfer_failed?: boolean;
+  tokens_in: number;
+  cached_tokens_in?: number;
+  tokens_out: number;
+  created_at: string;
+}
+
+export type AgentRole = 'qa' | 'dispatcher' | 'ticket' | 'curator' | 'memory_reflect' | 'kb_migrator';
 
 export interface ProjectModelConfig {
   default?: string;
@@ -61,8 +76,6 @@ export interface ProjectAgentConfig {
   dispatcher: {
     lookback_minutes: number;
     lookback_max_messages: number;
-    allow_quick_answer: boolean;
-    quick_answer_min_score: number;
     max_steps_per_run: number;
     max_tokens_per_run: number;
     max_seconds_per_run: number;
@@ -300,6 +313,8 @@ export interface ProjectRepo {
   has_secret: boolean;
   created_at: string;
   updated_at: string;
+  last_synced_at?: string;
+  last_sync_error?: string;
 }
 
 export interface ProjectRepoInput {
@@ -402,6 +417,12 @@ export interface TechAssistFile {
   preview: 'text' | 'image' | 'download';
 }
 
+export type PublicTicket = Pick<Ticket, 'number' | 'title' | 'status' | 'priority' | 'created_at' | 'updated_at' | 'fixed_version' | 'human_conclusion_md'> & {
+  user_advice?: string;
+  pending_questions?: string[];
+  latest_reply?: { content: string; created_at: string };
+};
+
 export interface TicketEvent {
   id: string;
   ticket_id: string;
@@ -423,7 +444,7 @@ export type AgentRuntimeStatus =
   | 'standby'
   | 'active';
 
-export type AgentRuntimeKind = 'dingtalk' | 'web' | 'dispatcher' | 'ticket' | 'curator' | 'memory_reflect' | 'kb_migrator';
+export type AgentRuntimeKind = 'dingtalk' | 'web' | 'dispatcher' | 'qa' | 'ticket' | 'curator' | 'memory_reflect' | 'kb_migrator';
 
 export type AgentRuntimeFactTone = 'default' | 'info' | 'success' | 'warning' | 'danger' | 'accent';
 
@@ -499,6 +520,7 @@ export interface ProjectAgentRuntime {
   project_status: string;
   channels: AgentRuntimeNode[];
   dispatcher: AgentRuntimeNode;
+  qa: AgentRuntimeNode;
   agents: AgentRuntimeNode[];
 }
 
