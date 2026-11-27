@@ -39,6 +39,8 @@ export function ProjectDingTalkGroupsCard({
   const [form] = Form.useForm();
   const [botForm] = Form.useForm();
   const watchedMode = (Form.useWatch('mode', botForm) as 'http' | 'stream' | undefined) ?? 'http';
+  const watchedTriggerMode =
+    (Form.useWatch('trigger_mode', form) as 'context' | 'mention' | undefined) ?? 'context';
 
   const groups = project.agent_config.dingtalk_groups ?? [];
   const { data: botStatus, refetch: refetchBotStatus, isFetching: fetchingBotStatus } = useQuery({
@@ -114,6 +116,7 @@ export function ProjectDingTalkGroupsCard({
   const handleAdd = (vals: {
     conversation_id: string;
     name?: string;
+    trigger_mode?: 'context' | 'mention';
     trigger_keywords?: string;
   }) => {
     const convID = vals.conversation_id.trim();
@@ -121,14 +124,19 @@ export function ProjectDingTalkGroupsCard({
       message.warning('该群已绑定到当前项目');
       return;
     }
-    const keywords = (vals.trigger_keywords ?? '')
-      .split(/[,，]/)
-      .map((s) => s.trim())
-      .filter(Boolean);
+    const triggerMode: 'context' | 'mention' = vals.trigger_mode ?? 'context';
+    const keywords =
+      triggerMode === 'mention'
+        ? (vals.trigger_keywords ?? '')
+            .split(/[,，]/)
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : [];
     const next: DingTalkGroupBinding = {
       conversation_id: convID,
       name: (vals.name ?? '').trim() || convID,
       enabled: true,
+      trigger_mode: triggerMode,
       ...(keywords.length > 0 ? { trigger_keywords: keywords } : {}),
     };
     saveGroupsMut.mutate([...groups, next], {
@@ -137,6 +145,12 @@ export function ProjectDingTalkGroupsCard({
         form.resetFields();
       },
     });
+  };
+
+  const changeGroupTriggerMode = (convID: string, triggerMode: 'context' | 'mention') => {
+    saveGroupsMut.mutate(
+      groups.map((g) => (g.conversation_id === convID ? { ...g, trigger_mode: triggerMode } : g)),
+    );
   };
 
   const toggleGroup = (convID: string, enabled: boolean) => {
@@ -350,14 +364,42 @@ export function ProjectDingTalkGroupsCard({
               render: (v: string) => <Typography.Text code copyable>{v}</Typography.Text>,
             },
             {
-              title: '触发关键词（纯 dws 模式）',
-              dataIndex: 'trigger_keywords',
-              render: (kws?: string[]) =>
-                kws && kws.length > 0 ? (
-                  <Space wrap>{kws.map((k) => <Tag key={k}>{k}</Tag>)}</Space>
-                ) : (
-                  <Typography.Text type="secondary">仅 @ 助理或机器人</Typography.Text>
-                ),
+              title: '触发方式',
+              dataIndex: 'trigger_mode',
+              width: 240,
+              render: (_: unknown, row: DingTalkGroupBinding) => {
+                const mode: 'context' | 'mention' = row.trigger_mode === 'context' ? 'context' : 'mention';
+                return (
+                  <Space direction="vertical" size={4}>
+                    {canEdit ? (
+                      <Select
+                        size="small"
+                        style={{ width: 170 }}
+                        value={mode}
+                        disabled={saveGroupsMut.isPending}
+                        onChange={(val) => changeGroupTriggerMode(row.conversation_id, val)}
+                        options={[
+                          { value: 'context', label: '智能上下文判断' },
+                          { value: 'mention', label: '仅 @ 助理 / 关键词' },
+                        ]}
+                      />
+                    ) : (
+                      <Tag color={mode === 'context' ? 'purple' : 'default'}>
+                        {mode === 'context' ? '智能上下文判断' : '仅 @ 助理 / 关键词'}
+                      </Tag>
+                    )}
+                    {mode === 'mention' && row.trigger_keywords && row.trigger_keywords.length > 0 && (
+                      <Space wrap size={4}>
+                        {row.trigger_keywords.map((k) => (
+                          <Tag key={k} style={{ marginInlineEnd: 0 }}>
+                            {k}
+                          </Tag>
+                        ))}
+                      </Space>
+                    )}
+                  </Space>
+                );
+              },
             },
             {
               title: '启用',
@@ -396,7 +438,7 @@ export function ProjectDingTalkGroupsCard({
         onOk={() => form.submit()}
         confirmLoading={saveGroupsMut.isPending}
       >
-        <Form form={form} layout="vertical" onFinish={handleAdd}>
+        <Form form={form} layout="vertical" initialValues={{ trigger_mode: 'context' }} onFinish={handleAdd}>
           <Space style={{ marginBottom: 12 }}>
             <Button icon={<SyncOutlined />} loading={loadDwsMut.isPending} onClick={() => loadDwsMut.mutate()}>
               从 dws 获取群列表
@@ -432,12 +474,30 @@ export function ProjectDingTalkGroupsCard({
             <Input placeholder="例如 ERP 现场支持群" />
           </Form.Item>
           <Form.Item
-            name="trigger_keywords"
-            label="触发关键词（可选，逗号分隔）"
-            extra="纯 dws 轮询模式下，除 @ 助理外，消息包含这些词（如「提工单, 求助」）也会进入调度 Agent。"
+            name="trigger_mode"
+            label="触发方式"
+            extra={
+              watchedTriggerMode === 'context'
+                ? '调度 Agent 会结合近期群聊上下文（含纯图片/视频与多人连续发言）和常识自主判断是否建单、归并工单或静默忽略；需要已配置调度 Agent 模型。'
+                : '仅在 @ 助理/机器人，或消息包含下方触发关键词时进入调度 Agent。'
+            }
           >
-            <Input placeholder="提工单, 技术支持, 报错" />
+            <Select
+              options={[
+                { value: 'context', label: '智能上下文判断（推荐，无需关键词）' },
+                { value: 'mention', label: '仅 @ 助理或关键词触发' },
+              ]}
+            />
           </Form.Item>
+          {watchedTriggerMode === 'mention' && (
+            <Form.Item
+              name="trigger_keywords"
+              label="触发关键词（可选，逗号分隔）"
+              extra="纯 dws 轮询模式下，除 @ 助理外，消息包含这些词（如「提工单, 求助」）也会进入调度 Agent。"
+            >
+              <Input placeholder="提工单, 技术支持, 报错" />
+            </Form.Item>
+          )}
         </Form>
       </Modal>
     </Space>

@@ -1,12 +1,10 @@
 import {
   AppstoreOutlined,
-  ClusterOutlined,
   DashboardOutlined,
   LogoutOutlined,
   MenuFoldOutlined,
   MenuOutlined,
   MenuUnfoldOutlined,
-  ProfileOutlined,
   SettingOutlined,
   UserOutlined,
 } from '@ant-design/icons';
@@ -38,32 +36,23 @@ export function AppLayout({ user, onLogout }: Props) {
     setDrawerOpen(false);
   }, [location.pathname]);
 
-  const selectedKey = location.pathname.startsWith('/projects')
+  const selectedKey = location.pathname.startsWith('/projects') || location.pathname.startsWith('/tickets')
     ? '/projects'
-    : location.pathname.startsWith('/tickets')
-      ? '/tickets'
-      : location.pathname.startsWith('/agents')
-        ? '/agents'
-        : location.pathname.startsWith('/system')
-          ? '/system'
-          : '/';
+    : location.pathname.startsWith('/system')
+      ? '/system'
+      : '/';
 
-  const pageTitle =
-    selectedKey === '/projects'
+  const pageTitle = location.pathname.startsWith('/tickets/')
+    ? '工单'
+    : selectedKey === '/projects'
       ? '项目空间'
-      : selectedKey === '/tickets'
-        ? '工单中心'
-        : selectedKey === '/agents'
-          ? '运行状态'
-          : selectedKey === '/system'
-            ? '系统设置'
-            : '工作台';
+      : selectedKey === '/system'
+        ? '系统设置'
+        : '工作台';
 
   const menuItems = [
     { key: '/', icon: <DashboardOutlined />, label: '工作台' },
     { key: '/projects', icon: <AppstoreOutlined />, label: '项目' },
-    { key: '/tickets', icon: <ProfileOutlined />, label: '工单中心' },
-    { key: '/agents', icon: <ClusterOutlined />, label: '运行状态' },
     ...(user.role === 'super_admin' ? [{ key: '/system', icon: <SettingOutlined />, label: '系统设置' }] : []),
   ];
 

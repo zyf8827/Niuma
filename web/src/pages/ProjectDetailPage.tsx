@@ -33,9 +33,10 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api } from '../api/client';
 import { CodeEditor } from '../components/CodeEditor';
 import { ProjectReposPanel } from '../components/ProjectReposPanel';
-import { HandlingModeTag, IssueKindTag, TicketStatusTag } from '../components/TicketBadges';
+import { HandlingModeTag, IssueKindTag, PriorityTag, TicketStatusTag, priorityLevels } from '../components/TicketBadges';
 import { ProjectKBPanel } from '../components/kb/ProjectKBPanel';
 import { ProjectDingTalkGroupsCard } from '../components/ProjectDingTalkGroupsCard';
+import { ProjectRuntimePanel } from '../components/ProjectRuntimePanel';
 import type { AgentRole, ModelKind, ProjectAgentConfig, Ticket } from '../types/domain';
 
 const ROLE_LABELS: Record<AgentRole, string> = {
@@ -315,12 +316,17 @@ export function ProjectDetailPage() {
                       { title: '状态', dataIndex: 'status', width: 120, render: (s) => <TicketStatusTag status={s} /> },
                       { title: '模式', dataIndex: 'handling_mode', width: 100, render: (m) => <HandlingModeTag mode={m} /> },
                       { title: '类型', dataIndex: 'issue_kind', width: 100, render: (k) => <IssueKindTag kind={k} /> },
-                      { title: '优先级', dataIndex: 'priority', width: 80, render: (v: string) => <Tag>{v}</Tag> },
+                      { title: '优先级', dataIndex: 'priority', width: 90, render: (v: string) => <PriorityTag priority={v} /> },
                       { title: '上报人', dataIndex: 'reporter_name', width: 130, render: (v: string) => v || '-' },
                     ]}
                   />
                 </Space>
               ),
+            },
+            {
+              key: 'runtime',
+              label: '运行状态',
+              children: <ProjectRuntimePanel projectId={projectId} />,
             },
             {
               key: 'knowledge',
@@ -850,12 +856,10 @@ export function ProjectDetailPage() {
           </Form.Item>
           <Form.Item name="priority" label="优先级" rules={[{ required: true }]}>
             <Select
-              options={[
-                { value: 'P1', label: 'P1（紧急）' },
-                { value: 'P2', label: 'P2（高）' },
-                { value: 'P3', label: 'P3（中）' },
-                { value: 'P4', label: 'P4（低）' },
-              ]}
+              options={priorityLevels.map((item) => ({
+                value: item.value,
+                label: `${item.value} ${item.name}：${item.rule}`,
+              }))}
             />
           </Form.Item>
           <Form.Item name="summary" label="问题描述">

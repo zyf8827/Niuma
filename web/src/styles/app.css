@@ -91,13 +91,317 @@ body,
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 12px;
+  padding: 4px 14px;
   border-radius: 999px;
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 600;
   color: #4338ca;
-  background: #eef2ff;
+  background: linear-gradient(180deg, #ffffff 0%, #eef2ff 100%);
   border: 1px solid #c7d2fe;
+  box-shadow: 0 2px 8px rgba(79, 70, 229, 0.08);
+  position: relative;
+  z-index: 1;
+}
+
+.mendora-flow-pill--active {
+  color: #1d4ed8;
+  background: linear-gradient(135deg, #eff6ff 0%, #e0e7ff 100%);
+  border-color: #818cf8;
+  box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.14), 0 4px 12px rgba(59, 130, 246, 0.18);
+}
+
+.mendora-runtime-canvas {
+  position: relative;
+  border-radius: 16px;
+  padding: 20px 18px;
+  background:
+    radial-gradient(circle at 50% 0%, rgba(79, 70, 229, 0.06), transparent 55%),
+    radial-gradient(#cbd5e1 1px, transparent 1px),
+    #f8fafc;
+  background-size: 100% 100%, 20px 20px, 100% 100%;
+  border: 1px solid var(--mendora-border);
+}
+
+.mendora-flow-track {
+  position: relative;
+  width: 2px;
+  height: 18px;
+  background: linear-gradient(180deg, #cbd5e1 0%, #94a3b8 100%);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.mendora-flow-track--active {
+  background: linear-gradient(180deg, #93c5fd 0%, #6366f1 100%);
+}
+
+.mendora-flow-particle {
+  position: absolute;
+  left: -1px;
+  width: 4px;
+  height: 8px;
+  border-radius: 999px;
+  background: #6366f1;
+  box-shadow: 0 0 8px rgba(99, 102, 241, 0.85);
+  animation: mendora-flow-drop 2.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.mendora-flow-track--active .mendora-flow-particle {
+  background: #2563eb;
+  box-shadow: 0 0 10px rgba(37, 99, 235, 0.95);
+  animation-duration: 1.15s;
+}
+
+.mendora-runtime-card {
+  position: relative;
+  overflow: hidden;
+  border-radius: 12px;
+  padding: 14px 16px;
+  transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+}
+
+.mendora-runtime-card:hover {
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.07);
+}
+
+.mendora-runtime-card--running {
+  box-shadow: 0 0 0 1px rgba(59, 130, 246, 0.28), 0 8px 24px rgba(37, 99, 235, 0.16);
+  animation: mendora-running-glow 2.4s ease-in-out infinite;
+}
+
+.mendora-runtime-card--running::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: linear-gradient(90deg, transparent, #2563eb, #6366f1, #06b6d4, transparent);
+  background-size: 200% 100%;
+  animation: mendora-shimmer-bar 1.8s linear infinite;
+}
+
+.mendora-runtime-card--queued {
+  animation: mendora-queued-breathe 2.6s ease-in-out infinite;
+}
+
+.mendora-runtime-card--waiting {
+  box-shadow: 0 2px 12px rgba(124, 58, 237, 0.09);
+}
+
+.mendora-runtime-card--failed {
+  box-shadow: 0 2px 12px rgba(220, 38, 38, 0.12);
+}
+
+.mendora-runtime-card--active {
+  box-shadow: 0 2px 10px rgba(22, 163, 74, 0.08);
+}
+
+.mendora-beacon {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 8px;
+  height: 8px;
+  flex-shrink: 0;
+}
+
+.mendora-beacon-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+  position: relative;
+  z-index: 1;
+}
+
+.mendora-beacon--pulse::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.55;
+  animation: mendora-beacon-ping 1.6s cubic-bezier(0, 0, 0.2, 1) infinite;
+}
+
+.mendora-beacon--slow::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.35;
+  animation: mendora-beacon-ping 2.8s cubic-bezier(0, 0, 0.2, 1) infinite;
+}
+
+.mendora-live-action {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.mendora-live-action--running {
+  background: linear-gradient(90deg, rgba(37, 99, 235, 0.12) 0%, rgba(99, 102, 241, 0.08) 100%);
+  color: #1d4ed8;
+  border: 1px solid rgba(59, 130, 246, 0.25);
+}
+
+.mendora-live-action--queued {
+  background: rgba(79, 70, 229, 0.08);
+  color: #4338ca;
+  border: 1px solid rgba(99, 102, 241, 0.2);
+}
+
+.mendora-live-action--waiting {
+  background: rgba(124, 58, 237, 0.08);
+  color: #6d28d9;
+  border: 1px solid rgba(139, 92, 246, 0.22);
+}
+
+.mendora-live-action--active {
+  background: rgba(22, 163, 74, 0.08);
+  color: #15803d;
+  border: 1px solid rgba(34, 197, 94, 0.22);
+}
+
+.mendora-live-action--failed {
+  background: rgba(220, 38, 38, 0.08);
+  color: #b91c1c;
+  border: 1px solid rgba(239, 68, 68, 0.25);
+}
+
+.mendora-fact-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.mendora-fact-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  background: rgba(255, 255, 255, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.26);
+  max-width: 100%;
+}
+
+.mendora-fact-label {
+  color: #64748b;
+  flex-shrink: 0;
+}
+
+.mendora-fact-value {
+  color: #0f172a;
+  font-weight: 500;
+  word-break: break-word;
+}
+
+.mendora-schedule-bar {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 10px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: rgba(241, 245, 249, 0.85);
+  border: 1px dashed #cbd5e1;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: #475569;
+}
+
+.mendora-kpi-live {
+  animation: mendora-kpi-pulse 2.2s ease-in-out infinite;
+}
+
+@keyframes mendora-flow-drop {
+  0% {
+    transform: translateY(-10px);
+    opacity: 0;
+  }
+  20% {
+    opacity: 1;
+  }
+  80% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(20px);
+    opacity: 0;
+  }
+}
+
+@keyframes mendora-running-glow {
+  0%, 100% {
+    box-shadow: 0 0 0 1px rgba(59, 130, 246, 0.28), 0 6px 20px rgba(37, 99, 235, 0.14);
+  }
+  50% {
+    box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.45), 0 10px 28px rgba(37, 99, 235, 0.24);
+  }
+}
+
+@keyframes mendora-shimmer-bar {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+@keyframes mendora-queued-breathe {
+  0%, 100% {
+    border-color: #a5b4fc;
+  }
+  50% {
+    border-color: #6366f1;
+  }
+}
+
+@keyframes mendora-beacon-ping {
+  0% {
+    transform: scale(1);
+    opacity: 0.65;
+  }
+  75%, 100% {
+    transform: scale(2.4);
+    opacity: 0;
+  }
+}
+
+@keyframes mendora-kpi-pulse {
+  0%, 100% {
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  }
+  50% {
+    box-shadow: 0 4px 16px rgba(37, 99, 235, 0.16);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mendora-flow-particle,
+  .mendora-runtime-card--running,
+  .mendora-runtime-card--running::before,
+  .mendora-runtime-card--queued,
+  .mendora-beacon--pulse::after,
+  .mendora-beacon--slow::after,
+  .mendora-kpi-live {
+    animation: none !important;
+  }
 }
 
 .mendora-kpi-accent {

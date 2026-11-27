@@ -6,10 +6,12 @@ import {
   PlusOutlined,
   RollbackOutlined,
   SaveOutlined,
+  UnorderedListOutlined,
 } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Alert,
+  Badge,
   Button,
   Collapse,
   Drawer,
@@ -267,7 +269,9 @@ function ImportJobList({
                 <Typography.Text type="secondary">{formatTime(job.created_at)}</Typography.Text>
               </Flex>
               <Typography.Text type="secondary">
+                {job.steps > 0 ? `第 ${job.steps} 步 · ` : ''}
                 写入 {job.written_docs?.length ?? 0} 篇 · 未写入 {job.skipped_items?.length ?? 0} 个
+                {(job.source_files?.length ?? 0) > 0 ? ` · 源文件 ${job.source_files?.length} 个` : ''}
               </Typography.Text>
               {job.summary && <Typography.Paragraph style={{ marginBottom: 0 }}>{job.summary}</Typography.Paragraph>}
               {job.error && (
@@ -368,6 +372,7 @@ export function ProjectKBPanel({ projectId }: { projectId: string }) {
   const [createOpen, setCreateOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [importRecordsOpen, setImportRecordsOpen] = useState(false);
   const [importFileList, setImportFileList] = useState<UploadFile[]>([]);
   const [importNote, setImportNote] = useState('');
   const [expandedKeys, setExpandedKeys] = useState<string[]>([]);
@@ -385,6 +390,7 @@ export function ProjectKBPanel({ projectId }: { projectId: string }) {
     setCreateOpen(false);
     setHistoryOpen(false);
     setImportOpen(false);
+    setImportRecordsOpen(false);
     setImportFileList([]);
     setImportNote('');
   }
@@ -438,6 +444,10 @@ export function ProjectKBPanel({ projectId }: { projectId: string }) {
     queryKey: ['kb-imports', projectId],
     queryFn: () => api.listKBImports(projectId),
     enabled: !!projectId,
+    refetchInterval: (query) =>
+      (query.state.data?.items ?? []).some((job) => job.status === 'queued' || job.status === 'running')
+        ? 2500
+        : false,
   });
   const importActive = (importsQuery.data?.items ?? []).some(
     (job) => job.status === 'queued' || job.status === 'running',
@@ -552,9 +562,11 @@ export function ProjectKBPanel({ projectId }: { projectId: string }) {
       return api.kbImportZip(projectId, file, importNote.trim() || undefined);
     },
     onSuccess: () => {
-      message.success('已开始导入');
+      message.success('已开始后台导入，可在「导入记录」中查看进度');
       setImportFileList([]);
       setImportNote('');
+      setImportOpen(false);
+      setImportRecordsOpen(true);
       qc.invalidateQueries({ queryKey: ['kb-imports', projectId] });
     },
     onError: (error: Error) => message.error(error.message),
@@ -793,6 +805,12 @@ export function ProjectKBPanel({ projectId }: { projectId: string }) {
               <Button icon={<HistoryOutlined />} onClick={() => setHistoryOpen(true)}>
                 变更历史
               </Button>
+              <Badge dot={importActive} status={importActive ? 'processing' : undefined}>
+                <Button icon={<UnorderedListOutlined />} onClick={() => setImportRecordsOpen(true)}>
+                  导入记录
+                  {(importsQuery.data?.items?.length ?? 0) > 0 ? ` (${importsQuery.data?.items?.length})` : ''}
+                </Button>
+              </Badge>
               <Button icon={<ImportOutlined />} onClick={() => setImportOpen(true)}>
                 导入压缩包
               </Button>
@@ -939,14 +957,14 @@ export function ProjectKBPanel({ projectId }: { projectId: string }) {
       <Modal
         title="导入压缩包"
         open={importOpen}
-        width={720}
+        width={560}
         footer={null}
         destroyOnHidden
         onCancel={() => setImportOpen(false)}
       >
         <Flex vertical gap={16}>
           <Typography.Paragraph type="secondary" style={{ marginBottom: 0 }}>
-            上传 .zip 压缩包，系统会整理成知识库文档。
+            上传 .zip 压缩包后会在后台自动整理成知识库文档，关闭窗口不影响任务运行。
           </Typography.Paragraph>
           <Upload.Dragger
             accept=".zip,application/zip"
@@ -977,7 +995,17 @@ export function ProjectKBPanel({ projectId }: { projectId: string }) {
               />
             </div>
           </div>
-          <div>
+          <Flex justify="space-between" align="center">
+            <Button
+              type="link"
+              style={{ paddingInline: 0 }}
+              onClick={() => {
+                setImportOpen(false);
+                setImportRecordsOpen(true);
+              }}
+            >
+              查看导入记录
+            </Button>
             <Button
               type="primary"
               loading={importMut.isPending}
@@ -986,16 +1014,24 @@ export function ProjectKBPanel({ projectId }: { projectId: string }) {
             >
               开始导入
             </Button>
-          </div>
-          <ImportJobList
-            jobs={importsQuery.data?.items ?? []}
-            onOpen={(path) => {
-              setImportOpen(false);
-              openDoc(path);
-            }}
-          />
+          </Flex>
         </Flex>
       </Modal>
+
+      <Drawer
+        title="导入记录"
+        open={importRecordsOpen}
+        width={560}
+        onClose={() => setImportRecordsOpen(false)}
+      >
+        <ImportJobList
+          jobs={importsQuery.data?.items ?? []}
+          onOpen={(path) => {
+            setImportRecordsOpen(false);
+            openDoc(path);
+          }}
+        />
+      </Drawer>
     </Flex>
   );
 }

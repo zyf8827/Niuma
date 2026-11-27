@@ -1,5 +1,62 @@
-import { Tag } from 'antd';
+import { Tag, Tooltip } from 'antd';
 import type { HandlingMode, IssueKind, TicketStatus } from '../types/domain';
+
+export const priorityLevels = [
+  { value: 'P1', name: '紧急', rule: '生产不可用，或错误正在扩散', color: 'red' },
+  { value: 'P2', name: '高', rule: '核心功能受损，但有临时绕过办法', color: 'orange' },
+  { value: 'P3', name: '中', rule: '个别功能异常，主流程还能用', color: 'blue' },
+  { value: 'P4', name: '低', rule: '体验、咨询或可排期的改进', color: 'default' },
+] as const;
+
+const priorityAliases: Record<string, (typeof priorityLevels)[number]['value']> = {
+  urgent: 'P1',
+  critical: 'P1',
+  highest: 'P1',
+  sev1: 'P1',
+  紧急: 'P1',
+  high: 'P2',
+  sev2: 'P2',
+  高: 'P2',
+  medium: 'P3',
+  normal: 'P3',
+  mid: 'P3',
+  moderate: 'P3',
+  sev3: 'P3',
+  中: 'P3',
+  low: 'P4',
+  minor: 'P4',
+  sev4: 'P4',
+  低: 'P4',
+};
+
+export function normalizePriority(raw?: string) {
+  const text = (raw ?? '').trim();
+  if (!text) return 'P3';
+  const upper = text.toUpperCase();
+  if (upper === 'P1' || upper === 'P2' || upper === 'P3' || upper === 'P4') return upper;
+  return priorityAliases[text.toLowerCase()] ?? priorityAliases[text] ?? 'P3';
+}
+
+export function priorityLevel(raw?: string) {
+  const code = normalizePriority(raw);
+  return priorityLevels.find((item) => item.value === code) ?? priorityLevels[2];
+}
+
+export function priorityText(raw?: string) {
+  const level = priorityLevel(raw);
+  return `${level.value} ${level.name}`;
+}
+
+export function PriorityTag({ priority }: { priority?: string }) {
+  const level = priorityLevel(priority);
+  return (
+    <Tooltip title={`${level.name}：${level.rule}`}>
+      <Tag color={level.color} style={{ marginInlineEnd: 0 }}>
+        {level.value}
+      </Tag>
+    </Tooltip>
+  );
+}
 
 const statusMeta: Record<TicketStatus, { label: string; color: string }> = {
   investigating: { label: '排查中', color: 'processing' },

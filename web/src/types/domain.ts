@@ -124,6 +124,7 @@ export interface DingTalkGroupBinding {
   conversation_id: string;
   name: string;
   enabled: boolean;
+  trigger_mode?: 'context' | 'mention';
   trigger_keywords?: string[];
 }
 
@@ -424,12 +425,24 @@ export type AgentRuntimeStatus =
 
 export type AgentRuntimeKind = 'dingtalk' | 'web' | 'dispatcher' | 'ticket' | 'curator' | 'memory_reflect' | 'kb_migrator';
 
+export type AgentRuntimeFactTone = 'default' | 'info' | 'success' | 'warning' | 'danger' | 'accent';
+
+export interface AgentRuntimeFact {
+  label: string;
+  value: string;
+  tone?: AgentRuntimeFactTone;
+}
+
 export interface AgentRuntimeNode {
   id: string;
   kind: AgentRuntimeKind;
   title: string;
   status: AgentRuntimeStatus;
   detail?: string;
+  current_action?: string;
+  next_run_at?: string;
+  schedule_hint?: string;
+  facts?: AgentRuntimeFact[];
   ticket_id?: string;
   ticket_number?: string;
   ticket_status?: TicketStatus;
@@ -442,6 +455,7 @@ export interface AgentRuntimeNode {
   tokens_out?: number;
   calls?: number;
   started_at?: string;
+  ended_at?: string;
 }
 
 export interface ModelUsageTotals {

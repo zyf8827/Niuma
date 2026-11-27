@@ -1,4 +1,5 @@
 import {
+  ArrowLeftOutlined,
   CheckCircleOutlined,
   DownloadOutlined,
   RobotOutlined,
@@ -29,11 +30,11 @@ import {
 } from 'antd';
 import type { UploadFile } from 'antd/es/upload/interface';
 import { useEffect, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { api } from '../api/client';
 import { CodeEditor } from '../components/CodeEditor';
 import { ModelUsagePanel } from '../components/ModelUsagePanel';
-import { HandlingModeTag, IssueKindTag, TicketStatusTag } from '../components/TicketBadges';
+import { HandlingModeTag, IssueKindTag, PriorityTag, TicketStatusTag, priorityLevel } from '../components/TicketBadges';
 import type { AgentEvent } from '../types/domain';
 
 function formatFileSize(size: number): string {
@@ -42,11 +43,62 @@ function formatFileSize(size: number): string {
   return `${(size / 1024 / 1024).toFixed(1)} MB`;
 }
 
+const timelineEventMeta: Record<string, { label: string; color: string }> = {
+  im_message: { label: 'IM 消息', color: 'blue' },
+  status_changed: { label: '状态变更', color: 'geekblue' },
+  agent_note: { label: 'Agent 排查笔记', color: 'cyan' },
+  agent_report: { label: 'Agent 回复', color: 'purple' },
+  summary_updated: { label: '摘要更新', color: 'default' },
+  tech_assist_requested: { label: '请求技术协助', color: 'orange' },
+  tech_assist_replied: { label: '技术协助回复', color: 'green' },
+  conclusion_set: { label: '结论更新', color: 'green' },
+  human_relay_sent: { label: '人工代发回复', color: 'magenta' },
+  issue_fixed: { label: '已标记修复', color: 'green' },
+  kb_curated: { label: '知识库沉淀', color: 'gold' },
+  notification_sent: { label: '通知已发送', color: 'default' },
+  agent_budget_exhausted: { label: 'Agent 预算耗尽', color: 'red' },
+  agent_run_unavailable: { label: 'Agent 暂不可用', color: 'red' },
+};
+
+const statusLabelMap: Record<string, string> = {
+  investigating: '排查中',
+  waiting_info: '待补充',
+  waiting_tech_assist: '待技术协助',
+  confirmed_issue: '已确认问题',
+  answered: '已答复',
+  escalated: '已转人工',
+  human_handling: '人工处理中',
+  closed: '已关闭',
+};
+
+const statusReasonMap: Record<string, string> = {
+  dingtalk_dispatcher_created: '钉钉调度建单',
+  'ticket created': '创建工单',
+  auto_closed: '超时自动关闭',
+};
+
+function formatTimelineTime(value?: string): string {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleString('zh-CN', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+}
+
 function summarizeTimelinePayload(type: string, raw: unknown): string | null {
   if (!raw || typeof raw !== 'object') return null;
   const p = raw as Record<string, unknown>;
   if (type === 'status_changed' && typeof p.to === 'string') {
-    return `状态变更为 ${p.to}${typeof p.reason === 'string' && p.reason ? ` · ${p.reason}` : ''}`;
+    const toLabel = statusLabelMap[p.to] ?? p.to;
+    const rawReason = typeof p.reason === 'string' ? p.reason : '';
+    const reasonLabel = rawReason ? (statusReasonMap[rawReason] ?? rawReason) : '';
+    return `状态变更为 ${toLabel}${reasonLabel ? ` · ${reasonLabel}` : ''}`;
   }
   if (type === 'im_message' && typeof p.text === 'string') {
     const sender = typeof p.sender_name === 'string' && p.sender_name ? `${p.sender_name}: ` : '';
@@ -66,6 +118,7 @@ function summarizeTimelinePayload(type: string, raw: unknown): string | null {
 
 export function TicketDetailPage() {
   const { id = '' } = useParams();
+  const location = useLocation();
   const navigate = useNavigate();
   const qc = useQueryClient();
   const [assistText, setAssistText] = useState('');
@@ -206,62 +259,86 @@ export function TicketDetailPage() {
   const runItems = runs?.items ?? [];
   const fileCount = assistFilesItems.length;
 
+  let latestWaitingInfo: { why?: string; questions: string[] } | null = null;
+  for (let i = timelineItems.length - 1; i >= 0; i--) {
+    const ev = timelineItems[i];
+    if (ev.type === 'agent_report' && ev.payload && typeof ev.payload === 'object') {
+      const p = ev.payload as { why?: unknown; questions?: unknown };
+      const qs = Array.isArray(p.questions)
+        ? p.questions.filter((q): q is string => typeof q === 'string' && q.trim() !== '')
+        : [];
+      if (qs.length > 0 || (typeof p.why === 'string' && p.why.trim() !== '')) {
+        latestWaitingInfo = {
+          why: typeof p.why === 'string' ? p.why.trim() : undefined,
+          questions: qs,
+        };
+        break;
+      }
+    }
+  }
+
   return (
     <Space direction="vertical" size={16} style={{ width: '100%' }}>
-      <Card>
-        <Row justify="space-between" align="middle" gutter={[12, 12]}>
-          <Col xs={24} lg={15}>
-            <Space direction="vertical" size={6} style={{ width: '100%' }}>
-              <Space wrap size={6}>
-                <Button size="small" onClick={() => navigate('/tickets')}>
-                  工单列表
-                </Button>
-                <Typography.Text strong style={{ color: '#4f46e5', fontSize: 15 }}>
-                  {ticket.number}
-                </Typography.Text>
-                <TicketStatusTag status={ticket.status} />
-                <HandlingModeTag mode={ticket.handling_mode} />
-                <IssueKindTag kind={ticket.issue_kind} />
-                {sourceTag}
-              </Space>
-              <Typography.Title level={4} style={{ margin: 0 }}>
-                {ticket.title}
-              </Typography.Title>
+      <Card styles={{ body: { padding: '14px 20px' } }}>
+        <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}>
+          <div style={{ minWidth: 0 }}>
+            <Button
+              type="text"
+              size="small"
+              icon={<ArrowLeftOutlined />}
+              onClick={() =>
+                location.key !== 'default'
+                  ? navigate(-1)
+                  : navigate(`/projects/${ticket.project_id}?tab=tickets`)
+              }
+              style={{ paddingInline: 4, marginInlineStart: -4, marginBottom: 4 }}
+            >
+              返回
+            </Button>
+            <Typography.Title level={4} style={{ margin: 0 }}>
+              {ticket.title}
+            </Typography.Title>
+            <Space wrap size={[6, 6]} style={{ marginTop: 8 }}>
+              <Typography.Text strong style={{ color: '#4f46e5', fontSize: 15 }}>
+                {ticket.number}
+              </Typography.Text>
+              <TicketStatusTag status={ticket.status} />
+              <HandlingModeTag mode={ticket.handling_mode} />
+              <IssueKindTag kind={ticket.issue_kind} />
+              {sourceTag}
             </Space>
-          </Col>
-          <Col xs={24} lg={9} style={{ display: 'flex', justifyContent: 'flex-end' }}>
-            <Space wrap>
-              {ticket.handling_mode === 'ai' && ticket.status !== 'closed' && (
-                <Button
-                  danger
-                  icon={<StopOutlined />}
-                  loading={actionMut.isPending}
-                  onClick={() => actionMut.mutate({ action: 'takeover', reason: '转为人工处理，停止自动回复' })}
-                >
-                  转为人工处理
-                </Button>
-              )}
-              {(ticket.status === 'confirmed_issue' || ticket.status === 'human_handling') && (
-                <Button type="primary" icon={<CheckCircleOutlined />} onClick={() => setFixModalOpen(true)}>
-                  标记已修复
-                </Button>
-              )}
-              {ticket.conversation_id && (
-                <Button icon={<SendOutlined />} onClick={() => setRelayModalOpen(true)}>
-                  {ticket.conversation_type === 'direct' ? '代发回复到钉钉单聊' : '代发回复到钉钉群'}
-                </Button>
-              )}
-              {ticket.status !== 'closed' ? (
-                <Button onClick={() => actionMut.mutate({ action: 'close' })}>关闭工单</Button>
-              ) : (
-                <Button onClick={() => actionMut.mutate({ action: 'reopen' })}>重开工单</Button>
-              )}
-              <Button icon={<DownloadOutlined />} href={`/api/v1/tickets/${ticket.id}/export`}>
-                导出 Zip
+          </div>
+          <Space wrap size={[8, 8]} style={{ marginLeft: 'auto', justifyContent: 'flex-end' }}>
+            {ticket.handling_mode === 'ai' && ticket.status !== 'closed' && (
+              <Button
+                danger
+                icon={<StopOutlined />}
+                loading={actionMut.isPending}
+                onClick={() => actionMut.mutate({ action: 'takeover', reason: '转为人工处理，停止自动回复' })}
+              >
+                转为人工处理
               </Button>
-            </Space>
-          </Col>
-        </Row>
+            )}
+            {(ticket.status === 'confirmed_issue' || ticket.status === 'human_handling') && (
+              <Button type="primary" icon={<CheckCircleOutlined />} onClick={() => setFixModalOpen(true)}>
+                标记已修复
+              </Button>
+            )}
+            {ticket.conversation_id && (
+              <Button icon={<SendOutlined />} onClick={() => setRelayModalOpen(true)}>
+                {ticket.conversation_type === 'direct' ? '代发回复到钉钉单聊' : '代发回复到钉钉群'}
+              </Button>
+            )}
+            {ticket.status !== 'closed' ? (
+              <Button onClick={() => actionMut.mutate({ action: 'close' })}>关闭工单</Button>
+            ) : (
+              <Button onClick={() => actionMut.mutate({ action: 'reopen' })}>重开工单</Button>
+            )}
+            <Button icon={<DownloadOutlined />} href={`/api/v1/tickets/${ticket.id}/export`}>
+              导出 Zip
+            </Button>
+          </Space>
+        </div>
       </Card>
 
       {ticket.handling_mode === 'human' && (
@@ -271,12 +348,33 @@ export function TicketDetailPage() {
       <Row gutter={[16, 16]} align="top">
         <Col xs={24} xl={16}>
           <Space direction="vertical" size={16} style={{ width: '100%' }}>
-            <Card title="模型消耗">
-              <ModelUsagePanel
-                ticketId={id}
-                footnote="只统计这张工单的工单 Agent。调度 Agent 的消耗记在系统设置的模型用量里，不记在工单上。"
-              />
-            </Card>
+            {ticket.status === 'waiting_info' && latestWaitingInfo && (
+              <Card title="待补充信息">
+                <Alert
+                  type="warning"
+                  showIcon
+                  message="AI 排查需要以下补充信息"
+                  description={
+                    <Space direction="vertical" size={8} style={{ width: '100%', marginTop: 4 }}>
+                      {latestWaitingInfo.questions.length > 0 && (
+                        <ol style={{ paddingLeft: 20, margin: 0 }}>
+                          {latestWaitingInfo.questions.map((q, idx) => (
+                            <li key={idx} style={{ marginBottom: 4 }}>
+                              {q}
+                            </li>
+                          ))}
+                        </ol>
+                      )}
+                      {latestWaitingInfo.why && (
+                        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                          说明：{latestWaitingInfo.why}
+                        </Typography.Text>
+                      )}
+                    </Space>
+                  }
+                />
+              </Card>
+            )}
             {ticket.ai_conclusion && (
               <Card title="结论与证据">
                 <Alert
@@ -367,14 +465,14 @@ export function TicketDetailPage() {
 
                         <div>
                           <Typography.Text strong style={{ display: 'block', marginBottom: 8 }}>
-                            技术协助文件
+                            工单附件（群聊与技术协助）
                           </Typography.Text>
                           {assistFileError instanceof Error ? (
                             <Typography.Text type="danger">{assistFileError.message}</Typography.Text>
                           ) : assistFilesLoading ? (
-                            <Typography.Text type="secondary">正在读取协助文件…</Typography.Text>
+                            <Typography.Text type="secondary">正在读取附件…</Typography.Text>
                           ) : fileCount === 0 ? (
-                            <Typography.Text type="secondary">暂无技术协助文件</Typography.Text>
+                            <Typography.Text type="secondary">暂无工单附件</Typography.Text>
                           ) : (
                             <Space direction="vertical" size={12} style={{ width: '100%' }}>
                               {assistFilesItems.map((file) => (
@@ -444,15 +542,37 @@ export function TicketDetailPage() {
                         <Timeline
                           items={timelineItems.map((ev) => {
                             const summaryText = summarizeTimelinePayload(ev.type, ev.payload);
+                            const meta = timelineEventMeta[ev.type] ?? { label: ev.type, color: 'geekblue' };
+                            const timeText = formatTimelineTime(ev.created_at);
                             return {
                               children: (
                                 <div>
-                                  <Space wrap size={6}>
-                                    <Tag color="geekblue">{ev.type}</Tag>
-                                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                                      {ev.actor}
-                                    </Typography.Text>
-                                  </Space>
+                                  <div
+                                    style={{
+                                      display: 'flex',
+                                      justifyContent: 'space-between',
+                                      alignItems: 'center',
+                                      flexWrap: 'wrap',
+                                      gap: 6,
+                                    }}
+                                  >
+                                    <Space wrap size={6}>
+                                      <Tag color={meta.color} style={{ marginInlineEnd: 0 }}>
+                                        {meta.label}
+                                      </Tag>
+                                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                                        {ev.actor}
+                                      </Typography.Text>
+                                    </Space>
+                                    {timeText && (
+                                      <Typography.Text
+                                        type="secondary"
+                                        style={{ fontSize: 12, fontVariantNumeric: 'tabular-nums' }}
+                                      >
+                                        {timeText}
+                                      </Typography.Text>
+                                    )}
+                                  </div>
                                   {summaryText && (
                                     <Typography.Paragraph style={{ margin: '6px 0 4px', fontSize: 13 }}>
                                       {summaryText}
@@ -517,7 +637,8 @@ export function TicketDetailPage() {
         </Col>
 
         <Col xs={24} xl={8}>
-          <Card title="工单属性">
+          <Space direction="vertical" size={16} style={{ width: '100%' }}>
+            <Card title="工单属性">
             <Descriptions column={1} size="small">
               <Descriptions.Item label="来源渠道">{sourceTag}</Descriptions.Item>
               <Descriptions.Item label="上报人">{ticket.reporter_name || '-'}</Descriptions.Item>
@@ -532,7 +653,14 @@ export function TicketDetailPage() {
                   </Space>
                 </Descriptions.Item>
               )}
-              <Descriptions.Item label="优先级">{ticket.priority}</Descriptions.Item>
+              <Descriptions.Item label="优先级">
+                <Space size={8}>
+                  <PriorityTag priority={ticket.priority} />
+                  <Typography.Text type="secondary">
+                    {priorityLevel(ticket.priority).name}：{priorityLevel(ticket.priority).rule}
+                  </Typography.Text>
+                </Space>
+              </Descriptions.Item>
               <Descriptions.Item label="分类">{ticket.category}</Descriptions.Item>
               <Descriptions.Item label="认领人">{ticket.assignee_name || '-'}</Descriptions.Item>
               <Descriptions.Item label="影响版本">{ticket.affected_version || '-'}</Descriptions.Item>
@@ -554,7 +682,14 @@ export function TicketDetailPage() {
                 </Space>
               </>
             )}
-          </Card>
+            </Card>
+            <Card title="模型消耗">
+              <ModelUsagePanel
+                ticketId={id}
+                footnote="只统计这张工单的工单 Agent。调度 Agent 的消耗记在系统设置的模型用量里，不记在工单上。"
+              />
+            </Card>
+          </Space>
         </Col>
       </Row>
 

@@ -9,7 +9,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Button, Card, Col, List, Row, Space, Tag, Typography } from 'antd';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../api/client';
-import { HandlingModeTag, IssueKindTag, TicketStatusTag } from '../components/TicketBadges';
+import { HandlingModeTag, IssueKindTag, TicketStatusTag, priorityText } from '../components/TicketBadges';
 import type { Ticket } from '../types/domain';
 
 function renderSourceBadge(t: Ticket) {
@@ -40,7 +40,6 @@ export function DashboardPage() {
       accent: '#7c3aed',
       bg: '#f5f3ff',
       icon: <CustomerServiceOutlined />,
-      to: '/tickets?status=waiting_tech_assist',
     },
     {
       label: '已确认缺陷 / 待修复',
@@ -48,7 +47,6 @@ export function DashboardPage() {
       accent: '#ea580c',
       bg: '#fff7ed',
       icon: <BugOutlined />,
-      to: '/tickets?status=confirmed_issue',
     },
     {
       label: '人工处理中',
@@ -56,7 +54,6 @@ export function DashboardPage() {
       accent: '#e11d48',
       bg: '#fff1f2',
       icon: <CheckCircleOutlined />,
-      to: '/tickets?status=human_handling',
     },
     {
       label: 'AI 排查中',
@@ -64,7 +61,6 @@ export function DashboardPage() {
       accent: '#4f46e5',
       bg: '#eef2ff',
       icon: <RobotOutlined />,
-      to: '/tickets?status=investigating',
     },
   ];
 
@@ -87,8 +83,8 @@ export function DashboardPage() {
             实时关注待协助工单、缺陷进度与多通道接入动态
           </Typography.Text>
         </div>
-        <Button onClick={() => navigate('/tickets')} icon={<RightOutlined />} iconPosition="end">
-          查看全部工单
+        <Button onClick={() => navigate('/projects')} icon={<RightOutlined />} iconPosition="end">
+          进入项目
         </Button>
       </div>
 
@@ -96,9 +92,7 @@ export function DashboardPage() {
         {kpis.map((item) => (
           <Col key={item.label} xs={12} md={6}>
             <Card
-              hoverable
-              onClick={() => navigate(item.to)}
-              className="mendora-kpi-accent mendora-card-hover"
+              className="mendora-kpi-accent"
               style={{ ['--kpi-accent' as string]: item.accent, height: '100%' }}
               styles={{ body: { padding: '16px 18px' } }}
             >
@@ -185,8 +179,8 @@ export function DashboardPage() {
           <Card
             title="近期工单"
             extra={
-              <Button type="link" size="small" onClick={() => navigate('/tickets')} style={{ paddingInline: 0 }}>
-                全部
+              <Button type="link" size="small" onClick={() => navigate('/projects')} style={{ paddingInline: 0 }}>
+                项目
               </Button>
             }
             style={{ height: '100%' }}
@@ -216,7 +210,7 @@ export function DashboardPage() {
                       <Space wrap size={8} style={{ marginTop: 4, fontSize: 12 }}>
                         {renderSourceBadge(t)}
                         <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                          上报人：{t.reporter_name || '未知'} · 优先级：{t.priority}
+                          上报人：{t.reporter_name || '未知'} · 优先级：{priorityText(t.priority)}
                         </Typography.Text>
                       </Space>
                     }

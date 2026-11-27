@@ -4,14 +4,12 @@ import zhCN from 'antd/locale/zh_CN';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { api } from './api/client';
 import { AppLayout } from './layouts/AppLayout';
-import { AgentRuntimePage } from './pages/AgentRuntimePage';
 import { DashboardPage } from './pages/DashboardPage';
 import { LoginPage } from './pages/LoginPage';
 import { ProjectDetailPage } from './pages/ProjectDetailPage';
 import { ProjectsPage } from './pages/ProjectsPage';
 import { SystemSettingsPage } from './pages/SystemSettingsPage';
 import { TicketDetailPage } from './pages/TicketDetailPage';
-import { TicketsPage } from './pages/TicketsPage';
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } },
@@ -45,8 +43,8 @@ function AuthGate() {
     <Routes>
       <Route element={<AppLayout user={data.user} onLogout={handleLogout} />}>
         <Route path="/" element={<DashboardPage />} />
-        <Route path="/agents" element={<AgentRuntimePage />} />
-        <Route path="/tickets" element={<TicketsPage />} />
+        <Route path="/agents" element={<Navigate to="/projects" replace />} />
+        <Route path="/tickets" element={<Navigate to="/projects" replace />} />
         <Route path="/tickets/:id" element={<TicketDetailPage />} />
         <Route path="/projects" element={<ProjectsPage />} />
         <Route path="/projects/:projectId" element={<ProjectDetailPage />} />
