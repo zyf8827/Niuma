@@ -11,7 +11,7 @@
 | `investigating` | `waiting_info`、`waiting_tech_assist`、`confirmed_issue`、`answered`、`escalated`、`human_handling`、`closed` |
 | `waiting_info` | `investigating`、`escalated`、`human_handling`、`closed` |
 | `waiting_tech_assist` | `investigating`、`escalated`、`human_handling`、`closed` |
-| `confirmed_issue` | `closed`、`escalated`、`human_handling` |
+| `confirmed_issue` | `investigating`（协作补充）、`closed`、`escalated`、`human_handling` |
 | `answered` | `closed`、`investigating`、`escalated`、`human_handling` |
 | `escalated` | `human_handling`、`closed`、`investigating` |
 | `human_handling` | `closed`、`investigating` |
@@ -29,13 +29,14 @@
 | 函数 | 用途 |
 | --- | --- |
 | `ApplyTechAssistReply` | 技术协助回复：`waiting_tech_assist → investigating`；已经是 `investigating` 则只刷新活动时间（允许主动补充）；人工模式下拒绝 |
+| `ApplyCollaboration` | Web 协作补充。人工模式保留原状态与静默，AI 模式进入排查，已关闭工单拒绝提交 |
 | `MarkConfirmedIssueFixed` | 填写 `fixed_version` 后关闭已确认缺陷；`fixed_version` 必填 |
 | `ShouldAutoClose` | 只对 `answered` 且超过阈值的工单返回 true；`confirmed_issue` 不会自动关闭 |
 
 与设计意图有出入的现状，改动前先知道：
 
 - 根 `README.md` 的状态图用的是 `open`、`waiting_user` 这类名称，与代码常量不一致，以上表为准。
-- `confirmed_issue` 也能用通用的 `close` 动作直接关闭，状态机层不要求 `fixed_version`；只有 `MarkConfirmedIssueFixed` 强制要求。
+- 关闭前须有人工结论或带证据的 AI 结论。标记修复以修复版本作为结果。等待补充超时以「未解决」归档。自动归档已答复工单前核对已有结论。
 - 从 `closed` 重开到 `human_handling` 时同样 `reopened_count+1`。
 - 等待补充可按项目配置超时关单。技术协助在项目配置为 `escalate` 时超时转人工。
 
@@ -50,7 +51,7 @@
 
 系统提示词依次是：角色与三条铁律 → Project 档案（`profile_md`）→ 工单 Agent 的私有记忆 `MEMORY.md` → 项目附加指令（`ticket_agent.extra_prompt`）。
 
-Web 建单、重开、交回 AI 和技术协助回复会将工单变化及时间线任务同时持久化。调度器每秒按系统 `sandbox.max_global_concurrent_agents`（缺省 5）补位启动工单 Agent，同一项目同时不超过 `ticket_agent.max_concurrent`（缺省 3）。单轮时长、步数和 token 用 `TicketAgentConfig.Resolved`：缺省 15 分钟、40 步、80 万 token；单工单累计缺省 300 万 token，达到后写 `agent_budget_exhausted` 并不再自动排查。认领后的租约比这一轮时长多 1 分钟。同工单按顺序认领，旧租约不能确认后来重领的任务。重启后使用工单资料和最近 20 条时间线重新组装上下文。人工接管或工单版本变化会取消旧运行，旧版本无权提交状态变更。
+Web 建单、重开、交回 AI 和技术协助回复会将工单变化及时间线任务同时持久化。调度器每秒按系统 `sandbox.max_global_concurrent_agents`（缺省 5）补位启动工单 Agent，同一项目同时不超过 `ticket_agent.max_concurrent`（缺省 3）。单轮时长、步数和 token 用 `TicketAgentConfig.Resolved`：缺省 15 分钟、40 步、80 万 token；单工单累计缺省 300 万 token，达到后写 `agent_budget_exhausted` 并不再自动排查。认领后的租约比这一轮时长多 1 分钟。同工单按顺序认领，旧租约不能确认后来重领的任务。重启后通过工单会话检查点续接，首次运行载入最近 20 条时间线。人工处理期间的协作补充只记到时间线，显式交回智能体时同事务写入新任务，并把这期间的全部补充和统计送入会话。人工接管或工单版本变化会取消旧运行，旧版本无权提交状态变更。
 
 工具集（`BuildToolset`）包含下面 9 个内置工具（Web 工单执行器还会按条件额外装入沙箱文件工具、外部知识源与多模态工具）：
 
@@ -63,11 +64,12 @@ Web 建单、重开、交回 AI 和技术协助回复会将工单变化及时间
 | `update_summary` | 改工单 | 否 | 更新工单摘要并写 `summary_updated` 事件到时间线 |
 | `request_info` | 改工单 | 是 | 迁往 `waiting_info`，写 `agent_report` 事件 |
 | `request_tech_assist` | 改工单 | 是 | 迁往 `waiting_tech_assist`，把问题写进 `tech_assist_prompt`，写 `tech_assist_requested` 事件 |
-| `submit_conclusion` | 改工单 | 是 | 先过证据守卫；`issue_kind` 为 `bug` / `enhancement` 迁往 `confirmed_issue`，否则迁往 `answered`；写 `conclusion_set` 事件 |
+| `submit_conclusion` | 改工单 | 是 | 须提交结果摘要与可核对证据并通过证据守卫；`issue_kind` 为 `bug` / `enhancement` 迁往 `confirmed_issue`，否则迁往 `answered`；写 `conclusion_set` 事件 |
 | `request_escalation` | 改工单 | 是 | 迁往 `escalated`（随即锁定人工模式），写 `agent_report` 事件 |
 
 注意：
 
+- 工单 Agent 仅返回普通文本时，Harness 提醒它用工具提交结论或明确后续动作。再次仅返回文本时记录未提交结论，工单保留待排查状态。
 - 四个终结工具都只改状态与时间线，**不调用通知服务**，也不会让调度 Agent 发言。
 - 终结工具直接调 `ticket.Transition`，状态机不允许的迁移会以工具错误的形式返回给模型（例如工单还在 `waiting_info` 时直接 `submit_conclusion`）。
 - `submit_conclusion` 会用结论里的 `category` 覆盖工单的 `category`，模型漏填时会被置空。
@@ -88,7 +90,11 @@ Web 建单、重开、交回 AI 和技术协助回复会将工单变化及时间
 | `max_steps_per_run` / `max_tokens_per_run` / `max_seconds_per_run` | 16 步 / 20 万 token / 180 秒 | 单次运行预算 |
 | `debounce_seconds` / `debounce_max_seconds` | 8 秒 / 45 秒 | 同一会话连续发言合并成一轮。安静达到静默秒数，或从第一句起超过最长等待，才调用模型。0 表示立即跑 |
 
-工具：`create_ticket`、`append_to_ticket`、`query_ticket`、`escalate_ticket`、`close_ticket`、`ignore_message`、`reply`。未配置模型档位或供应商 API Key 时静默跳过，不建单也不对外回复。
+工具：`create_ticket`、`append_to_ticket`、`query_ticket`、`escalate_ticket`、`close_ticket`、`ignore_message`、`reply`，开启 `allow_quick_answer` 时额外挂载 `kb_search`、`kb_read`、`ticket_search`。未配置模型档位或供应商 API Key 时静默跳过，不建单也不对外回复。其中：
+
+- 开启 `allow_quick_answer`（默认开启）时，调度 Agent 建新单前可先查项目公共知识库与相似历史工单（仅返回非技术处理建议、修复版本与工单链接）；若命中明确且确定的解决方案，直接通过 `reply` 回复具体解决方案（可附相似历史工单编号与链接），无需新建工单；无法确定时正常建单排查。
+- 调用 `create_ticket` 建单成功后会立即发送受理确认回复（并附上工单链接与 `@` 相关人）同时直接结束本轮，避免多余的二次模型推理拖慢回复；随后若该会话支持 `dws` 拉取或存在并发入站消息，`dingtalk_wiring` 会在 `channel.mention_immediate_pull_timeout_sec`（默认 3 秒）超时内循环拉取最新群聊消息，将同轮补充信息/附件静默归并入该工单而不重复回复。
+- 非显式触发（`dingtalk.context`）下调用 `append_to_ticket` 会静默归并并直接结束本轮，不会将模型摘要文本误发到群内。
 
 优先级只有 P1–P4，标准写在 `domain.PriorityStandard`，调度提示词和 `create_ticket` 的参数都用这一份。P1 是生产不可用或错误正在扩散，P2 是核心功能受损但有临时绕过，P3 是个别功能异常且主流程还能用，P4 是体验、咨询或可排期的改进。空值、`medium` 这类自由文本和无法识别的值都记成 P3。
 
@@ -96,7 +102,7 @@ Web 建单、重开、交回 AI 和技术协助回复会将工单变化及时间
 
 同一会话用 `convMu` 串行更新窗口，模型调用不占这把锁。运行中又收到新触发时不取消本轮（取消可能把同一件事建成两张工单），本轮结束后再按静默时间合并一轮。未 `@` 的群消息仍立即做规则归属；若此时已在等待调度，这些插话会把静默计时往后推，但不超过最长等待。
 
-受理线索、快速答复和重复问题合并仍未做。`allow_quick_answer` 与 `quick_answer_min_score` 不生效。
+受理线索与重复问题自动合并仍未做。`quick_answer_min_score` 暂不参与阈值截断（知识库当前为词法 RRF 打分，由调度 Agent 结合知识库条目与历史工单自主判断是否满足确定方案直接答复）。
 
 ### 出站守卫（`channel.OutboundGuard`）
 

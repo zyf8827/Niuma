@@ -62,6 +62,8 @@ type Tool interface {
 - **收件箱双模式**（借鉴 pi）：`steer` 在下一步 LLM 调用前插入；`follow_up` 只在 Agent 本要停下时触发新一轮。
 - **`BeforeToolCall` 钩子**：返回非空原因即拒绝执行，结果为 `blocked by hook: ...`。
 
+工单 Agent 按工单持久化会话。每次唤醒使用当前系统提示词，恢复已完成的对话、工具调用及结果，再追加新增时间线和资料位置。检查点放在沙箱外的 `<data_dir>/agent_sessions/<工单 ID>.json`，在完整工具批次、最终回复和压缩后原子更新。进程重启后可继续该工单会话。运行预算和工单状态仍决定何时暂停及唤醒。
+
 ## 3. 上下文压缩（`runtime/compaction.go`）
 
 - 触发条件：估算上下文超过 `MaxContextTokens` 的 70%。估算优先用最近一次真实用量，加上其后消息的估算值（约 3 字节折 1 token）。
@@ -90,10 +92,12 @@ type Tool interface {
 
 ## 5. 沙箱（`harness/sandbox`）
 
+工单 Agent 每轮按当次可用资料创建独立容器，运行结束后清理。每轮挂载同一个工单工作区 `<data_dir>/workspaces/<工单 ID>`，主机文件工具与沙箱通过工作区所属组共享写权限。文件可跨轮使用。附件下载完成后才写入唤醒事件；提示词列出附件的只读路径与相对 file_id。ZIP 内日志可用 `文件相对路径!条目名` 核验摘录，支持 ZIP 内的 Gzip 日志。
+
 容器内的固定布局：
 
 ```text
-/workspace                 读写   ← 每个 Agent 实例独立的主机目录
+/workspace                 读写   ← 工单级持久目录
 /readonly/repos            只读   ← 工单快照对应的源码工作树
 /readonly/attachments      只读   ← 本工单附件（含 tech_assist/）
 /readonly/kb               只读   ← 本 project 公共知识库

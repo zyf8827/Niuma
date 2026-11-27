@@ -56,19 +56,19 @@
 | `GET /tickets` | 全部工单；筛选参数 `project_id`、`status`、`mode`、`issue_kind`、`q` |
 | `GET`、`POST /projects/{id}/tickets` | 项目工单列表、创建（`title` 必填；`priority` 只接受 P1–P4，空值和其他写法记为 P3；建单时同事务写入工单 Agent 事件） |
 | `GET /tickets/{id}`、`GET /tickets/{id}/timeline` | 工单详情、时间线 |
-| `POST /tickets/{id}/actions` | `{action, reason}`；`action` 取 `takeover`、`claim`、`close`、`reopen`、`return_to_ai` |
-| `POST /tickets/{id}/tech-assist` | 技术协助回复：`multipart/form-data`（`content_md` 加多个 `files`）或 JSON（`content_md`、`files`）；上传文件以唯一文件名保存到 `<data_dir>/attachments/<工单ID>/tech_assist/`，请求上限 64 MiB。状态与唤醒事件同事务写入 |
+| `POST /tickets/{id}/actions` | `{action, reason}`；`action` 取 `takeover`、`claim`、`close`、`reopen`、`return_to_ai`；仅人工处理中的工单可显式交回智能体，此动作写入人工期间补充条数、文字条数和附件数并唤醒；`close` 可带 `resolution`（`resolved\|unresolved\|duplicate\|invalid`）和 `human_conclusion_md`，结果与关闭同事务保存。无既有且没有新结论时拒绝关闭 |
+| `POST /tickets/{id}/tech-assist` | 工单协作补充：`multipart/form-data`（`content_md` 加多个 `files`）或 JSON（`content_md`、`files`）；上传文件以唯一文件名保存到 `<data_dir>/attachments/<工单ID>/tech_assist/`，请求上限 64 MiB。AI 处理中的工单提交后进入排查并唤醒智能体。人工处理中仅记录，交回智能体时一并传入。已关闭工单的协作区只读 |
 | `GET /tickets/{id}/tech-assist/files` | 已登录即可。列出该工单 `tech_assist/` 下的普通文件，兼容旧文件名与 `file_<唯一ID>_原名`。不含目录、符号链接和其他非普通文件；目录不存在时 `items` 为空 |
 | `GET /tickets/{id}/tech-assist/file?name=` | 已登录即可。按单个文件名读取上述目录中的一个普通文件。txt、text、log、md、markdown、json、yaml、yml、csv、toml、ini、conf、cfg 以 `text/plain` 内联；png、jpeg、gif、webp 以内联光栅图返回。HTML、SVG 及其他类型仅以 `application/octet-stream` 附件下载，并设置 `X-Content-Type-Options: nosniff` 与 `Content-Security-Policy: sandbox`，避免活动内容同源内联。拒绝目录外路径、目录和符号链接。详情页文本预览最多读取前 256 KiB |
 | `POST /tickets/{id}/mark-fixed` | `{fixed_version, fix_ref, note_md, notify_reporter}`；`note_md` 会覆盖人工结论 |
 | `POST /tickets/{id}/relay-reply` | `{content}`；人工代发回复到原钉钉群会话（豁免 `OutboundGuard`）并写时间线 |
-| `PUT /tickets/{id}/human-conclusion` | 写人工结论 |
+| `PUT /tickets/{id}/human-conclusion` | 写入非空人工结论。处理结果卡片优先显示人工结论 |
 | `GET /tickets/{id}/export` | 流式返回 zip（`ticket.json`、`README.md`、`timeline.jsonl`、`agent/`、`attachments/`） |
 | `GET /agent-runtime` | 已登录。按项目返回运行拓扑：钉钉 IM、Web 建单、调度 Agent，以及未关闭工单上的工单 Agent、知识库迁移、知识整理和记忆反思。状态来自工单、最近一次运行记录和迁移任务。工单卡片另带该工单工单 Agent 的输入、输出和调用次数 |
 | `GET /live` | 已登录。SSE。工单、Agent 运行或知识库迁移写入提交后推送 `event: status`。缓冲满时改推 `kind=refresh`。心跳 15 秒并复查会话 |
 | `GET /tickets/{id}/agent/runs` | 工单的 Agent 运行记录 |
-| `GET /tickets/{id}/model-usage` | 已登录。该工单工单 Agent 的模型用量（输入、输出、调用次数，按模型汇总）。调度 Agent 不计入 |
-| `GET /system/model-usage` | 仅超管。全部 Agent 的模型用量，按模型和角色汇总 |
+| `GET /tickets/{id}/model-usage` | 已登录。该工单工单 Agent 的模型用量（输入、输出、调用次数，按模型汇总）。调度 Agent 不计入。响应另含按北京时间聚合的 `days`、`weeks`、`months`，工单页不展示 |
+| `GET /system/model-usage` | 仅超管。全部 Agent 的模型用量，按模型和角色汇总，并按北京时间给出 `days`（`YYYY-MM-DD`，每天另含 `models`）、`weeks`（周一 `YYYY-MM-DD`）、`months`（`YYYY-MM`）。没有调用的时段不出现 |
 | `GET /agent-runs/{id}/events` | 运行事件 |
 | `GET /agent-runs/{id}/stream` | SSE，回放已落库事件并订阅实时事件。知识库迁移与工单 Agent 都发布实时事件 |
 | `GET`、`PUT /system/ldap` | 管理员读取或应用 LDAP 设置。绑定密码仅可写，响应只返回是否已设置。保存即时生效，重启后读取启动配置 |
