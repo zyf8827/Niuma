@@ -24,3 +24,5 @@ web/.vite/
 .idea/
 .vscode/
 *.swp
+
+.history/
