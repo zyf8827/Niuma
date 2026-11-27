@@ -1,4 +1,4 @@
-import { CopyOutlined, DeleteOutlined, PlusOutlined, ReloadOutlined, SaveOutlined, SyncOutlined } from '@ant-design/icons';
+import { BugOutlined, CopyOutlined, DeleteOutlined, PlusOutlined, ReloadOutlined, SaveOutlined, SyncOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Alert,
@@ -21,6 +21,7 @@ import {
 import { useEffect, useState } from 'react';
 import { api } from '../api/client';
 import type { DingTalkBotConfig, DingTalkGroupBinding, DwsGroup, Project } from '../types/domain';
+import { DingTalkMessageDebug } from './DingTalkMessageDebug';
 
 export function ProjectDingTalkGroupsCard({
   project,
@@ -35,6 +36,7 @@ export function ProjectDingTalkGroupsCard({
 }) {
   const qc = useQueryClient();
   const [addOpen, setAddOpen] = useState(false);
+  const [debugOpen, setDebugOpen] = useState(false);
   const [dwsGroups, setDwsGroups] = useState<DwsGroup[]>([]);
   const [form] = Form.useForm();
   const [botForm] = Form.useForm();
@@ -215,8 +217,26 @@ export function ProjectDingTalkGroupsCard({
           </div>
 
           <Space wrap size={10}>
+            <Button size="small" icon={<BugOutlined />} disabled={false} onClick={() => setDebugOpen(true)}>
+              消息调试
+            </Button>
             <Form.Item name="enabled" valuePropName="checked" style={{ marginBottom: 0 }}>
-              <Switch checkedChildren="启用" unCheckedChildren="停用" />
+              <Switch
+                checkedChildren="启用"
+                unCheckedChildren="停用"
+                loading={saveBotMut.isPending}
+                onChange={(checked) => {
+                  if (!canEdit) return;
+                  const vals = botForm.getFieldsValue();
+                  const hasSecret =
+                    Boolean(vals.app_secret?.trim()) || Boolean(project.agent_config.dingtalk_bot?.has_app_secret);
+                  if (!checked || (Boolean(vals.app_key?.trim()) && hasSecret)) {
+                    saveBotMut.mutate({ ...vals, enabled: checked });
+                  } else {
+                    message.info('请先填写 AppKey 与 AppSecret 后点击“保存配置”');
+                  }
+                }}
+              />
             </Form.Item>
             <Button
               size="small"
@@ -500,6 +520,7 @@ export function ProjectDingTalkGroupsCard({
           )}
         </Form>
       </Modal>
+      <DingTalkMessageDebug projectId={project.id} open={debugOpen} onClose={() => setDebugOpen(false)} />
     </Space>
   );
 }

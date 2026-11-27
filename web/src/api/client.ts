@@ -7,6 +7,7 @@ import type {
   AgentRun,
   AuthSource,
   DingTalkBotStatusResponse,
+  DingTalkDebugEntry,
   DwsGroup,
   DwsLoginSession,
   DwsStatusResponse,
@@ -239,6 +240,10 @@ export const api = {
   // System
   getProjectDingTalkStatus: (projectId: string) =>
     request<DingTalkBotStatusResponse>(`/api/v1/projects/${projectId}/dingtalk/status`),
+  listDingTalkDebug: (projectId: string) =>
+    request<{ items: DingTalkDebugEntry[] }>(`/api/v1/projects/${projectId}/dingtalk/debug`),
+  clearDingTalkDebug: (projectId: string) =>
+    request<{ cleared: number }>(`/api/v1/projects/${projectId}/dingtalk/debug`, { method: 'DELETE' }),
   getSystemConfig: () => request<SystemConfigPayload>('/api/v1/system/config'),
   updateSystemConfig: (body: Partial<SystemConfigPayload>) =>
     request<SystemConfigPayload>('/api/v1/system/config', { method: 'PUT', body: JSON.stringify(body) }),

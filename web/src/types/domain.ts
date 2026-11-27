@@ -612,6 +612,27 @@ export interface DingTalkStreamStatus {
   reconnect_count?: number;
 }
 
+export interface DingTalkDebugEntry {
+  id: number;
+  received_at: string;
+  source: 'http' | 'stream' | string;
+  ok: boolean;
+  error?: string;
+  duplicate?: boolean;
+  unrouted?: boolean;
+  msg_id?: string;
+  msg_type?: string;
+  conversation_id?: string;
+  conversation_type?: string;
+  conversation_title?: string;
+  sender_id?: string;
+  sender_name?: string;
+  text?: string;
+  mentions_bot: boolean;
+  raw: string;
+  raw_truncated?: boolean;
+}
+
 export interface DingTalkBotStatusResponse {
   project_scoped?: boolean;
   mode: 'http' | 'stream' | string;
