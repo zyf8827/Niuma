@@ -2,10 +2,15 @@ package store
 
 import (
 	"context"
-	_ "embed"
+	"crypto/sha256"
+	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"path"
+	"sort"
 	"strings"
 	"time"
 
@@ -15,8 +20,44 @@ import (
 	"mendora/internal/domain"
 )
 
-//go:embed migrations/00001_init.sql
-var initMigrationSQL string
+//go:embed migrations/*.sql
+var migrationFiles embed.FS
+
+const migrationAdvisoryLockID int64 = 0x4d656e646f726101 // "Mendora\x01"
+
+type embeddedMigration struct {
+	version  string
+	sql      string
+	checksum string
+}
+
+func loadEmbeddedMigrations(fsys fs.FS) ([]embeddedMigration, error) {
+	entries, err := fs.ReadDir(fsys, "migrations")
+	if err != nil {
+		return nil, fmt.Errorf("read embedded migrations: %w", err)
+	}
+	var names []string
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".sql") {
+			names = append(names, e.Name())
+		}
+	}
+	sort.Strings(names)
+	out := make([]embeddedMigration, 0, len(names))
+	for _, name := range names {
+		raw, err := fs.ReadFile(fsys, path.Join("migrations", name))
+		if err != nil {
+			return nil, fmt.Errorf("read migration %s: %w", name, err)
+		}
+		sum := sha256.Sum256(raw)
+		out = append(out, embeddedMigration{
+			version:  name,
+			sql:      string(raw),
+			checksum: hex.EncodeToString(sum[:]),
+		})
+	}
+	return out, nil
+}
 
 // PostgresStore implements Store backed by PostgreSQL + pgvector via pgxpool.
 type PostgresStore struct {
@@ -45,9 +86,79 @@ func NewPostgresStore(ctx context.Context, connURL string) (*PostgresStore, erro
 
 func (p *PostgresStore) Close() { p.pool.Close() }
 
+// Migrate applies embedded migrations/*.sql in lexical order under a PG advisory lock.
+// shortcut: each file runs inside one transaction (CREATE INDEX CONCURRENTLY unsupported), add a -- no-tx header or switch to goose when needed.
 func (p *PostgresStore) Migrate(ctx context.Context) error {
-	_, err := p.pool.Exec(ctx, initMigrationSQL)
-	return err
+	migs, err := loadEmbeddedMigrations(migrationFiles)
+	if err != nil {
+		return err
+	}
+	conn, err := p.pool.Acquire(ctx)
+	if err != nil {
+		return fmt.Errorf("acquire migration connection: %w", err)
+	}
+	defer conn.Release()
+
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1)`, migrationAdvisoryLockID); err != nil {
+		return fmt.Errorf("acquire migration advisory lock: %w", err)
+	}
+	defer func() {
+		unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _ = conn.Exec(unlockCtx, `SELECT pg_advisory_unlock($1)`, migrationAdvisoryLockID)
+	}()
+
+	if _, err := conn.Exec(ctx, `
+		CREATE TABLE IF NOT EXISTS schema_migrations (
+			version TEXT PRIMARY KEY,
+			checksum TEXT NOT NULL,
+			applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+		)`); err != nil {
+		return fmt.Errorf("ensure schema_migrations: %w", err)
+	}
+
+	applied := map[string]string{}
+	rows, err := conn.Query(ctx, `SELECT version, checksum FROM schema_migrations`)
+	if err != nil {
+		return fmt.Errorf("query schema_migrations: %w", err)
+	}
+	for rows.Next() {
+		var ver, sum string
+		if err := rows.Scan(&ver, &sum); err != nil {
+			rows.Close()
+			return err
+		}
+		applied[ver] = sum
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	for _, m := range migs {
+		if prevSum, ok := applied[m.version]; ok {
+			if prevSum != m.checksum {
+				return fmt.Errorf("migration %s checksum mismatch: applied=%s current=%s", m.version, prevSum, m.checksum)
+			}
+			continue
+		}
+		tx, err := conn.Begin(ctx)
+		if err != nil {
+			return fmt.Errorf("begin migration %s: %w", m.version, err)
+		}
+		if _, err := tx.Exec(ctx, m.sql); err != nil {
+			_ = tx.Rollback(ctx)
+			return fmt.Errorf("apply migration %s: %w", m.version, err)
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO schema_migrations (version, checksum) VALUES ($1, $2)`, m.version, m.checksum); err != nil {
+			_ = tx.Rollback(ctx)
+			return fmt.Errorf("record migration %s: %w", m.version, err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return fmt.Errorf("commit migration %s: %w", m.version, err)
+		}
+	}
+	return nil
 }
 
 func (p *PostgresStore) CreateUser(ctx context.Context, u *domain.User) error {
@@ -462,6 +573,7 @@ func (p *PostgresStore) scanTicket(row pgx.Row) (*domain.Ticket, error) {
 	t.Status = domain.TicketStatus(status)
 	t.HandlingMode = domain.HandlingMode(mode)
 	t.IssueKind = domain.IssueKind(issueKind)
+	t.Priority = domain.NormalizePriority(t.Priority)
 	if len(partRaw) > 0 {
 		_ = json.Unmarshal(partRaw, &t.Participants)
 	}
@@ -788,4 +900,47 @@ func (p *PostgresStore) CompleteTicketAgentEvent(ctx context.Context, id, token 
 		return ErrConflict
 	}
 	return err
+}
+
+func (p *PostgresStore) CreateSession(ctx context.Context, token, userID string, expiresAt time.Time) error {
+	_, err := p.pool.Exec(ctx, `
+		INSERT INTO auth_sessions (token, user_id, expires_at)
+		VALUES ($1, $2, $3)
+		ON CONFLICT (token) DO UPDATE SET user_id=EXCLUDED.user_id, expires_at=EXCLUDED.expires_at`,
+		token, userID, expiresAt)
+	return err
+}
+
+func (p *PostgresStore) GetSession(ctx context.Context, token string) (string, time.Time, error) {
+	var userID string
+	var expiresAt time.Time
+	err := p.pool.QueryRow(ctx, `SELECT user_id, expires_at FROM auth_sessions WHERE token=$1`, token).Scan(&userID, &expiresAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", time.Time{}, ErrNotFound
+	}
+	return userID, expiresAt, err
+}
+
+func (p *PostgresStore) DeleteSession(ctx context.Context, token string) error {
+	_, err := p.pool.Exec(ctx, `DELETE FROM auth_sessions WHERE token=$1`, token)
+	return err
+}
+
+func (p *PostgresStore) FailInterruptedRuns(ctx context.Context, reason string) (int, error) {
+	now := time.Now().UTC()
+	tag1, err := p.pool.Exec(ctx, `
+		UPDATE kb_import_jobs
+		SET status='failed', error=$1, completed_at=$2
+		WHERE status IN ('queued', 'running')`, reason, now)
+	if err != nil {
+		return 0, err
+	}
+	tag2, err := p.pool.Exec(ctx, `
+		UPDATE agent_runs
+		SET status='failed', stop_reason='interrupted', ended_at=$1
+		WHERE status='running'`, now)
+	if err != nil {
+		return int(tag1.RowsAffected()), err
+	}
+	return int(tag1.RowsAffected() + tag2.RowsAffected()), nil
 }

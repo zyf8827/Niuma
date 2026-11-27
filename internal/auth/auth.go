@@ -60,13 +60,18 @@ func (s *Service) Login(ctx context.Context, username, password string) (*domain
 
 func (s *Service) newSession(u *domain.User) string {
 	tok := randomToken()
+	exp := time.Now().UTC().Add(s.ttl)
+	if err := s.store.CreateSession(context.Background(), tok, u.ID, exp); err == nil {
+		return tok
+	}
 	s.mu.Lock()
-	s.sessions[tok] = sessionEntry{UserID: u.ID, ExpiresAt: time.Now().Add(s.ttl)}
+	s.sessions[tok] = sessionEntry{UserID: u.ID, ExpiresAt: exp}
 	s.mu.Unlock()
 	return tok
 }
 
 func (s *Service) Logout(token string) {
+	_ = s.store.DeleteSession(context.Background(), token)
 	s.mu.Lock()
 	delete(s.sessions, token)
 	s.mu.Unlock()
@@ -76,13 +81,22 @@ func (s *Service) Resolve(ctx context.Context, token string) (*domain.User, bool
 	if token == "" {
 		return nil, false
 	}
-	s.mu.RLock()
-	entry, ok := s.sessions[token]
-	s.mu.RUnlock()
-	if !ok || time.Now().After(entry.ExpiresAt) {
+	userID, expiresAt, err := s.store.GetSession(ctx, token)
+	if err != nil {
+		s.mu.RLock()
+		entry, ok := s.sessions[token]
+		s.mu.RUnlock()
+		if !ok {
+			return nil, false
+		}
+		userID = entry.UserID
+		expiresAt = entry.ExpiresAt
+	}
+	if time.Now().UTC().After(expiresAt) {
+		_ = s.store.DeleteSession(ctx, token)
 		return nil, false
 	}
-	u, err := s.store.GetUserByID(ctx, entry.UserID)
+	u, err := s.store.GetUserByID(ctx, userID)
 	if err != nil || !u.Active {
 		return nil, false
 	}

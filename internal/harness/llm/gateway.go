@@ -1,18 +1,25 @@
 package llm
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"mendora/internal/config"
 	"mendora/internal/domain"
 )
+
+// ErrStreamIdleTimeout is returned when an LLM request produces no bytes within the idle deadline.
+var ErrStreamIdleTimeout = errors.New("llm stream idle timeout")
 
 type Message struct {
 	Role       string     `json:"role"` // system | user | assistant | tool
@@ -202,10 +209,12 @@ func ResolveCapability(kind config.ModelKind, proj domain.ProjectModelConfig, sy
 
 // OpenAICompatGateway calls OpenAI-compatible endpoints (DashScope/Qwen, DeepSeek, Kimi, GLM).
 type OpenAICompatGateway struct {
-	cfg      config.LLMConfig
-	http     *http.Client
-	redactor Redactor
-	usage    UsageRecorder
+	cfg         config.LLMConfig
+	http        *http.Client
+	streamHTTP  *http.Client
+	idleTimeout time.Duration
+	redactor    Redactor
+	usage       UsageRecorder
 }
 
 func NewGateway(cfg config.LLMConfig, redactor Redactor) *OpenAICompatGateway {
@@ -213,16 +222,19 @@ func NewGateway(cfg config.LLMConfig, redactor Redactor) *OpenAICompatGateway {
 		redactor = NoopRedactor{}
 	}
 	return &OpenAICompatGateway{
-		cfg:      cfg,
-		http:     &http.Client{Timeout: 120 * time.Second},
-		redactor: redactor,
+		cfg:         cfg,
+		http:        &http.Client{Timeout: 120 * time.Second},
+		streamHTTP:  &http.Client{},
+		idleTimeout: 120 * time.Second,
+		redactor:    redactor,
 	}
 }
 
-// SetHTTPTimeout replaces the per-request HTTP deadline. Zero keeps the 120s default.
+// SetHTTPTimeout replaces the per-request HTTP / stream idle deadline. Zero keeps the 120s default.
 func (g *OpenAICompatGateway) SetHTTPTimeout(d time.Duration) {
 	if d > 0 {
 		g.http.Timeout = d
+		g.idleTimeout = d
 	}
 }
 
@@ -291,7 +303,7 @@ func (g *OpenAICompatGateway) chatWithRetry(ctx context.Context, prof config.Mod
 	var lastErr error
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		if attempt > 0 {
-			wait := time.Duration(attempt) * 50 * time.Millisecond
+			wait := time.Duration(1<<uint(attempt-1)) * 200 * time.Millisecond
 			select {
 			case <-ctx.Done():
 				return nil, ctx.Err()
@@ -311,7 +323,7 @@ func (g *OpenAICompatGateway) chatWithRetry(ctx context.Context, prof config.Mod
 }
 
 func (g *OpenAICompatGateway) chatSingle(ctx context.Context, prof config.ModelProfile, prov config.ProviderConfig, req ChatRequest) (*ChatResponse, bool, error) {
-	payload := make(map[string]any, len(prof.Params)+4)
+	payload := make(map[string]any, len(prof.Params)+6)
 	for k, v := range prof.Params {
 		payload[k] = v
 	}
@@ -323,35 +335,84 @@ func (g *OpenAICompatGateway) chatSingle(ctx context.Context, prof config.ModelP
 	if req.Temperature != nil {
 		payload["temperature"] = *req.Temperature
 	}
+	if _, explicit := payload["stream"]; !explicit {
+		payload["stream"] = true
+		payload["stream_options"] = map[string]any{"include_usage": true}
+	}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return nil, false, err
 	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(prov.BaseURL, "/")+"/chat/completions", bytes.NewReader(body))
+	idleTimeout := g.idleTimeout
+	if idleTimeout <= 0 {
+		idleTimeout = 120 * time.Second
+	}
+	reqCtx, cancelReq := context.WithCancel(ctx)
+	defer cancelReq()
+	var timedOut atomic.Bool
+	timer := time.AfterFunc(idleTimeout, func() {
+		timedOut.Store(true)
+		cancelReq()
+	})
+	defer timer.Stop()
+
+	httpReq, err := http.NewRequestWithContext(reqCtx, http.MethodPost, strings.TrimRight(prov.BaseURL, "/")+"/chat/completions", bytes.NewReader(body))
 	if err != nil {
 		return nil, false, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Accept", "text/event-stream, application/json")
 	if prov.APIKey != "" {
 		httpReq.Header.Set("Authorization", "Bearer "+prov.APIKey)
 	}
 
-	resp, err := g.http.Do(httpReq)
+	client := g.streamHTTP
+	if client == nil {
+		client = g.http
+	}
+	resp, err := client.Do(httpReq)
 	if err != nil {
+		if timedOut.Load() {
+			return nil, false, fmt.Errorf("%w after %s (provider=%s model=%s)", ErrStreamIdleTimeout, idleTimeout, prof.Provider, prof.Model)
+		}
 		return nil, ctx.Err() == nil, err
 	}
 	defer resp.Body.Close()
+	timer.Reset(idleTimeout)
 
-	respBytes, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, ctx.Err() == nil, err
-	}
 	if resp.StatusCode >= 300 {
 		retryable := resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500
+		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		msg := strings.TrimSpace(string(snippet))
+		if msg != "" {
+			return nil, retryable, fmt.Errorf("llm provider %s returned HTTP %d: %s", prof.Provider, resp.StatusCode, msg)
+		}
 		return nil, retryable, fmt.Errorf("llm provider %s returned HTTP %d", prof.Provider, resp.StatusCode)
 	}
 
+	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
+		out, err := parseSSEChatResponse(resp.Body, func() { timer.Reset(idleTimeout) })
+		if err != nil {
+			if timedOut.Load() {
+				return nil, false, fmt.Errorf("%w after %s (provider=%s model=%s)", ErrStreamIdleTimeout, idleTimeout, prof.Provider, prof.Model)
+			}
+			return nil, ctx.Err() == nil, err
+		}
+		return out, false, nil
+	}
+
+	respBytes, err := io.ReadAll(resp.Body)
+	if err != nil {
+		if timedOut.Load() {
+			return nil, false, fmt.Errorf("%w after %s (provider=%s model=%s)", ErrStreamIdleTimeout, idleTimeout, prof.Provider, prof.Model)
+		}
+		return nil, ctx.Err() == nil, err
+	}
+	return parseJSONChatResponse(respBytes)
+}
+
+func parseJSONChatResponse(respBytes []byte) (*ChatResponse, bool, error) {
 	var parsed struct {
 		Model   string `json:"model"`
 		Choices []struct {
@@ -376,6 +437,151 @@ func (g *OpenAICompatGateway) chatSingle(ctx context.Context, prof config.ModelP
 		TokensOut:    parsed.Usage.CompletionTokens,
 		Model:        parsed.Model,
 	}, false, nil
+}
+
+func parseSSEChatResponse(r io.Reader, onActivity func()) (*ChatResponse, error) {
+	reader := bufio.NewReader(r)
+	var content strings.Builder
+	var role string
+	var model string
+	var finishReason string
+	var tokensIn, tokensOut int
+
+	type toolAcc struct {
+		id   string
+		typ  string
+		name string
+		args strings.Builder
+	}
+	toolCalls := map[int]*toolAcc{}
+	sawChunk := false
+
+	for {
+		line, err := reader.ReadString('\n')
+		if len(line) > 0 && onActivity != nil {
+			onActivity()
+		}
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "data:") {
+			data := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
+			if data == "[DONE]" {
+				break
+			}
+			if data != "" {
+				var chunk struct {
+					Model   string `json:"model"`
+					Choices []struct {
+						Delta struct {
+							Role      string `json:"role"`
+							Content   string `json:"content"`
+							ToolCalls []struct {
+								Index    int    `json:"index"`
+								ID       string `json:"id"`
+								Type     string `json:"type"`
+								Function struct {
+									Name      string `json:"name"`
+									Arguments string `json:"arguments"`
+								} `json:"function"`
+							} `json:"tool_calls"`
+						} `json:"delta"`
+						FinishReason string `json:"finish_reason"`
+					} `json:"choices"`
+					Usage *struct {
+						PromptTokens     int `json:"prompt_tokens"`
+						CompletionTokens int `json:"completion_tokens"`
+					} `json:"usage"`
+				}
+				if uerr := json.Unmarshal([]byte(data), &chunk); uerr == nil {
+					sawChunk = true
+					if chunk.Model != "" {
+						model = chunk.Model
+					}
+					if chunk.Usage != nil {
+						if chunk.Usage.PromptTokens > 0 {
+							tokensIn = chunk.Usage.PromptTokens
+						}
+						if chunk.Usage.CompletionTokens > 0 {
+							tokensOut = chunk.Usage.CompletionTokens
+						}
+					}
+					if len(chunk.Choices) > 0 {
+						c := chunk.Choices[0]
+						if c.Delta.Role != "" {
+							role = c.Delta.Role
+						}
+						if c.Delta.Content != "" {
+							content.WriteString(c.Delta.Content)
+						}
+						for _, tc := range c.Delta.ToolCalls {
+							acc := toolCalls[tc.Index]
+							if acc == nil {
+								acc = &toolAcc{typ: "function"}
+								toolCalls[tc.Index] = acc
+							}
+							if tc.ID != "" {
+								acc.id = tc.ID
+							}
+							if tc.Type != "" {
+								acc.typ = tc.Type
+							}
+							if tc.Function.Name != "" {
+								acc.name += tc.Function.Name
+							}
+							if tc.Function.Arguments != "" {
+								acc.args.WriteString(tc.Function.Arguments)
+							}
+						}
+						if c.FinishReason != "" {
+							finishReason = c.FinishReason
+						}
+					}
+				}
+			}
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			return nil, err
+		}
+	}
+
+	if !sawChunk {
+		return nil, fmt.Errorf("llm stream ended without data")
+	}
+	if role == "" {
+		role = "assistant"
+	}
+	var assembled []ToolCall
+	if len(toolCalls) > 0 {
+		indices := make([]int, 0, len(toolCalls))
+		for idx := range toolCalls {
+			indices = append(indices, idx)
+		}
+		sort.Ints(indices)
+		for _, idx := range indices {
+			acc := toolCalls[idx]
+			assembled = append(assembled, ToolCall{
+				ID:   acc.id,
+				Type: acc.typ,
+				Function: ToolCallFunction{
+					Name:      acc.name,
+					Arguments: acc.args.String(),
+				},
+			})
+		}
+	}
+	return &ChatResponse{
+		Message: Message{
+			Role:      role,
+			Content:   content.String(),
+			ToolCalls: assembled,
+		},
+		FinishReason: finishReason,
+		TokensIn:     tokensIn,
+		TokensOut:    tokensOut,
+		Model:        model,
+	}, nil
 }
 
 // shortcut: embeddings, ASR and OCR are not metered; record them when those responses include token counts.

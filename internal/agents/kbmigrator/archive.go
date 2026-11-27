@@ -61,6 +61,16 @@ var supportedTextExts = map[string]bool{
 // ExtractArchive safely extracts readable text documents from a zip archive into destDir,
 // enforcing zip-slip protection, file count, total extracted size, and compression ratio limits.
 func ExtractArchive(zipPath, destDir string, limits ExtractLimits) ([]domain.KBImportSourceFile, []string, error) {
+	return extractArchive(zipPath, destDir, limits, false)
+}
+
+// ExtractArchiveForWorkspace safely extracts all non-ignored files (including images, PDFs, Office docs)
+// into destDir for a sandboxed Workspace Agent, while enforcing zip-slip, count, size, and ratio limits.
+func ExtractArchiveForWorkspace(zipPath, destDir string, limits ExtractLimits) ([]domain.KBImportSourceFile, []string, error) {
+	return extractArchive(zipPath, destDir, limits, true)
+}
+
+func extractArchive(zipPath, destDir string, limits ExtractLimits, includeBinary bool) ([]domain.KBImportSourceFile, []string, error) {
 	def := DefaultExtractLimits()
 	if limits.MaxBytes <= 0 {
 		limits.MaxBytes = def.MaxBytes
@@ -110,7 +120,7 @@ func ExtractArchive(zipPath, destDir string, limits ExtractLimits) ([]domain.KBI
 		}
 
 		ext := strings.ToLower(filepath.Ext(norm))
-		if !supportedTextExts[ext] {
+		if !includeBinary && !supportedTextExts[ext] {
 			warnings = append(warnings, fmt.Sprintf("跳过非文本/暂不支持直接解析的文件: %s", norm))
 			continue
 		}
@@ -145,7 +155,8 @@ func ExtractArchive(zipPath, destDir string, limits ExtractLimits) ([]domain.KBI
 		if f.CompressedSize64 > 0 && int64(len(data)) > int64(f.CompressedSize64)*int64(limits.MaxCompressionRatio) && len(data) > 1<<20 {
 			return nil, nil, fmt.Errorf("%w: %s", ErrArchiveRatio, norm)
 		}
-		if bytes.IndexByte(data, 0) >= 0 {
+		isBinary := bytes.IndexByte(data, 0) >= 0 || !supportedTextExts[ext]
+		if !includeBinary && isBinary {
 			warnings = append(warnings, fmt.Sprintf("跳过包含二进制内容的条目: %s", norm))
 			continue
 		}
@@ -158,7 +169,10 @@ func ExtractArchive(zipPath, destDir string, limits ExtractLimits) ([]domain.KBI
 		}
 
 		totalBytes += int64(len(data))
-		lines := countLines(data)
+		lines := 0
+		if !isBinary {
+			lines = countLines(data)
+		}
 		files = append(files, domain.KBImportSourceFile{
 			Path:      norm,
 			SizeBytes: int64(len(data)),

@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -42,15 +44,16 @@ type dingtalkSession struct {
 // dispatcherBurst merges a burst of messages so a busy chat does not call the model once per line.
 // An in-flight run is not cancelled: cancelling after a tool call can create a second ticket.
 type dispatcherBurst struct {
-	mu         sync.Mutex
-	timer      *time.Timer
-	gen        uint64
-	burstStart time.Time
-	running    bool
-	trailing   bool
-	hasTrigger bool
-	projectID  string
-	trigger    channel.InboundMessage
+	mu            sync.Mutex
+	timer         *time.Timer
+	gen           uint64
+	burstStart    time.Time
+	running       bool
+	trailing      bool
+	hasTrigger    bool
+	projectID     string
+	trigger       channel.InboundMessage
+	triggerReason string
 }
 
 type projectStreamRunner struct {
@@ -64,6 +67,7 @@ type projectStreamRunner struct {
 
 type dingtalkHub struct {
 	mu                  sync.Mutex
+	stateFile           string
 	sessions            map[string]*dingtalkSession
 	mentionedDispatched map[string]bool
 	polledWatermarks    map[string]bool
@@ -88,12 +92,34 @@ type dingtalkHub struct {
 	callbackWG          sync.WaitGroup
 }
 
-func newDingTalkHub(dwsConfigDir string) *dingtalkHub {
+type persistedDingTalkSession struct {
+	ConvID                  string                   `json:"conv_id"`
+	ProjectID               string                   `json:"project_id"`
+	ConvType                channel.ConvType         `json:"conv_type"`
+	ReporterID              string                   `json:"reporter_id,omitempty"`
+	SessionWebhook          string                   `json:"session_webhook,omitempty"`
+	SessionWebhookExpiresAt time.Time                `json:"session_webhook_expires_at,omitempty"`
+	Window                  []channel.InboundMessage `json:"window,omitempty"`
+}
+
+type persistedDingTalkState struct {
+	Sessions            map[string]persistedDingTalkSession `json:"sessions,omitempty"`
+	PolledWatermarks    map[string]bool                     `json:"polled_watermarks,omitempty"`
+	MentionedDispatched map[string]bool                     `json:"mentioned_dispatched,omitempty"`
+	SelfMessageIDs      map[string]bool                     `json:"self_message_ids,omitempty"`
+}
+
+func newDingTalkHub(dataDir, dwsConfigDir string) *dingtalkHub {
 	var dwsClient *dingtalk.DwsClient
 	if dir := strings.TrimSpace(dwsConfigDir); dir != "" {
 		dwsClient = dingtalk.NewDwsClient(dir)
 	}
-	return &dingtalkHub{
+	stateFile := ""
+	if dir := strings.TrimSpace(dataDir); dir != "" {
+		stateFile = filepath.Join(dir, "dingtalk_state.json")
+	}
+	h := &dingtalkHub{
+		stateFile:           stateFile,
 		sessions:            make(map[string]*dingtalkSession),
 		mentionedDispatched: make(map[string]bool),
 		polledWatermarks:    make(map[string]bool),
@@ -107,6 +133,113 @@ func newDingTalkHub(dwsConfigDir string) *dingtalkHub {
 		dwsBinary:           "dws",
 		projectOpenAPI:      make(map[string]*dingtalk.OpenAPIClient),
 		projectStreams:      make(map[string]*projectStreamRunner),
+	}
+	h.loadState()
+	return h
+}
+
+func (h *dingtalkHub) loadState() {
+	if h.stateFile == "" {
+		return
+	}
+	raw, err := os.ReadFile(h.stateFile)
+	if err != nil {
+		return
+	}
+	var st persistedDingTalkState
+	if json.Unmarshal(raw, &st) != nil {
+		return
+	}
+	for k, ps := range st.Sessions {
+		sess := &dingtalkSession{
+			convID:                  ps.ConvID,
+			projectID:               ps.ProjectID,
+			convType:                ps.ConvType,
+			reporterID:              ps.ReporterID,
+			sessionWebhook:          ps.SessionWebhook,
+			sessionWebhookExpiresAt: ps.SessionWebhookExpiresAt,
+			window:                  ps.Window,
+		}
+		h.sessions[k] = sess
+		for _, m := range ps.Window {
+			_, _ = h.dedupe.Ingest(m)
+		}
+	}
+	for k, v := range st.PolledWatermarks {
+		if v {
+			h.polledWatermarks[k] = true
+		}
+	}
+	for k, v := range st.MentionedDispatched {
+		if v {
+			h.mentionedDispatched[k] = true
+		}
+	}
+	for k, v := range st.SelfMessageIDs {
+		if v {
+			h.selfMessageIDs[k] = true
+		}
+	}
+}
+
+func (h *dingtalkHub) saveState() {
+	if h == nil || h.stateFile == "" {
+		return
+	}
+	h.mu.Lock()
+	st := persistedDingTalkState{
+		Sessions:            make(map[string]persistedDingTalkSession, len(h.sessions)),
+		PolledWatermarks:    make(map[string]bool, len(h.polledWatermarks)),
+		MentionedDispatched: make(map[string]bool, len(h.mentionedDispatched)),
+		SelfMessageIDs:      make(map[string]bool, len(h.selfMessageIDs)),
+	}
+	sessList := make([]struct {
+		key  string
+		sess *dingtalkSession
+	}, 0, len(h.sessions))
+	for k, s := range h.sessions {
+		sessList = append(sessList, struct {
+			key  string
+			sess *dingtalkSession
+		}{key: k, sess: s})
+	}
+	for k, v := range h.polledWatermarks {
+		st.PolledWatermarks[k] = v
+	}
+	for k, v := range h.mentionedDispatched {
+		st.MentionedDispatched[k] = v
+	}
+	for k, v := range h.selfMessageIDs {
+		st.SelfMessageIDs[k] = v
+	}
+	filePath := h.stateFile
+	h.mu.Unlock()
+
+	for _, item := range sessList {
+		item.sess.convMu.Lock()
+		winCopy := append([]channel.InboundMessage(nil), item.sess.window...)
+		item.sess.convMu.Unlock()
+		h.mu.Lock()
+		ps := persistedDingTalkSession{
+			ConvID:                  item.sess.convID,
+			ProjectID:               item.sess.projectID,
+			ConvType:                item.sess.convType,
+			ReporterID:              item.sess.reporterID,
+			SessionWebhook:          item.sess.sessionWebhook,
+			SessionWebhookExpiresAt: item.sess.sessionWebhookExpiresAt,
+			Window:                  winCopy,
+		}
+		h.mu.Unlock()
+		st.Sessions[item.key] = ps
+	}
+	raw, err := json.Marshal(st)
+	if err != nil {
+		return
+	}
+	_ = os.MkdirAll(filepath.Dir(filePath), 0o755)
+	tmp := filePath + ".tmp"
+	if os.WriteFile(tmp, raw, 0o600) == nil {
+		_ = os.Rename(tmp, filePath)
 	}
 }
 
@@ -581,38 +714,51 @@ func (s *Server) ProcessDingTalkMessageWithExpiry(ctx context.Context, projectID
 		AttachMinScore: prj.AgentConfig.Correlation.AutoAttachMinScore,
 	})
 
-	trigger := merged.MentionsBot || merged.ConvType == channel.ConvDirect
-	if !trigger {
+	explicitTrigger := merged.MentionsBot || merged.ConvType == channel.ConvDirect
+	triggerReason := "dingtalk.mention"
+	if merged.ConvType == channel.ConvDirect {
+		triggerReason = "dingtalk.direct"
+	}
+	if !explicitTrigger {
 		if decision.Action == "attach" && decision.Best != nil {
 			tkID, attachErr := s.attachDingTalkMessageToTicket(ctx, decision.Best.TicketID, merged)
 			sess.convMu.Unlock()
+			s.dingtalk.saveState()
 			if attachErr != nil {
 				return "", "", attachErr
 			}
 			s.noteDispatcherChatter(sess, cfg)
 			return "attached_silent", tkID, nil
 		}
-		sess.convMu.Unlock()
-		s.noteDispatcherChatter(sess, cfg)
-		return "stored", "", nil
+		if !s.isContextTriggerEnabled(prj, merged.ConvPlatformID) || !s.hasDispatcherLLM(prj) {
+			sess.convMu.Unlock()
+			s.dingtalk.saveState()
+			s.noteDispatcherChatter(sess, cfg)
+			return "stored", "", nil
+		}
+		triggerReason = "dingtalk.context"
 	}
 	sess.convMu.Unlock()
+	s.dingtalk.saveState()
 
-	if !s.claimDispatcherRun(sess, prj.ID, merged, cfg) {
+	if !s.claimDispatcherRun(sess, prj.ID, merged, triggerReason, cfg) {
 		return "coalesced", "", nil
 	}
-	action, ticketID, runErr := s.runDingTalkDispatcher(ctx, prj, merged, openTickets, windowCopy, decision)
+	action, ticketID, runErr := s.runDingTalkDispatcher(ctx, prj, merged, triggerReason, openTickets, windowCopy, decision)
 	s.finishDispatcher(ctx, sess)
 	return action, ticketID, runErr
 }
 
 // claimDispatcherRun is true when the caller must run the dispatcher inline.
 // A positive debounce waits for a quiet gap, capped by DebounceMaxSeconds, and returns false.
-func (s *Server) claimDispatcherRun(sess *dingtalkSession, projectID string, msg channel.InboundMessage, cfg domain.DispatcherConfig) bool {
+func (s *Server) claimDispatcherRun(sess *dingtalkSession, projectID string, msg channel.InboundMessage, triggerReason string, cfg domain.DispatcherConfig) bool {
 	sess.burst.mu.Lock()
 	defer sess.burst.mu.Unlock()
 	sess.burst.projectID = projectID
 	sess.burst.trigger = msg
+	if !sess.burst.hasTrigger || sess.burst.triggerReason == "" || sess.burst.triggerReason == "dingtalk.context" || triggerReason != "dingtalk.context" {
+		sess.burst.triggerReason = triggerReason
+	}
 	sess.burst.hasTrigger = true
 	if cfg.DebounceSeconds <= 0 {
 		if sess.burst.running {
@@ -667,7 +813,13 @@ func (s *Server) fireDispatcher(sess *dingtalkSession, gen uint64) {
 	}
 	msg := sess.burst.trigger
 	projectID := sess.burst.projectID
+	triggerReason := sess.burst.triggerReason
+	if triggerReason == "" {
+		triggerReason = "dingtalk.mention"
+	}
 	sess.burst.running = true
+	sess.burst.hasTrigger = false
+	sess.burst.triggerReason = ""
 	sess.burst.timer = nil
 	sess.burst.burstStart = time.Time{}
 	sess.burst.gen++
@@ -712,7 +864,7 @@ func (s *Server) fireDispatcher(sess *dingtalkSession, gen uint64) {
 		AnswerWindow:   time.Duration(prj.AgentConfig.Correlation.AnswerWindowMinutes) * time.Minute,
 		AttachMinScore: prj.AgentConfig.Correlation.AutoAttachMinScore,
 	})
-	if _, _, err := s.runDingTalkDispatcher(runCtx, prj, msg, tickets, window, decision); err != nil {
+	if _, _, err := s.runDingTalkDispatcher(runCtx, prj, msg, triggerReason, tickets, window, decision); err != nil {
 		s.logger.Warn("dingtalk dispatcher run failed", "project_id", projectID, "conv", sess.convID, "error", err)
 	}
 	s.finishDispatcher(runCtx, sess)
@@ -750,7 +902,13 @@ func (s *Server) finishDispatcher(ctx context.Context, sess *dingtalkSession) {
 
 	sess.burst.mu.Lock()
 	msg := sess.burst.trigger
+	triggerReason := sess.burst.triggerReason
+	if triggerReason == "" {
+		triggerReason = "dingtalk.mention"
+	}
 	sess.burst.trailing = false
+	sess.burst.hasTrigger = false
+	sess.burst.triggerReason = ""
 	sess.burst.mu.Unlock()
 	sess.convMu.Lock()
 	window := dispatcher.TrimWindow(append([]channel.InboundMessage(nil), sess.window...), cfg.LookbackMaxMessages, time.Duration(cfg.LookbackMinutes)*time.Minute, time.Now().UTC())
@@ -775,77 +933,61 @@ func (s *Server) finishDispatcher(ctx context.Context, sess *dingtalkSession) {
 		AnswerWindow:   time.Duration(prj.AgentConfig.Correlation.AnswerWindowMinutes) * time.Minute,
 		AttachMinScore: prj.AgentConfig.Correlation.AutoAttachMinScore,
 	})
-	if _, _, runErr := s.runDingTalkDispatcher(ctx, prj, msg, tickets, window, decision); runErr != nil {
+	if _, _, runErr := s.runDingTalkDispatcher(ctx, prj, msg, triggerReason, tickets, window, decision); runErr != nil {
 		s.logger.Warn("dingtalk dispatcher follow-up failed", "conv", sess.convID, "error", runErr)
 	}
 	s.finishDispatcher(ctx, sess)
 }
 
-func (s *Server) runDingTalkDispatcher(ctx context.Context, prj *domain.Project, merged channel.InboundMessage, openTickets []*domain.Ticket, windowCopy []channel.InboundMessage, decision conversation.Decision) (string, string, error) {
+func (s *Server) runDingTalkDispatcher(ctx context.Context, prj *domain.Project, merged channel.InboundMessage, triggerReason string, openTickets []*domain.Ticket, windowCopy []channel.InboundMessage, decision conversation.Decision) (string, string, error) {
+	if triggerReason == "" {
+		triggerReason = "dingtalk.mention"
+	}
 	s.cfgMu.RLock()
 	llmCfg := s.cfg.LLM
 	s.cfgMu.RUnlock()
 
 	resolved, resolveErr := llm.ResolveModel(domain.AgentRoleDispatcher, prj.AgentConfig.Models, llmCfg)
-	if resolveErr == nil && strings.TrimSpace(llmCfg.Providers[resolved.Profile.Provider].APIKey) != "" {
-		sender := &dingtalkOutboundSender{srv: s, prj: prj, convType: merged.ConvType, reporterID: merged.SenderID}
-		orch := dispatcher.NewOrchestrator(s.store, s.mem, sender, s.dingtalk.guard, s.llmGateway(llmCfg))
-		orch.PublicBaseURL = s.publicBaseURL()
-		orch.OnSnapshotRepos = s.snapshotProjectRepos
-		orch.OnTicketClosed = s.TriggerCurateClosedTicket
-		orch.OnTicketEscalated = func(cbCtx context.Context, cbPrj *domain.Project, cbTk *domain.Ticket, reason string) {
-			s.NotifyTicket(cbCtx, cbPrj, cbTk, notify.KindEscalation, "initial", reason)
-		}
-		var action, affectedID string
-		_, _, runErr := orch.RunOnce(ctx, prj, merged.ConvPlatformID, resolved.ProfileName, "dingtalk.mention",
-			openTickets, windowCopy, merged, dispatcher.RunOptions{
-				MaxContext: resolved.Profile.MaxContext,
-				Compaction: s.harnessCompaction(resolved.Profile.MaxContext),
-				Publish:    s.sse.Publish,
-				OnAction: func(a, id string) {
-					action = a
+	if resolveErr != nil || strings.TrimSpace(llmCfg.Providers[resolved.Profile.Provider].APIKey) == "" {
+		s.logger.Warn("dingtalk dispatcher skipped: model or api key not configured",
+			"project_id", prj.ID, "conv", merged.ConvPlatformID, "trigger", triggerReason)
+		return "model_unconfigured", "", nil
+	}
+
+	sender := &dingtalkOutboundSender{srv: s, prj: prj, convType: merged.ConvType, reporterID: merged.SenderID}
+	orch := dispatcher.NewOrchestrator(s.store, s.mem, sender, s.dingtalk.guard, s.llmGateway(llmCfg))
+	orch.PublicBaseURL = s.publicBaseURL()
+	orch.OnSnapshotRepos = s.snapshotProjectRepos
+	orch.OnTicketClosed = s.TriggerCurateClosedTicket
+	orch.OnTicketEscalated = func(cbCtx context.Context, cbPrj *domain.Project, cbTk *domain.Ticket, reason string) {
+		s.NotifyTicket(cbCtx, cbPrj, cbTk, notify.KindEscalation, "initial", reason)
+	}
+	orch.OnTicketMessageLinked = func(cbCtx context.Context, cbPrj *domain.Project, tkID string, msgs []channel.InboundMessage) {
+		s.downloadDingTalkAttachmentsForTicket(cbCtx, cbPrj, tkID, msgs...)
+	}
+	var action, affectedID string
+	_, _, runErr := orch.RunOnce(ctx, prj, merged.ConvPlatformID, resolved.ProfileName, triggerReason,
+		openTickets, windowCopy, merged, dispatcher.RunOptions{
+			MaxContext: resolved.Profile.MaxContext,
+			Compaction: s.harnessCompaction(resolved.Profile.MaxContext),
+			Publish:    s.sse.Publish,
+			OnAction: func(a, id string) {
+				if a == "replied" && action != "" {
+					return
+				}
+				action = a
+				if id != "" {
 					affectedID = id
-				},
-			})
-		if runErr != nil {
-			return "", "", runErr
-		}
-		if action == "" {
-			action = "replied"
-		}
-		return action, affectedID, nil
+				}
+			},
+		})
+	if runErr != nil {
+		return "", "", runErr
 	}
-
-	// Deterministic fallback when Dispatcher LLM profile/key is not configured.
-	atIDs := mentionList(merged.SenderID)
-	if merged.ConvType == channel.ConvDirect {
-		atIDs = nil
+	if action == "" {
+		action = "ignored"
 	}
-	if decision.Action == "attach" && decision.Best != nil {
-		tkID, attachErr := s.attachDingTalkMessageToTicket(ctx, decision.Best.TicketID, merged)
-		if attachErr != nil {
-			return "", "", attachErr
-		}
-		if tk, getErr := s.store.GetTicket(ctx, tkID); getErr == nil && tk.HandlingMode == domain.HandlingModeAI {
-			replyMentions := ticketMentionIDs(tk, merged.ConvType)
-			if len(replyMentions) == 0 {
-				replyMentions = atIDs
-			}
-			_, _ = s.sendToDingTalkConversation(ctx, prj, tk, merged.ConvPlatformID, tk.Number+" 已补充",
-				appendPublicTicketLink(fmt.Sprintf("已将您的补充信息归入工单 **%s**，正在继续排查。", tk.Number), s.publicBaseURL(), tk.ID),
-				replyMentions, false, true, merged.ConvType, merged.SenderID)
-		}
-		return "attached", tkID, nil
-	}
-
-	tk, createErr := s.createFallbackDingTalkTicket(ctx, prj, merged)
-	if createErr != nil {
-		return "", "", createErr
-	}
-	_, _ = s.sendToDingTalkConversation(ctx, prj, tk, merged.ConvPlatformID, tk.Number+" 已受理",
-		appendPublicTicketLink(fmt.Sprintf("已受理您的反馈，工单编号：**%s**，正在为您排查处理。", tk.Number), s.publicBaseURL(), tk.ID),
-		atIDs, false, true, merged.ConvType, merged.SenderID)
-	return "created", tk.ID, nil
+	return action, affectedID, nil
 }
 
 // nextDispatchWait is the delay before a coalesced dispatcher run.
@@ -865,6 +1007,32 @@ func nextDispatchWait(quiet, maxWait, elapsed time.Duration) time.Duration {
 		return quiet
 	}
 	return remain
+}
+
+func (s *Server) isContextTriggerEnabled(prj *domain.Project, convID string) bool {
+	if prj == nil {
+		return false
+	}
+	for _, g := range prj.AgentConfig.DingTalkGroups {
+		if g.ConversationID == convID && g.Enabled {
+			return g.EffectiveTriggerMode() == domain.DingTalkTriggerModeContext
+		}
+	}
+	return false
+}
+
+func (s *Server) hasDispatcherLLM(prj *domain.Project) bool {
+	if prj == nil {
+		return false
+	}
+	s.cfgMu.RLock()
+	llmCfg := s.cfg.LLM
+	s.cfgMu.RUnlock()
+	resolved, err := llm.ResolveModel(domain.AgentRoleDispatcher, prj.AgentConfig.Models, llmCfg)
+	if err != nil {
+		return false
+	}
+	return strings.TrimSpace(llmCfg.Providers[resolved.Profile.Provider].APIKey) != ""
 }
 
 func (s *Server) matchesGroupTrigger(prj *domain.Project, convID, text string) bool {
@@ -1005,64 +1173,68 @@ func (s *Server) attachDingTalkMessageToTicket(ctx context.Context, ticketID str
 	if err := s.store.UpdateTicket(ctx, tk, ev); err != nil {
 		return "", err
 	}
+	if prj, err := s.store.GetProject(ctx, tk.ProjectID); err == nil {
+		s.downloadDingTalkAttachmentsForTicket(ctx, prj, tk.ID, msg)
+	}
 	return tk.ID, nil
 }
 
-func (s *Server) createFallbackDingTalkTicket(ctx context.Context, prj *domain.Project, msg channel.InboundMessage) (*domain.Ticket, error) {
-	num, err := s.store.NextTicketNumber(ctx, prj.ID, prj.Key)
-	if err != nil {
-		return nil, err
+func (s *Server) downloadDingTalkAttachmentsForTicket(ctx context.Context, prj *domain.Project, ticketID string, msgs ...channel.InboundMessage) {
+	if !validSinglePathName(ticketID) || len(msgs) == 0 {
+		return
 	}
-	title := strings.TrimSpace(msg.Text)
-	if runes := []rune(title); len(runes) > 60 {
-		title = string(runes[:60])
+	s.cfgMu.RLock()
+	dataDir := s.cfg.Storage.DataDir
+	s.cfgMu.RUnlock()
+	if strings.TrimSpace(dataDir) == "" {
+		return
 	}
-	if title == "" {
-		title = "钉钉群反馈"
+	destDir := filepath.Join(dataDir, "attachments", ticketID, "tech_assist")
+	seen := map[string]bool{}
+	var dwsCli *dingtalk.DwsClient
+	var openAPI *dingtalk.OpenAPIClient
+
+	for _, msg := range msgs {
+		for _, att := range msg.Attachments {
+			if att.ResourceID != "" {
+				key := "res:" + att.ResourceID
+				if seen[key] {
+					continue
+				}
+				seen[key] = true
+				if dwsCli == nil {
+					dwsCli = s.dwsClient()
+				}
+				if _, err := exec.LookPath(dwsCli.Binary); err != nil {
+					continue
+				}
+				if name, err := dwsCli.DownloadMessageResource(ctx, msg.ConvPlatformID, msg.PlatformMsgID, att.ResourceID, att.ResourceType, destDir); err != nil {
+					s.logger.Warn("download dingtalk dws attachment failed", "ticket_id", ticketID, "msg_id", msg.PlatformMsgID, "error", err)
+				} else if name != "" {
+					s.logger.Info("downloaded dingtalk attachment", "ticket_id", ticketID, "file", name)
+				}
+				continue
+			}
+			if att.DownloadCode != "" {
+				key := "dl:" + att.DownloadCode
+				if seen[key] {
+					continue
+				}
+				seen[key] = true
+				if openAPI == nil {
+					openAPI = s.dingtalkOpenAPIClientForProject(prj)
+				}
+				if openAPI == nil || !openAPI.Configured() {
+					continue
+				}
+				if name, err := openAPI.DownloadRobotMessageFile(ctx, att.DownloadCode, destDir, att.FileName); err != nil {
+					s.logger.Warn("download dingtalk openapi attachment failed", "ticket_id", ticketID, "msg_id", msg.PlatformMsgID, "error", err)
+				} else if name != "" {
+					s.logger.Info("downloaded dingtalk attachment", "ticket_id", ticketID, "file", name)
+				}
+			}
+		}
 	}
-	now := time.Now().UTC()
-	srcChannel := strings.TrimSpace(msg.Channel)
-	if srcChannel == "" {
-		srcChannel = "dingtalk"
-	}
-	tk := &domain.Ticket{
-		ID:               domain.NewID("tkt"),
-		ProjectID:        prj.ID,
-		Number:           num,
-		Title:            title,
-		Summary:          strings.TrimSpace(msg.Text),
-		Status:           domain.TicketStatusInvestigating,
-		HandlingMode:     domain.HandlingModeAI,
-		Kind:             "normal",
-		Priority:         "P3",
-		Category:         "unknown",
-		IssueKind:        domain.IssueKindNone,
-		ReporterID:       msg.SenderID,
-		ReporterName:     msg.SenderName,
-		ConversationID:   msg.ConvPlatformID,
-		SourceChannel:    srcChannel,
-		ConversationType: string(msg.ConvType),
-		RepoSnapshots:    s.snapshotProjectRepos(ctx, prj),
-		LastActivityAt:   now,
-		CreatedAt:        now,
-		UpdatedAt:        now,
-	}
-	tk.AddParticipant(msg.SenderID, msg.SenderName)
-	evStatus := newTicketEvent(tk.ID, "status_changed", "agent:dispatcher", map[string]any{
-		"to":     tk.Status,
-		"reason": "dingtalk_webhook_created",
-	})
-	evStatus.AgentTrigger = "ticket.created"
-	evMsg := newTicketEvent(tk.ID, "im_message", "im:"+msg.SenderID, map[string]any{
-		"platform_msg_id": msg.PlatformMsgID,
-		"sender_id":       msg.SenderID,
-		"sender_name":     msg.SenderName,
-		"text":            msg.Text,
-	})
-	if err := s.store.CreateTicket(ctx, tk, evStatus, evMsg); err != nil {
-		return nil, err
-	}
-	return tk, nil
 }
 
 func (s *Server) dispatchTicketOutboundToDingTalk(ctx context.Context, prj *domain.Project, tk *domain.Ticket, prevStatus domain.TicketStatus) {
@@ -1107,8 +1279,17 @@ func (s *Server) dispatchTicketOutboundToDingTalk(ctx context.Context, prj *doma
 			s.logger.Warn("send dingtalk confirmed_issue failed", "ticket_id", tk.ID, "error", err)
 		}
 	case domain.TicketStatusWaitingInfo:
+		body := "请补充更多操作现象、报错信息或相关截图，以便继续为您排查。"
+		if questions := s.latestWaitingInfoQuestions(ctx, tk.ID); len(questions) > 0 {
+			var sb strings.Builder
+			sb.WriteString("为了更快定位问题，请补充以下信息：\n\n")
+			for i, q := range questions {
+				fmt.Fprintf(&sb, "%d. %s\n", i+1, q)
+			}
+			body = strings.TrimSpace(sb.String())
+		}
 		md := appendPublicTicketLink(
-			fmt.Sprintf("### %s 需要补充信息\n\n请补充更多操作现象、报错信息或相关截图，以便继续为您排查。", tk.Number),
+			fmt.Sprintf("### %s 需要补充信息\n\n%s", tk.Number, body),
 			webBase, tk.ID)
 		if _, err := s.sendToDingTalkConversation(ctx, prj, tk, tk.ConversationID, tk.Number+" 需要补充信息", md, atIDs, false, true, convType, tk.ReporterID); err != nil {
 			s.logger.Warn("send dingtalk waiting_info failed", "ticket_id", tk.ID, "error", err)
@@ -1219,6 +1400,7 @@ func (s *Server) PollDingTalkGroups(ctx context.Context) error {
 			}
 			sess.window = dispatcher.TrimWindow(sess.window, lookbackN, lookbackAge, time.Now().UTC())
 			sess.convMu.Unlock()
+			s.dingtalk.saveState()
 			continue
 		}
 
@@ -1281,4 +1463,29 @@ func ticketMentionIDs(tk *domain.Ticket, convType channel.ConvType) []string {
 		return nil
 	}
 	return dingtalk.FilterMentionUserIDs(tk.ParticipantIDs())
+}
+
+func (s *Server) latestWaitingInfoQuestions(ctx context.Context, ticketID string) []string {
+	events, err := s.store.ListTicketEvents(ctx, ticketID)
+	if err != nil {
+		return nil
+	}
+	for i := len(events) - 1; i >= 0; i-- {
+		if events[i].Type != "agent_report" {
+			continue
+		}
+		var p struct {
+			Questions []string `json:"questions"`
+		}
+		if json.Unmarshal(events[i].Payload, &p) == nil && len(p.Questions) > 0 {
+			var out []string
+			for _, q := range p.Questions {
+				if trimmed := strings.TrimSpace(q); trimmed != "" {
+					out = append(out, trimmed)
+				}
+			}
+			return out
+		}
+	}
+	return nil
 }

@@ -168,6 +168,7 @@ func ParseBotCallbackFull(raw []byte) (ParsedCallback, error) {
 		convType = channel.ConvDirect
 	}
 	var textParts []string
+	var attachments []channel.InboundAttachment
 	if cb.Text != nil && strings.TrimSpace(cb.Text.Content) != "" {
 		textParts = append(textParts, strings.TrimSpace(cb.Text.Content))
 	}
@@ -180,10 +181,24 @@ func ParseBotCallbackFull(raw []byte) (ParsedCallback, error) {
 			if seg.Type != "" && seg.Type != "text" {
 				hasRichAtt = true
 				textParts = append(textParts, attachmentPlaceholder(seg.Type, seg.FileName))
+				if strings.TrimSpace(seg.DownloadCode) != "" {
+					attachments = append(attachments, channel.InboundAttachment{
+						Kind:         seg.Type,
+						FileName:     strings.TrimSpace(seg.FileName),
+						DownloadCode: strings.TrimSpace(seg.DownloadCode),
+					})
+				}
 			}
 		}
 		if !hasRichAtt && (cb.Content.DownloadCode != "" || cb.Content.FileName != "") {
 			textParts = append(textParts, attachmentPlaceholder(cb.MsgType, cb.Content.FileName))
+			if strings.TrimSpace(cb.Content.DownloadCode) != "" {
+				attachments = append(attachments, channel.InboundAttachment{
+					Kind:         cb.MsgType,
+					FileName:     strings.TrimSpace(cb.Content.FileName),
+					DownloadCode: strings.TrimSpace(cb.Content.DownloadCode),
+				})
+			}
 		}
 	}
 	replyTo := ""
@@ -215,6 +230,7 @@ func ParseBotCallbackFull(raw []byte) (ParsedCallback, error) {
 		MentionsBot:    cb.IsInAtList || convType == channel.ConvDirect || chatbotInAtUsers(cb.ChatbotUserID, cb.AtUsers),
 		ReplyToMsgID:   replyTo,
 		Source:         channel.SourcePush,
+		Attachments:    attachments,
 	}
 	return ParsedCallback{
 		Message:                 msg,
@@ -253,13 +269,38 @@ func FilterMentionUserIDs(atUserIDs []string) []string {
 	var out []string
 	for _, raw := range atUserIDs {
 		id := strings.TrimSpace(raw)
-		if id == "" || strings.HasPrefix(id, "$:") || seen[id] {
+		if id == "" || strings.HasPrefix(id, "$:") || isNonStaffDingTalkID(id) || seen[id] {
 			continue
 		}
 		seen[id] = true
 		out = append(out, id)
 	}
 	return out
+}
+
+// isNonStaffDingTalkID filters out DingTalk unionId/openId tokens (e.g. from dws pull)
+// that DingTalk's atUserIds cannot resolve and would render verbatim as "@<rawId>".
+func isNonStaffDingTalkID(id string) bool {
+	if strings.HasSuffix(id, "iEiE") {
+		return true
+	}
+	if len(id) < 24 {
+		return false
+	}
+	var hasUpper, hasLower, hasDigit bool
+	for _, r := range id {
+		switch {
+		case r >= 'A' && r <= 'Z':
+			hasUpper = true
+		case r >= 'a' && r <= 'z':
+			hasLower = true
+		case r >= '0' && r <= '9':
+			hasDigit = true
+		default:
+			return false
+		}
+	}
+	return hasUpper && hasLower && hasDigit
 }
 
 func buildAtPayload(atUserIDs []string) map[string]any {

@@ -32,6 +32,9 @@ func main() {
 		logger.Error("load config failed", "error", err)
 		os.Exit(1)
 	}
+	if err := config.ApplyRuntimeConfig(cfg.Storage.DataDir, cfg); err != nil {
+		logger.Warn("apply persisted runtime config failed", "error", err)
+	}
 
 	var st store.Store
 	if cfg.Database.URL != "" {
@@ -67,6 +70,11 @@ func main() {
 	if created {
 		logger.Info("bootstrap admin created", "username", app.BootstrapAdminUsername, "password", app.BootstrapAdminPassword)
 	}
+	if recovered, recErr := st.FailInterruptedRuns(context.Background(), "服务重启导致任务中断，请重新发起"); recErr != nil {
+		logger.Warn("recover interrupted runs failed", "error", recErr)
+	} else if recovered > 0 {
+		logger.Info("recovered interrupted runs after restart", "count", recovered)
+	}
 
 	srv := api.NewServer(cfg, st, authSvc, memMgr, kbSvc, sbxMgr, logger)
 	schedCtx, schedCancel := context.WithCancel(context.Background())
@@ -100,6 +108,7 @@ func main() {
 	sched.Add("dingtalk_poll", pollInterval, srv.PollDingTalkGroups)
 	sched.Add("ticket_agent", time.Second, srv.DispatchTicketAgents)
 	schedDone := sched.Start(schedCtx)
+	srv.SetScheduler(sched)
 	srv.StartDingTalkStream(schedCtx)
 
 	httpSrv := &http.Server{

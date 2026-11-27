@@ -2,6 +2,7 @@ package media
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"os"
@@ -189,24 +190,87 @@ type SimilarMediaHit struct {
 }
 
 type MediaVectorIndex struct {
-	mu      sync.RWMutex
-	records []MediaRecord
+	mu       sync.RWMutex
+	filePath string
+	records  []MediaRecord
 }
 
 func NewMediaVectorIndex() *MediaVectorIndex {
 	return &MediaVectorIndex{}
 }
 
+type persistedMediaRecord struct {
+	ProjectID    string    `json:"project_id"`
+	TicketID     string    `json:"ticket_id"`
+	TicketNumber string    `json:"ticket_number"`
+	FileID       string    `json:"file_id"`
+	Caption      string    `json:"caption"`
+	Vector       []float32 `json:"vector"`
+}
+
+// NewMediaVectorIndexWithFile creates a vector index backed by a JSON file on disk.
+func NewMediaVectorIndexWithFile(path string) *MediaVectorIndex {
+	idx := &MediaVectorIndex{filePath: strings.TrimSpace(path)}
+	if idx.filePath != "" {
+		if raw, err := os.ReadFile(idx.filePath); err == nil {
+			var loaded []persistedMediaRecord
+			if json.Unmarshal(raw, &loaded) == nil {
+				idx.records = make([]MediaRecord, 0, len(loaded))
+				for _, r := range loaded {
+					idx.records = append(idx.records, MediaRecord{
+						ProjectID:    r.ProjectID,
+						TicketID:     r.TicketID,
+						TicketNumber: r.TicketNumber,
+						FileID:       r.FileID,
+						Caption:      r.Caption,
+						Vector:       r.Vector,
+					})
+				}
+			}
+		}
+	}
+	return idx
+}
+
 func (idx *MediaVectorIndex) Upsert(rec MediaRecord) {
 	idx.mu.Lock()
-	defer idx.mu.Unlock()
+	replaced := false
 	for i, r := range idx.records {
 		if r.ProjectID == rec.ProjectID && r.FileID == rec.FileID {
 			idx.records[i] = rec
-			return
+			replaced = true
+			break
 		}
 	}
-	idx.records = append(idx.records, rec)
+	if !replaced {
+		idx.records = append(idx.records, rec)
+	}
+	var snap []persistedMediaRecord
+	if idx.filePath != "" {
+		snap = make([]persistedMediaRecord, 0, len(idx.records))
+		for _, r := range idx.records {
+			snap = append(snap, persistedMediaRecord{
+				ProjectID:    r.ProjectID,
+				TicketID:     r.TicketID,
+				TicketNumber: r.TicketNumber,
+				FileID:       r.FileID,
+				Caption:      r.Caption,
+				Vector:       r.Vector,
+			})
+		}
+	}
+	filePath := idx.filePath
+	idx.mu.Unlock()
+
+	if filePath != "" {
+		if raw, err := json.Marshal(snap); err == nil {
+			_ = os.MkdirAll(filepath.Dir(filePath), 0o755)
+			tmp := filePath + ".tmp"
+			if os.WriteFile(tmp, raw, 0o600) == nil {
+				_ = os.Rename(tmp, filePath)
+			}
+		}
+	}
 }
 
 func (idx *MediaVectorIndex) SearchSimilar(projectID string, queryVec []float32, topK int) []SimilarMediaHit {

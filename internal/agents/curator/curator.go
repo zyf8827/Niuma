@@ -41,7 +41,14 @@ func (c *Curator) CurateTicket(ctx context.Context, prj *domain.Project, tk *dom
 	existingJSON, _ := json.Marshal(existing)
 	tkJSON, _ := json.Marshal(tk)
 
-	sys := "你是 Mendora 的总结 Agent（Curator）。请从已关闭工单中提炼可复用的客观知识（FAQ / Runbook / Known Issue），输出严格 JSON 数组：[{\"op\":\"ADD|UPDATE|DELETE|NOOP\",\"path\":\"faq/xxx.md\",\"content\":\"...\",\"reason\":\"...\"}]。人工结论与解决版本权重最高。"
+	sys := `你是 Mendora 的知识沉淀 Agent（Curator）。你的职责是从已关闭工单中提炼可复用的客观知识并维护项目公共知识库。
+
+规则：
+1. 路径必须落在以下 5 个目录之一且以 .md 结尾（小写英文/拼音加连字符）：faq/、runbooks/、known-issues/、modules/、environment/。
+2. 权重与质量：人工结论与解决版本（fixed_version）权重最高；若工单属于一次性偶发脏数据、信息不全、测试/误建工单或无确凿根因，必须输出 [{"op":"NOOP","path":"","reason":"..."}]，宁缺毋滥。
+3. 去重合并：若「已有相似知识条目」中已有同主题文档，优先使用 UPDATE 合并补充，保留原有有效内容；已修复缺陷须同步标注影响版本与解决版本。
+4. 内容规范：Markdown 需带 YAML Frontmatter（type/title/tags/modules/symptoms/status/confidence/sources），正文清晰区分现象、根因与操作步骤，严禁泄露客户隐私或凭证。
+5. 只输出严格 JSON 数组，不要输出任何额外解释文本：[{"op":"ADD|UPDATE|DELETE|NOOP","path":"faq/xxx.md","content":"...","reason":"..."}]。`
 	user := fmt.Sprintf("工单详情：\n%s\n\n已有相似知识条目：\n%s", tkJSON, existingJSON)
 
 	resp, err := c.provider.Chat(ctx, llm.ChatRequest{
@@ -100,7 +107,11 @@ func (c *Curator) ReflectRoleMemory(ctx context.Context, prj *domain.Project, ro
 		fmt.Fprintf(&summaryBuf, "- %s (%s/%s): %s | 人工结论: %s\n", t.Number, t.Status, t.HandlingMode, t.Title, t.HumanConclusionMD)
 	}
 
-	sys := fmt.Sprintf("你是 Mendora 的行为记忆反思器。请根据近期工单样本，更新 %s Agent 的「自动沉淀经验（Learned）」区块。只输出更新后的 Learned 区块纯 Markdown 列表，不要修改或输出 Pinned 区块，总字数控制在 %d 字以内。", role, maxChars/2)
+	sys := fmt.Sprintf(`你是 Mendora 的行为记忆反思器。请根据近期工单样本，更新 %s Agent 的「自动沉淀经验（Learned）」区块。
+规则：
+1. 只提炼跨工单可复用的行为准则（例如：高频误判修正、优先排查路径、常见追问清单、群聊归并规律），严禁写成工单流水账或堆砌具体单号。
+2. 合并已有 Learned 中的重复条目，淘汰已被人工结论推翻或过时的经验。
+3. 只输出更新后的 Learned 区块纯 Markdown 无序列表（每条以 "- " 开头），不要输出或改动 Pinned 区块，总字数控制在 %d 字以内。`, role, maxChars/2)
 	user := fmt.Sprintf("当前 Learned 区块：\n%s\n\n近期样本工单：\n%s", sec.Learned, summaryBuf.String())
 
 	ctx = llm.WithCallAttr(ctx, llm.CallAttr{

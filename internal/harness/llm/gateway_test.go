@@ -3,9 +3,11 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"mendora/internal/config"
 	"mendora/internal/domain"
@@ -197,5 +199,80 @@ func TestGateway_RetriesAndFallsBack(t *testing.T) {
 	}
 	if fallbackCalls != 1 || resp.Message.Content != "ok-from-fallback" {
 		t.Fatalf("expected fallback response, got calls=%d resp=%+v", fallbackCalls, resp)
+	}
+}
+
+func TestGateway_SSEStreamingToolCallsAndIdleTimeout(t *testing.T) {
+	streamSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, _ := w.(http.Flusher)
+		chunks := []string{
+			`data: {"model":"mimo-v2.6-flash","choices":[{"delta":{"role":"assistant","content":"分析中"}}]}`,
+			`data: {"model":"mimo-v2.6-flash","choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"write_kb_doc","arguments":"{\"path\":\"faq/"}}]}}]}`,
+			`data: {"model":"mimo-v2.6-flash","choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"test.md\"}"}}]},"finish_reason":"tool_calls"}]}`,
+			`data: {"model":"mimo-v2.6-flash","choices":[],"usage":{"prompt_tokens":120,"completion_tokens":45}}`,
+			`data: [DONE]`,
+		}
+		for _, c := range chunks {
+			_, _ = w.Write([]byte(c + "\n\n"))
+			if flusher != nil {
+				flusher.Flush()
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+	}))
+	defer streamSrv.Close()
+
+	cfg := config.LLMConfig{
+		Providers: map[string]config.ProviderConfig{
+			"p1": {BaseURL: streamSrv.URL, APIKey: "k1"},
+		},
+		ModelProfiles: map[string]config.ModelProfile{
+			"strong": {Kind: config.ModelKindLLM, Provider: "p1", Model: "mimo-v2.6-flash"},
+		},
+	}
+	gw := NewGateway(cfg, nil)
+	gw.SetHTTPTimeout(60 * time.Millisecond) // Total stream takes ~75ms (> 60ms) but each chunk is 15ms (< 60ms)
+	resp, err := gw.Chat(context.Background(), ChatRequest{
+		ProfileName: "strong",
+		Messages:    []Message{{Role: "user", Content: "hi"}},
+	})
+	if err != nil {
+		t.Fatalf("streaming Chat failed: %v", err)
+	}
+	if resp.Message.Content != "分析中" || len(resp.Message.ToolCalls) != 1 || resp.Message.ToolCalls[0].Function.Arguments != `{"path":"faq/test.md"}` {
+		t.Fatalf("unexpected streamed response: %+v", resp)
+	}
+	if resp.TokensIn != 120 || resp.TokensOut != 45 || resp.FinishReason != "tool_calls" {
+		t.Fatalf("unexpected usage/finish: %+v", resp)
+	}
+
+	// Stalled stream must fail fast with ErrStreamIdleTimeout and NOT retry 3 times.
+	attempts := 0
+	stallSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts++
+		w.Header().Set("Content-Type", "text/event-stream")
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		select {
+		case <-r.Context().Done():
+		case <-time.After(2 * time.Second):
+		}
+	}))
+	defer stallSrv.Close()
+
+	cfg.Providers["p1"] = config.ProviderConfig{BaseURL: stallSrv.URL, APIKey: "k1"}
+	gw2 := NewGateway(cfg, nil)
+	gw2.SetHTTPTimeout(80 * time.Millisecond)
+	_, err = gw2.Chat(context.Background(), ChatRequest{
+		ProfileName: "strong",
+		Messages:    []Message{{Role: "user", Content: "stall"}},
+	})
+	if !errors.Is(err, ErrStreamIdleTimeout) {
+		t.Fatalf("expected ErrStreamIdleTimeout, got %v", err)
+	}
+	if attempts != 1 {
+		t.Fatalf("expected idle timeout not to retry same profile, got %d attempts", attempts)
 	}
 }

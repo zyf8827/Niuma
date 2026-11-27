@@ -3,6 +3,7 @@ CREATE EXTENSION IF NOT EXISTS vector;
 
 CREATE TABLE IF NOT EXISTS users (
   id TEXT PRIMARY KEY,
+  auth_source TEXT NOT NULL DEFAULT 'local',
   username TEXT NOT NULL,
   display_name TEXT NOT NULL,
   password_hash TEXT NOT NULL,
@@ -12,10 +13,7 @@ CREATE TABLE IF NOT EXISTS users (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
-
-ALTER TABLE users ADD COLUMN IF NOT EXISTS auth_source TEXT NOT NULL DEFAULT 'local';
 CREATE UNIQUE INDEX IF NOT EXISTS idx_users_auth_source_username ON users(auth_source, username);
-ALTER TABLE users DROP CONSTRAINT IF EXISTS users_username_key;
 
 CREATE TABLE IF NOT EXISTS projects (
   id TEXT PRIMARY KEY,
@@ -77,16 +75,12 @@ CREATE TABLE IF NOT EXISTS tickets (
   answered_at TIMESTAMPTZ,
   closed_at TIMESTAMPTZ,
   reopened_count INT NOT NULL DEFAULT 0,
+  revision BIGINT NOT NULL DEFAULT 0,
   last_activity_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   UNIQUE (project_id, number)
 );
-
-ALTER TABLE tickets ADD COLUMN IF NOT EXISTS revision BIGINT NOT NULL DEFAULT 0;
-ALTER TABLE tickets ADD COLUMN IF NOT EXISTS source_channel TEXT NOT NULL DEFAULT '';
-ALTER TABLE tickets ADD COLUMN IF NOT EXISTS conversation_type TEXT NOT NULL DEFAULT '';
-ALTER TABLE tickets ADD COLUMN IF NOT EXISTS participants JSONB NOT NULL DEFAULT '[]'::jsonb;
 
 CREATE TABLE IF NOT EXISTS ticket_counters (
   project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
@@ -99,12 +93,12 @@ CREATE TABLE IF NOT EXISTS ticket_events (
   type TEXT NOT NULL,
   actor TEXT NOT NULL,
   payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+  agent_trigger TEXT NOT NULL DEFAULT '',
+  lease_token TEXT,
+  lease_until TIMESTAMPTZ,
+  agent_completed BOOLEAN NOT NULL DEFAULT FALSE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
-ALTER TABLE ticket_events ADD COLUMN IF NOT EXISTS agent_trigger TEXT NOT NULL DEFAULT '';
-ALTER TABLE ticket_events ADD COLUMN IF NOT EXISTS lease_token TEXT;
-ALTER TABLE ticket_events ADD COLUMN IF NOT EXISTS lease_until TIMESTAMPTZ;
-ALTER TABLE ticket_events ADD COLUMN IF NOT EXISTS agent_completed BOOLEAN NOT NULL DEFAULT FALSE;
 CREATE INDEX IF NOT EXISTS idx_ticket_events_pending ON ticket_events(ticket_id, created_at, id)
   WHERE agent_trigger <> '' AND NOT agent_completed;
 CREATE INDEX IF NOT EXISTS idx_ticket_events_ticket_id ON ticket_events(ticket_id, created_at);
@@ -201,3 +195,11 @@ CREATE TABLE IF NOT EXISTS llm_calls (
 );
 CREATE INDEX IF NOT EXISTS idx_llm_calls_ticket ON llm_calls (ticket_id);
 CREATE INDEX IF NOT EXISTS idx_llm_calls_project ON llm_calls (project_id);
+
+CREATE TABLE IF NOT EXISTS auth_sessions (
+  token TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires_at TIMESTAMPTZ NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_auth_sessions_expires ON auth_sessions (expires_at);

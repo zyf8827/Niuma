@@ -19,19 +19,36 @@ type Job struct {
 }
 
 type Scheduler struct {
-	logger *slog.Logger
-	mu     sync.Mutex
-	jobs   []Job
+	logger   *slog.Logger
+	mu       sync.Mutex
+	jobs     []Job
+	nextRuns map[string]time.Time
 }
 
 func New(logger *slog.Logger) *Scheduler {
-	return &Scheduler{logger: logger}
+	return &Scheduler{
+		logger:   logger,
+		nextRuns: map[string]time.Time{},
+	}
 }
 
 func (s *Scheduler) Add(name string, interval time.Duration, fn func(ctx context.Context) error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.jobs = append(s.jobs, Job{Name: name, Interval: interval, Fn: fn})
+}
+
+func (s *Scheduler) NextRun(name string) (time.Time, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t, ok := s.nextRuns[name]
+	return t, ok
+}
+
+func (s *Scheduler) setNextRun(name string, at time.Time) {
+	s.mu.Lock()
+	s.nextRuns[name] = at
+	s.mu.Unlock()
 }
 
 func (s *Scheduler) Start(ctx context.Context) <-chan struct{} {
@@ -42,6 +59,7 @@ func (s *Scheduler) Start(ctx context.Context) <-chan struct{} {
 	var workers sync.WaitGroup
 	for _, j := range jobs {
 		job := j
+		s.setNextRun(job.Name, time.Now().UTC().Add(job.Interval))
 		workers.Go(func() {
 			ticker := time.NewTicker(job.Interval)
 			defer ticker.Stop()
@@ -50,6 +68,7 @@ func (s *Scheduler) Start(ctx context.Context) <-chan struct{} {
 				case <-ctx.Done():
 					return
 				case <-ticker.C:
+					s.setNextRun(job.Name, time.Now().UTC().Add(job.Interval))
 					func() {
 						defer func() {
 							if r := recover(); r != nil && s.logger != nil {

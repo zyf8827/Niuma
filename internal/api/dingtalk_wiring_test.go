@@ -346,6 +346,7 @@ esac
 
 	sysCfg := config.Default()
 	sysCfg.Storage.DataDir = tmp
+	configureMockDispatcherLLM(t, sysCfg)
 	sysCfg.Channel.DwsConfigDir = filepath.Join(tmp, "dws_cfg")
 	sysCfg.Channel.DingTalkAppKey = "app_key_bind"
 	sysCfg.Channel.DingTalkAppSecret = "app_secret_bind"
@@ -563,6 +564,7 @@ func TestDingTalkWiring_SignatureVerificationExpiryFallbackAndStreamMode(t *test
 
 	sysCfg := config.Default()
 	sysCfg.Storage.DataDir = t.TempDir()
+	configureMockDispatcherLLM(t, sysCfg)
 	sysCfg.Channel.DingTalkBotMode = "http"
 	sysCfg.Channel.DingTalkAppKey = "app_key_s"
 	sysCfg.Channel.DingTalkAppSecret = "app_secret_s"
@@ -765,6 +767,7 @@ func TestDingTalkWiring_ProjectBotDirectAndGroupChannelIsolation(t *testing.T) {
 
 	sysCfg := config.Default()
 	sysCfg.Storage.DataDir = t.TempDir()
+	configureMockDispatcherLLM(t, sysCfg)
 	sysCfg.Channel.DingTalkOpenAPIBase = gwSrv.URL
 
 	authSvc := auth.NewService(st)
@@ -952,6 +955,7 @@ func TestDingTalkMultiSession_DirectIsolationAndGroupParticipantsReply(t *testin
 
 	sysCfg := config.Default()
 	sysCfg.Storage.DataDir = t.TempDir()
+	configureMockDispatcherLLM(t, sysCfg)
 	s := NewServer(sysCfg, st, auth.NewService(st), memory.NewManager(sysCfg.Storage.DataDir), builtin.NewService(sysCfg.Storage.DataDir), nil, slog.Default())
 
 	// 1. Two different users send 1-on-1 direct messages to the same project bot -> must create 2 separate tickets.
@@ -991,7 +995,7 @@ func TestDingTalkMultiSession_DirectIsolationAndGroupParticipantsReply(t *testin
 		PlatformMsgID: "m_g_2", SenderID: "u_g2", SenderName: "李四",
 		SentAt: time.Now().UTC(), Text: grpTk.Number + " 我这边也有同样问题，附带报错截图", MentionsBot: true,
 	}, whSrv.URL)
-	if err != nil || actG2 != "attached" || attachedID != grpTkID {
+	if err != nil || actG2 != "appended" || attachedID != grpTkID {
 		t.Fatalf("expected group follow-up from u_g2 to attach to %s, got act=%s id=%s err=%v", grpTkID, actG2, attachedID, err)
 	}
 
@@ -1022,4 +1026,351 @@ func TestDingTalkMultiSession_DirectIsolationAndGroupParticipantsReply(t *testin
 	if !strings.Contains(string(raw), "u_g1") || !strings.Contains(string(raw), "u_g2") {
 		t.Fatalf("expected conclusion reply to mention both u_g1 and u_g2, got %s", string(raw))
 	}
+}
+
+func TestDingTalkContextTrigger_IgnoreChatterAndCorrelateMedia(t *testing.T) {
+	ctx := context.Background()
+	st := store.NewMemoryStore()
+	prj := &domain.Project{
+		ID: domain.NewID("prj"), Key: "CTX", Name: "ContextGroup",
+		AgentConfig: domain.DefaultProjectAgentConfig(), Status: "active",
+	}
+	prj.AgentConfig.Dispatcher.DebounceSeconds = 0
+	prj.AgentConfig.DingTalkGroups = []domain.DingTalkGroupBinding{
+		{
+			ConversationID: "cid_ctx_1",
+			Name:           "智能上下文测试群",
+			Enabled:        true,
+			TriggerMode:    domain.DingTalkTriggerModeContext,
+		},
+	}
+	if err := st.CreateProject(ctx, prj); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var outboundCount int
+	var seenPrompts []string
+	whSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		outboundCount++
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"errcode":0,"errmsg":"ok"}`))
+	}))
+	defer whSrv.Close()
+
+	modelSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content any    `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+
+		var sysText, userText string
+		hasToolResult := false
+		for _, m := range req.Messages {
+			s, _ := m.Content.(string)
+			switch m.Role {
+			case "system":
+				sysText = s
+			case "user":
+				userText = s
+			case "tool":
+				hasToolResult = true
+			}
+		}
+		mu.Lock()
+		seenPrompts = append(seenPrompts, sysText+"\n---\n"+userText)
+		mu.Unlock()
+
+		if hasToolResult {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []any{map[string]any{
+					"finish_reason": "tool_calls",
+					"message": map[string]any{
+						"role": "assistant",
+						"tool_calls": []any{map[string]any{
+							"id": "c_reply", "type": "function",
+							"function": map[string]string{
+								"name":      "reply",
+								"arguments": `{"text":"已受理您的截图与问题反馈，正在排查。"}`,
+							},
+						}},
+					},
+				}},
+			})
+			return
+		}
+
+		// Follow-up text after a standalone image: LLM sees [图片] in lookback window and creates ticket with both participants.
+		if strings.Contains(userText, "点提交一直转圈") && strings.Contains(sysText, "[图片]") {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []any{map[string]any{
+					"finish_reason": "tool_calls",
+					"message": map[string]any{
+						"role": "assistant",
+						"tool_calls": []any{map[string]any{
+							"id": "c_create", "type": "function",
+							"function": map[string]string{
+								"name":      "create_ticket",
+								"arguments": `{"title":"订单提交一直转圈","summary":"张三先发了截图，李四补充点提交一直转圈","participant_ids":["u_a","u_b"]}`,
+							},
+						}},
+					},
+				}},
+			})
+			return
+		}
+
+		// Casual chatter or standalone image without explanation: ignore silently.
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{map[string]any{
+				"finish_reason": "tool_calls",
+				"message": map[string]any{
+					"role": "assistant",
+					"tool_calls": []any{map[string]any{
+						"id": "c_ignore", "type": "function",
+						"function": map[string]string{
+							"name":      "ignore_message",
+							"arguments": `{"reason":"闲聊或仅发图片等待后续说明"}`,
+						},
+					}},
+				},
+			}},
+		})
+	}))
+	defer modelSrv.Close()
+
+	sysCfg := config.Default()
+	sysCfg.Storage.DataDir = t.TempDir()
+	sysCfg.LLM.DefaultModelProfile = "test"
+	sysCfg.LLM.RoleDefaultProfiles["dispatcher"] = "test"
+	sysCfg.LLM.ModelProfiles["test"] = config.ModelProfile{Provider: "test", Model: "test"}
+	sysCfg.LLM.Providers["test"] = config.ProviderConfig{BaseURL: modelSrv.URL, APIKey: "secret-key"}
+	s := NewServer(sysCfg, st, auth.NewService(st), memory.NewManager(sysCfg.Storage.DataDir), builtin.NewService(sysCfg.Storage.DataDir), nil, slog.Default())
+
+	// 1. Casual chatter without @ -> ignored silently, 0 tickets, 0 outbound.
+	act1, _, err := s.ProcessDingTalkMessage(ctx, prj.ID, channel.InboundMessage{
+		Channel: "dingtalk", ConvPlatformID: "cid_ctx_1", ConvType: channel.ConvGroup,
+		PlatformMsgID: "m_ctx_1", SenderID: "u_a", SenderName: "张三",
+		SentAt: time.Now().UTC(), Kind: "text", Text: "中午一起吃饭吗", MentionsBot: false,
+	}, whSrv.URL)
+	if err != nil || act1 != "ignored" {
+		t.Fatalf("expected chatter to be ignored, got act=%q err=%v", act1, err)
+	}
+
+	// 2. Standalone image without @ or text -> ignored silently while kept in lookback window.
+	act2, _, err := s.ProcessDingTalkMessage(ctx, prj.ID, channel.InboundMessage{
+		Channel: "dingtalk", ConvPlatformID: "cid_ctx_1", ConvType: channel.ConvGroup,
+		PlatformMsgID: "m_ctx_2", SenderID: "u_a", SenderName: "张三",
+		SentAt: time.Now().UTC(), Kind: "picture", Text: "", MentionsBot: false,
+	}, whSrv.URL)
+	if err != nil || act2 != "ignored" {
+		t.Fatalf("expected standalone image to be ignored while waiting for context, got act=%q err=%v", act2, err)
+	}
+
+	mu.Lock()
+	if outboundCount != 0 {
+		t.Fatalf("expected 0 outbound replies after chatter & standalone image, got %d", outboundCount)
+	}
+	mu.Unlock()
+
+	// 3. Another user follows up with text describing the issue without @ -> creates ticket with both participants.
+	act3, tkID, err := s.ProcessDingTalkMessage(ctx, prj.ID, channel.InboundMessage{
+		Channel: "dingtalk", ConvPlatformID: "cid_ctx_1", ConvType: channel.ConvGroup,
+		PlatformMsgID: "m_ctx_3", SenderID: "u_b", SenderName: "李四",
+		SentAt: time.Now().UTC(), Kind: "text", Text: "刚这张图里点提交一直转圈", MentionsBot: false,
+	}, whSrv.URL)
+	if err != nil || act3 != "created" || tkID == "" {
+		t.Fatalf("expected context-inferred ticket creation, got act=%q tkID=%q err=%v", act3, tkID, err)
+	}
+
+	tk, err := st.GetTicket(ctx, tkID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotIDs := tk.ParticipantIDs()
+	if len(gotIDs) != 2 {
+		t.Fatalf("expected both u_a and u_b as participants, got %v", gotIDs)
+	}
+	mu.Lock()
+	if outboundCount != 1 {
+		t.Fatalf("expected 1 outbound reply after ticket creation, got %d", outboundCount)
+	}
+	mu.Unlock()
+}
+
+func TestDingTalkContextTrigger_SafeWithoutLLM(t *testing.T) {
+	ctx := context.Background()
+	st := store.NewMemoryStore()
+	prj := &domain.Project{
+		ID: domain.NewID("prj"), Key: "NOLLM", Name: "ContextNoLLM",
+		AgentConfig: domain.DefaultProjectAgentConfig(), Status: "active",
+	}
+	prj.AgentConfig.Dispatcher.DebounceSeconds = 0
+	prj.AgentConfig.DingTalkGroups = []domain.DingTalkGroupBinding{
+		{
+			ConversationID: "cid_ctx_nollm",
+			Name:           "未配模型群",
+			Enabled:        true,
+			TriggerMode:    domain.DingTalkTriggerModeContext,
+		},
+	}
+	_ = st.CreateProject(ctx, prj)
+
+	sysCfg := config.Default()
+	sysCfg.Storage.DataDir = t.TempDir()
+	s := NewServer(sysCfg, st, auth.NewService(st), memory.NewManager(sysCfg.Storage.DataDir), builtin.NewService(sysCfg.Storage.DataDir), nil, slog.Default())
+
+	act, tkID, err := s.ProcessDingTalkMessage(ctx, prj.ID, channel.InboundMessage{
+		Channel: "dingtalk", ConvPlatformID: "cid_ctx_nollm", ConvType: channel.ConvGroup,
+		PlatformMsgID: "m_nollm_1", SenderID: "u_1", SenderName: "张三",
+		SentAt: time.Now().UTC(), Kind: "text", Text: "随便聊聊", MentionsBot: false,
+	}, "")
+	if err != nil || act != "stored" || tkID != "" {
+		t.Fatalf("expected unmentioned context message without LLM to be stored safely, got act=%q tkID=%q err=%v", act, tkID, err)
+	}
+	tks, err := st.ListTickets(ctx, store.TicketFilter{ProjectID: prj.ID})
+	if err != nil || len(tks) != 0 {
+		t.Fatalf("expected 0 fallback tickets without LLM, got %d err=%v", len(tks), err)
+	}
+
+	// Explicit @ mention without LLM must also skip silently instead of creating a fallback ticket.
+	actMention, tkID2, err := s.ProcessDingTalkMessage(ctx, prj.ID, channel.InboundMessage{
+		Channel: "dingtalk", ConvPlatformID: "cid_ctx_nollm", ConvType: channel.ConvGroup,
+		PlatformMsgID: "m_nollm_2", SenderID: "u_1", SenderName: "张三",
+		SentAt: time.Now().UTC(), Kind: "text", Text: "你好，这是一条测试消息", MentionsBot: true,
+	}, "")
+	if err != nil || actMention != "model_unconfigured" || tkID2 != "" {
+		t.Fatalf("expected explicit mention without LLM to return model_unconfigured, got act=%q tkID=%q err=%v", actMention, tkID2, err)
+	}
+	tks, err = st.ListTickets(ctx, store.TicketFilter{ProjectID: prj.ID})
+	if err != nil || len(tks) != 0 {
+		t.Fatalf("expected 0 tickets when model is unconfigured, got %d err=%v", len(tks), err)
+	}
+}
+
+// configureMockDispatcherLLM wires a deterministic mock OpenAI server for dispatcher tests:
+// if the user message mentions an open ticket number on the board it calls append_to_ticket,
+// otherwise it calls create_ticket using the inbound text as title, followed by reply.
+func configureMockDispatcherLLM(t *testing.T, sysCfg *config.Config) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content any    `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+
+		var sysText, userText, lastToolOut string
+		hasTool := false
+		for _, m := range req.Messages {
+			s, _ := m.Content.(string)
+			switch m.Role {
+			case "system":
+				sysText = s
+			case "user":
+				userText = s
+			case "tool":
+				hasTool = true
+				lastToolOut = s
+			}
+		}
+		if hasTool {
+			var res struct {
+				TicketID     string `json:"ticket_id"`
+				TicketNumber string `json:"ticket_number"`
+			}
+			_ = json.Unmarshal([]byte(lastToolOut), &res)
+			replyArgs, _ := json.Marshal(map[string]any{
+				"ticket_id": res.TicketID,
+				"text":      "已受理您的反馈，正在为您排查处理。",
+			})
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []any{map[string]any{
+					"finish_reason": "tool_calls",
+					"message": map[string]any{
+						"role": "assistant",
+						"tool_calls": []any{map[string]any{
+							"id": "mock_reply", "type": "function",
+							"function": map[string]string{"name": "reply", "arguments": string(replyArgs)},
+						}},
+					},
+				}},
+			})
+			return
+		}
+
+		// Extract the inbound message body after the first newline in userText.
+		title := strings.TrimSpace(userText)
+		if idx := strings.Index(title, "\n"); idx >= 0 {
+			title = strings.TrimSpace(title[idx+1:])
+		}
+		if title == "" {
+			title = "钉钉反馈"
+		}
+
+		// Check if userText references any open ticket number listed in sysText ("- NUM (ID:tkt_...)").
+		for _, line := range strings.Split(sysText, "\n") {
+			line = strings.TrimSpace(line)
+			if !strings.HasPrefix(line, "- ") || !strings.Contains(line, "(ID:") {
+				continue
+			}
+			rest := strings.TrimPrefix(line, "- ")
+			sp := strings.Index(rest, " (ID:")
+			if sp <= 0 {
+				continue
+			}
+			num := strings.TrimSpace(rest[:sp])
+			idPart := rest[sp+len(" (ID:"):]
+			end := strings.Index(idPart, ")")
+			if end <= 0 {
+				continue
+			}
+			tkID := idPart[:end]
+			if num != "" && strings.Contains(userText, num) {
+				appendArgs, _ := json.Marshal(map[string]any{"ticket_id": tkID, "text": title})
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"choices": []any{map[string]any{
+						"finish_reason": "tool_calls",
+						"message": map[string]any{
+							"role": "assistant",
+							"tool_calls": []any{map[string]any{
+								"id": "mock_append", "type": "function",
+								"function": map[string]string{"name": "append_to_ticket", "arguments": string(appendArgs)},
+							}},
+						},
+					}},
+				})
+				return
+			}
+		}
+
+		createArgs, _ := json.Marshal(map[string]any{"title": title, "summary": title})
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{map[string]any{
+				"finish_reason": "tool_calls",
+				"message": map[string]any{
+					"role": "assistant",
+					"tool_calls": []any{map[string]any{
+						"id": "mock_create", "type": "function",
+						"function": map[string]string{"name": "create_ticket", "arguments": string(createArgs)},
+					}},
+				},
+			}},
+		})
+	}))
+	t.Cleanup(srv.Close)
+
+	sysCfg.LLM.DefaultModelProfile = "test"
+	sysCfg.LLM.RoleDefaultProfiles["dispatcher"] = "test"
+	sysCfg.LLM.ModelProfiles["test"] = config.ModelProfile{Provider: "test", Model: "test"}
+	sysCfg.LLM.Providers["test"] = config.ProviderConfig{BaseURL: srv.URL, APIKey: "secret-key"}
 }

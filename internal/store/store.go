@@ -71,11 +71,20 @@ type Store interface {
 	RecordMemoryChange(ctx context.Context, c *domain.AgentMemoryChange) error
 	ListMemoryChanges(ctx context.Context, projectID string, role domain.AgentRole) ([]*domain.AgentMemoryChange, error)
 
+	// Auth Sessions
+	CreateSession(ctx context.Context, token, userID string, expiresAt time.Time) error
+	GetSession(ctx context.Context, token string) (userID string, expiresAt time.Time, err error)
+	DeleteSession(ctx context.Context, token string) error
+
 	// Knowledge Base Migration Jobs
 	CreateKBImportJob(ctx context.Context, j *domain.KBImportJob) error
 	UpdateKBImportJob(ctx context.Context, j *domain.KBImportJob) error
 	GetKBImportJob(ctx context.Context, id string) (*domain.KBImportJob, error)
 	ListKBImportJobs(ctx context.Context, projectID string) ([]*domain.KBImportJob, error)
+
+	// FailInterruptedRuns marks any queued/running kb_import_jobs and running agent_runs
+	// left behind by a previous process exit as failed/interrupted.
+	FailInterruptedRuns(ctx context.Context, reason string) (int, error)
 
 	// SetChangeNotifier reports ticket, run, and knowledge-import writes after they commit.
 	// A nil notifier disables it. The callback must not be invoked while a store lock is held.

@@ -27,6 +27,8 @@ import (
 	"mendora/internal/harness/llm"
 	"mendora/internal/harness/memory"
 	"mendora/internal/harness/sandbox"
+	"mendora/internal/harness/tool"
+	"mendora/internal/harness/tools"
 	"mendora/internal/knowledge/builtin"
 	"mendora/internal/media"
 	"mendora/internal/notify"
@@ -35,6 +37,10 @@ import (
 	"mendora/internal/ticket"
 	"mendora/web"
 )
+
+type ScheduleLookup interface {
+	NextRun(name string) (time.Time, bool)
+}
 
 type Server struct {
 	cfgMu          sync.RWMutex
@@ -50,10 +56,17 @@ type Server struct {
 	mediaIndex     *media.MediaVectorIndex
 	sse            *SSEBroker
 	live           *LiveBroker
+	scheduler      ScheduleLookup
 	logger         *slog.Logger
 	ticketMu       sync.Mutex
 	ticketRunning  int
 	ticketProjects map[string]int
+}
+
+func (s *Server) SetScheduler(sched ScheduleLookup) {
+	s.cfgMu.Lock()
+	s.scheduler = sched
+	s.cfgMu.Unlock()
 }
 
 func NewServer(cfg *config.Config, st store.Store, authSvc *auth.Service, mem *memory.Manager, kb *builtin.Service, sbx *sandbox.Manager, logger *slog.Logger) *Server {
@@ -66,8 +79,8 @@ func NewServer(cfg *config.Config, st store.Store, authSvc *auth.Service, mem *m
 		sandbox:        sbx,
 		repos:          repo.NewService(cfg.Storage.DataDir),
 		notifier:       newNotifyService(cfg.Notify),
-		dingtalk:       newDingTalkHub(cfg.Channel.DwsConfigDir),
-		mediaIndex:     media.NewMediaVectorIndex(),
+		dingtalk:       newDingTalkHub(cfg.Storage.DataDir, cfg.Channel.DwsConfigDir),
+		mediaIndex:     media.NewMediaVectorIndexWithFile(filepath.Join(cfg.Storage.DataDir, "media_index.json")),
 		sse:            NewSSEBroker(),
 		live:           NewLiveBroker(),
 		logger:         logger,
@@ -527,6 +540,9 @@ func (s *Server) handleUpdateAgentConfig(w http.ResponseWriter, r *http.Request)
 			if g.ConversationID == "" || seen[g.ConversationID] {
 				continue
 			}
+			if g.TriggerMode != "" {
+				g.TriggerMode = g.EffectiveTriggerMode()
+			}
 			seen[g.ConversationID] = true
 			normalized = append(normalized, g)
 		}
@@ -772,9 +788,7 @@ func (s *Server) handleCreateTicket(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "title is required")
 		return
 	}
-	if body.Priority == "" {
-		body.Priority = "P3"
-	}
+	body.Priority = domain.NormalizePriority(body.Priority)
 	num, err := s.store.NextTicketNumber(r.Context(), p.ID, p.Key)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "无法分配工单编号")
@@ -1334,7 +1348,11 @@ func (s *Server) handleUpdateSystemDefaults(w http.ResponseWriter, r *http.Reque
 	}
 	outLLM := s.cfg.LLM.Sanitized()
 	outSbx := s.cfg.Sandbox
+	persistErr := config.SaveRuntimeConfig(s.cfg.Storage.DataDir, s.cfg)
 	s.cfgMu.Unlock()
+	if persistErr != nil {
+		s.logger.Warn("persist system defaults failed", "error", persistErr)
+	}
 	resp := map[string]any{"llm": outLLM, "sandbox": outSbx, "embedding_changed": embeddingChanged}
 	if embeddingChanged {
 		resp["warnings"] = []string{embeddingChangedWarning}
@@ -1469,7 +1487,11 @@ func (s *Server) handleUpdateSystemConfig(w http.ResponseWriter, r *http.Request
 		s.cfg.Retention = *body.Retention
 	}
 	resp := s.systemConfigBody(embeddingChanged)
+	persistErr := config.SaveRuntimeConfig(s.cfg.Storage.DataDir, s.cfg)
 	s.cfgMu.Unlock()
+	if persistErr != nil {
+		s.logger.Warn("persist system config failed", "error", persistErr)
+	}
 	if body.Channel != nil {
 		s.reconfigureDingTalk()
 	}
@@ -1491,7 +1513,11 @@ func (s *Server) handleResetSystemConfig(w http.ResponseWriter, _ *http.Request)
 	s.notifier = newNotifyService(s.cfg.Notify)
 	s.cfg.Retention = def.Retention
 	resp := s.systemConfigBody(embeddingChanged)
+	persistErr := config.SaveRuntimeConfig(s.cfg.Storage.DataDir, s.cfg)
 	s.cfgMu.Unlock()
+	if persistErr != nil {
+		s.logger.Warn("persist reset system config failed", "error", persistErr)
+	}
 	s.reconfigureDingTalk()
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -1682,15 +1708,18 @@ func (s *Server) handleKBImport(w http.ResponseWriter, r *http.Request) {
 
 	resolved, err := llm.ResolveModel(domain.AgentRoleCurator, p.AgentConfig.Models, llmCfg)
 	if err != nil {
+		_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, 4<<20))
 		writeErr(w, http.StatusBadRequest, "未解析到可用的迁移模型，请先在系统设置配置模型档位: "+err.Error())
 		return
 	}
 	prov, ok := llmCfg.Providers[resolved.Profile.Provider]
 	if !ok {
+		_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, 4<<20))
 		writeErr(w, http.StatusBadRequest, "模型供应商 "+resolved.Profile.Provider+" 未在系统设置中定义")
 		return
 	}
 	if strings.TrimSpace(prov.APIKey) == "" {
+		_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, 4<<20))
 		writeErr(w, http.StatusBadRequest, "模型供应商 "+resolved.Profile.Provider+" 未配置 API Key，请先在系统设置中配置凭证后再执行知识库迁移")
 		return
 	}
@@ -1741,7 +1770,13 @@ func (s *Server) handleKBImport(w http.ResponseWriter, r *http.Request) {
 		MaxFiles:            chCfg.MaxArchiveExtractFiles,
 		MaxCompressionRatio: chCfg.MaxArchiveCompressionRatio,
 	}
-	srcFiles, warnings, err := kbmigrator.ExtractArchive(zipPath, srcDir, limits)
+	var srcFiles []domain.KBImportSourceFile
+	var warnings []string
+	if s.sandbox != nil {
+		srcFiles, warnings, err = kbmigrator.ExtractArchiveForWorkspace(zipPath, srcDir, limits)
+	} else {
+		srcFiles, warnings, err = kbmigrator.ExtractArchive(zipPath, srcDir, limits)
+	}
 	if err != nil {
 		cleanupOnErr()
 		writeErr(w, http.StatusBadRequest, "解析知识库压缩包失败: "+err.Error())
@@ -1768,14 +1803,63 @@ func (s *Server) handleKBImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.cfgMu.RLock()
+	sbxCfg := s.cfg.Sandbox
+	s.cfgMu.RUnlock()
+
 	gateway := s.llmGateway(llmCfg)
 	migrator := kbmigrator.New(s.store, s.kb, gateway, s.sse.Publish)
 	kbLimits := p.AgentConfig.KBMigrator.Resolved()
 	go func() {
-		defer func() { _ = os.RemoveAll(importDir) }()
+		workspaceDir := filepath.Join(dataDir, "workspaces", job.ID)
+		defer func() {
+			_ = os.RemoveAll(importDir)
+			_ = os.RemoveAll(workspaceDir)
+		}()
 		runCtx, cancel := context.WithTimeout(context.Background(), time.Duration(kbLimits.MaxMinutesPerRun)*time.Minute)
 		defer cancel()
-		s.logger.Info("kb migration agent started", "job_id", job.ID, "project_id", p.ID, "files", len(srcFiles), "model", resolved.Profile.Model)
+
+		var extraTools []tool.Tool
+		workspaceMode := false
+		if s.sandbox != nil {
+			mounts := sandbox.MountSpec{
+				WorkspaceDir: workspaceDir,
+				ExtraReadOnly: []sandbox.ReadOnlyMount{
+					{Name: "import", HostPath: srcDir},
+				},
+			}
+			if kbDir := filepath.Join(dataDir, "kb", strings.ToUpper(p.Key)); isExistingDir(kbDir) {
+				mounts.KBDir = kbDir
+			}
+			spec := sandbox.ContainerSpec{
+				ProjectKey: strings.ToUpper(p.Key),
+				AgentID:    job.ID,
+				Image:      p.AgentConfig.Sandbox.Image,
+				RunAs:      sbxCfg.RunAs,
+				CPUs:       sbxCfg.DefaultCPU,
+				MemoryMB:   sbxCfg.DefaultMemoryMB,
+				PidsLimit:  sbxCfg.DefaultPidsLimit,
+				Mounts:     mounts,
+			}
+			if sbxErr := s.sandbox.StartContainer(runCtx, spec); sbxErr == nil {
+				containerName := spec.Name()
+				defer func() {
+					stopCtx, stopCancel := context.WithTimeout(context.Background(), 10*time.Second)
+					defer stopCancel()
+					if stopErr := s.sandbox.StopContainer(stopCtx, containerName); stopErr != nil {
+						s.logger.Warn("stop kb migration sandbox container failed", "container", containerName, "error", stopErr)
+					}
+				}()
+				bridge := tools.NewFSBridge(mounts, containerName, s.sandbox)
+				applyBashLimits(bridge, sbxCfg)
+				extraTools = tools.StandardToolset(bridge)
+				workspaceMode = true
+			} else {
+				s.logger.Warn("kb migration sandbox container unavailable, falling back to legacy tools", "job_id", job.ID, "error", sbxErr)
+			}
+		}
+
+		s.logger.Info("kb migration agent started", "job_id", job.ID, "project_id", p.ID, "files", len(srcFiles), "model", resolved.Profile.Model, "workspace_mode", workspaceMode)
 		doneJob, runErr := migrator.Run(runCtx, kbmigrator.MigrateRequest{
 			Job:              job,
 			Project:          p,
@@ -1785,6 +1869,8 @@ func (s *Server) handleKBImport(w http.ResponseWriter, r *http.Request) {
 			MaxContextTokens: resolved.Profile.MaxContext,
 			KeepRecentTokens: harness.CompactionKeepRecentTokens,
 			TriggerRatio:     harness.CompactionTriggerRatio,
+			WorkspaceMode:    workspaceMode,
+			ExtraTools:       extraTools,
 		})
 		if runErr != nil {
 			s.logger.Error("kb migration agent failed", "job_id", job.ID, "project_id", p.ID, "error", runErr)

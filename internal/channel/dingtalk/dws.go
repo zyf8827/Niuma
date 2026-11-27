@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -172,6 +174,10 @@ func (c *DwsClient) ListGroupMessages(ctx context.Context, groupID string, limit
 
 		sentAt := parseDwsTimestamp(m, "createTime", "createdAt", "created_at", "sentAt")
 		mentionsBot := boolField(m, "mentionsBot", "isInAtList")
+		atts := parseDwsResourceRefs(m, kind)
+		if (kind == "" || kind == "text") && len(atts) > 0 {
+			kind = atts[0].Kind
+		}
 
 		msgs = append(msgs, channel.InboundMessage{
 			Channel:        "dingtalk",
@@ -186,9 +192,117 @@ func (c *DwsClient) ListGroupMessages(ctx context.Context, groupID string, limit
 			MentionsBot:    mentionsBot,
 			ReplyToMsgID:   replyTo,
 			Source:         channel.SourcePull,
+			Attachments:    atts,
 		})
 	}
 	return msgs, nil
+}
+
+func parseDwsResourceRefs(m map[string]any, defaultKind string) []channel.InboundAttachment {
+	rawRefs, ok := m["resourceRefs"].([]any)
+	if !ok || len(rawRefs) == 0 {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []channel.InboundAttachment
+	for _, item := range rawRefs {
+		ref, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		resID := firstStringField(ref, "resourceId", "mediaId", "fileId")
+		if resID == "" || seen[resID] {
+			continue
+		}
+		seen[resID] = true
+		resType := firstStringField(ref, "resourceIdType", "type")
+		if resType == "" {
+			resType = "mediaId"
+		}
+		kind := strings.ToLower(firstStringField(ref, "contentType", "kind"))
+		if kind == "" || kind == "mediaid" {
+			kind = strings.ToLower(defaultKind)
+		}
+		if kind == "" || kind == "text" {
+			kind = "file"
+		}
+		if kind == "image" {
+			kind = "picture"
+		}
+		out = append(out, channel.InboundAttachment{
+			Kind:         kind,
+			FileName:     firstStringField(ref, "fileName", "name"),
+			ResourceID:   resID,
+			ResourceType: resType,
+		})
+	}
+	return out
+}
+
+// DownloadMessageResource downloads a DingTalk chat resource (image/video/audio/file) into destDir via dws.
+func (c *DwsClient) DownloadMessageResource(ctx context.Context, convID, msgID, resourceID, resourceType, destDir string) (string, error) {
+	if strings.TrimSpace(resourceID) == "" {
+		return "", errors.New("resource_id is required")
+	}
+	if err := os.MkdirAll(destDir, 0o755); err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(resourceType) == "" {
+		resourceType = "mediaId"
+	}
+	args := []string{
+		"chat", "+messages-resource-download",
+		"--resource-id", strings.TrimSpace(resourceID),
+		"--type", strings.TrimSpace(resourceType),
+		"--output", ".",
+		"--overwrite",
+		"--format", "json",
+	}
+	if strings.TrimSpace(msgID) != "" {
+		args = append(args, "--message-id", strings.TrimSpace(msgID))
+	}
+	if strings.TrimSpace(convID) != "" {
+		args = append(args, "--open-conversation-id", strings.TrimSpace(convID))
+	}
+
+	bin := c.Binary
+	if bin == "" {
+		bin = "dws"
+	}
+	runCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(runCtx, bin, args...)
+	cmd.Dir = destDir
+	cmd.Env = os.Environ()
+	if c.ConfigDir != "" {
+		if absCfg, err := filepath.Abs(c.ConfigDir); err == nil {
+			cmd.Env = append(cmd.Env, "DWS_CONFIG_DIR="+absCfg)
+		} else {
+			cmd.Env = append(cmd.Env, "DWS_CONFIG_DIR="+c.ConfigDir)
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("dws download resource failed: %w (%s)", err, strings.TrimSpace(stderr.String()))
+	}
+	var parsed map[string]any
+	if json.Unmarshal(stdout.Bytes(), &parsed) == nil {
+		name := firstStringField(parsed, "localPath", "path", "filePath", "savedPath", "outputPath", "file")
+		if name == "" {
+			if res, ok := parsed["result"].(map[string]any); ok {
+				name = firstStringField(res, "localPath", "path", "filePath", "savedPath", "outputPath", "file")
+			}
+		}
+		if name != "" {
+			base := filepath.Base(name)
+			_ = os.Chmod(filepath.Join(destDir, base), 0o644) // sandbox container runs as non-root 10001:10001
+			return base, nil
+		}
+	}
+	return "", nil
 }
 
 func extractJSONObjectList(raw []byte, wrapperKeys ...string) []map[string]any {

@@ -136,3 +136,180 @@ func TestAgentRuntime_RequiresLoginAndReturnsSnapshot(t *testing.T) {
 		t.Fatalf("snapshot %+v", snap)
 	}
 }
+
+type stubScheduleLookup map[string]time.Time
+
+func (s stubScheduleLookup) NextRun(name string) (time.Time, bool) {
+	t, ok := s[name]
+	return t, ok
+}
+
+func TestAgentRuntime_EnrichesFactsScheduleImportSummaryAndLiveAction(t *testing.T) {
+	ctx := context.Background()
+	st := store.NewMemoryStore()
+	hash, err := auth.HashPassword("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateUser(ctx, &domain.User{ID: "u1", Username: "admin", PasswordHash: hash, Role: domain.RoleSuperAdmin, Active: true}); err != nil {
+		t.Fatal(err)
+	}
+	prjCfg := domain.DefaultProjectAgentConfig()
+	prjCfg.DingTalkBot = &domain.DingTalkBotConfig{
+		Enabled:   true,
+		Mode:      "stream",
+		AppKey:    "dingappkey1234567890",
+		AppSecret: "SUPER_SECRET_SHOULD_NOT_LEAK",
+		RobotCode: "robot_code_998877",
+	}
+	prjCfg.DingTalkGroups = []domain.DingTalkGroupBinding{
+		{ConversationID: "cid_1", Name: "客户群A", Enabled: true, TriggerMode: "context"},
+		{ConversationID: "cid_2", Name: "客户群B", Enabled: false, TriggerMode: "mention"},
+	}
+	prjCfg.Curator.Enabled = true
+	prjCfg.Curator.LearnFromAutoClosed = true
+	prjCfg.Memory.AutoReflectEnabled = true
+	if err := st.CreateProject(ctx, &domain.Project{
+		ID: "prj_1", Key: "ERP", Name: "企业 ERP", Status: "active", AgentConfig: prjCfg,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Date(2026, 11, 27, 8, 0, 0, 0, time.UTC)
+	if err := st.CreateTicket(ctx, &domain.Ticket{
+		ID: "t_run", ProjectID: "prj_1", Number: "ERP-1", Title: "导出超时",
+		Status: domain.TicketStatusInvestigating, HandlingMode: domain.HandlingModeAI,
+		SourceChannel: "dingtalk", ConversationType: "group", ReporterName: "张三",
+		LastActivityAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateAgentRun(ctx, &domain.AgentRun{
+		ID: "arun_1", ProjectID: "prj_1", TicketID: "t_run", Role: domain.AgentRoleTicket,
+		Model: "deepseek-chat", Status: "running", StartedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AppendAgentEvent(ctx, &domain.AgentEvent{
+		ID: "aevt_1", RunID: "arun_1", Seq: 1, Type: "llm_request",
+		Payload: []byte(`{"step":1}`), CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AppendAgentEvent(ctx, &domain.AgentEvent{
+		ID: "aevt_2", RunID: "arun_1", Seq: 2, Type: "tool_call",
+		Payload: []byte(`{"name":"bash","arguments":"{}"}`), CreatedAt: now.Add(time.Second),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	doneAt := now.Add(-5 * time.Minute)
+	if err := st.CreateKBImportJob(ctx, &domain.KBImportJob{
+		ID: "kbi_1", ProjectID: "prj_1", Filename: "faq.zip", ArchiveSize: 20480,
+		Status: domain.KBImportStatusCompleted, Actor: "human:admin",
+		SourceFiles: []domain.KBImportSourceFile{{Path: "a.md"}, {Path: "b.md"}, {Path: "c.txt"}},
+		WrittenDocs: []domain.KBImportWrittenDoc{
+			{Op: "created", Path: "faq/a.md", Title: "A"},
+			{Op: "updated", Path: "faq/b.md", Title: "B"},
+		},
+		SkippedItems: []domain.KBImportSkippedItem{{SourcePath: "c.txt", Reason: "empty"}},
+		Summary:      "已完成 FAQ 文档迁移",
+		Steps:        4,
+		CreatedAt:    now.Add(-10 * time.Minute),
+		CompletedAt:  &doneAt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	authSvc := auth.NewService(st)
+	_, token, err := authSvc.Login(ctx, "admin", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := NewServer(config.Default(), st, authSvc, nil, nil, nil, slog.Default())
+	nextCurate := now.Add(10 * time.Minute)
+	nextReflect := now.Add(24 * time.Hour)
+	srv.SetScheduler(stubScheduleLookup{
+		"autoclose_answered": nextCurate,
+		"memory_reflect":     nextReflect,
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/agent-runtime", nil)
+	req.AddCookie(&http.Cookie{Name: auth.CookieName, Value: token})
+	resp := httptest.NewRecorder()
+	srv.Router().ServeHTTP(resp, req)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("status %d body %s", resp.Code, resp.Body)
+	}
+	if body := resp.Body.String(); json.Valid(resp.Body.Bytes()) && len(body) > 0 {
+		if containsSubstr(body, "SUPER_SECRET_SHOULD_NOT_LEAK") {
+			t.Fatalf("dingtalk app_secret leaked in runtime response")
+		}
+	}
+
+	var snap AgentRuntimeSnapshot
+	if err := json.Unmarshal(resp.Body.Bytes(), &snap); err != nil {
+		t.Fatal(err)
+	}
+	prj := snap.Projects[0]
+
+	// DingTalk channel facts
+	im := prj.Channels[0]
+	if factValue(im.Facts, "机器人") != "项目专属 · Stream 长连接" {
+		t.Fatalf("unexpected bot fact: %+v", im.Facts)
+	}
+	if factValue(im.Facts, "绑定群聊") != "1 个已启用（1 上下文感知）" {
+		t.Fatalf("unexpected groups fact: %+v", im.Facts)
+	}
+
+	byKind := map[string]RuntimeNode{}
+	for _, n := range prj.Agents {
+		byKind[n.Kind] = n
+	}
+
+	// Ticket live action
+	tk := byKind["ticket"]
+	if tk.CurrentAction != "第 1 步 · 执行沙箱命令 (bash)" {
+		t.Fatalf("unexpected ticket current_action: %q", tk.CurrentAction)
+	}
+
+	// KB migrator import summary
+	kb := byKind["kb_migrator"]
+	if factValue(kb.Facts, "导入汇总") != "写入 2 篇（新增 1 / 更新 1）" {
+		t.Fatalf("unexpected kb import summary: %+v", kb.Facts)
+	}
+	if factValue(kb.Facts, "解析统计") != "3 个源文件 · 跳过 1 项" {
+		t.Fatalf("unexpected kb parse stats: %+v", kb.Facts)
+	}
+
+	// Curator & Memory Reflect schedules
+	cur := byKind["curator"]
+	if cur.NextRunAt == nil || !cur.NextRunAt.Equal(nextCurate) {
+		t.Fatalf("expected curator next_run_at=%v, got %v", nextCurate, cur.NextRunAt)
+	}
+	ref := byKind["memory_reflect"]
+	if ref.NextRunAt == nil || !ref.NextRunAt.Equal(nextReflect) {
+		t.Fatalf("expected memory_reflect next_run_at=%v, got %v", nextReflect, ref.NextRunAt)
+	}
+}
+
+func factValue(facts []RuntimeFact, label string) string {
+	for _, f := range facts {
+		if f.Label == label {
+			return f.Value
+		}
+	}
+	return ""
+}
+
+func containsSubstr(s, sub string) bool {
+	return len(sub) == 0 || (len(s) >= len(sub) && indexOf(s, sub) >= 0)
+}
+
+func indexOf(s, sub string) int {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return i
+		}
+	}
+	return -1
+}

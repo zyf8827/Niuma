@@ -40,6 +40,7 @@ func TestDispatcherCoalesce_BurstCreatesOneTicket(t *testing.T) {
 	}
 	sys := config.Default()
 	sys.Storage.DataDir = t.TempDir()
+	configureMockDispatcherLLM(t, sys)
 	s := NewServer(sys, st, auth.NewService(st), memory.NewManager(sys.Storage.DataDir), nil, nil, slog.Default())
 
 	msg := func(id, text string, mention bool) channel.InboundMessage {
@@ -101,6 +102,7 @@ func TestDispatcherCoalesce_ChatterExtendsQuietWait(t *testing.T) {
 	}
 	sys := config.Default()
 	sys.Storage.DataDir = t.TempDir()
+	configureMockDispatcherLLM(t, sys)
 	s := NewServer(sys, st, auth.NewService(st), memory.NewManager(sys.Storage.DataDir), nil, nil, slog.Default())
 
 	mention := channel.InboundMessage{

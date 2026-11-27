@@ -242,7 +242,7 @@ func TestBotCallbackAndMentions_AlignedWithDingTalkDevtools(t *testing.T) {
 	sender := NewBotSender()
 	ws := NewWebhookSender(sender, func(string) string { return ts.URL })
 
-	if _, err := ws.SendText(context.Background(), "cid_1", "请核对一下", []string{"$:LWCP_v1:$temp", "0142135024064909", "0142135024064909"}); err != nil {
+	if _, err := ws.SendText(context.Background(), "cid_1", "请核对一下", []string{"$:LWCP_v1:$temp", "DiiyMLeF0ViSEqJBcexgMdrbgiEiE", "0142135024064909", "0142135024064909"}); err != nil {
 		t.Fatalf("WebhookSender.SendText failed: %v", err)
 	}
 	if _, err := ws.SendText(context.Background(), "cid_1", "普通消息", []string{"$:LWCP_v1:$onlyTemp"}); err != nil {

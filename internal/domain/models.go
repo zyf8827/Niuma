@@ -110,11 +110,27 @@ type ExternalSourceConfig struct {
 	SpaceID     string            `json:"space_id,omitempty"`
 }
 
+type DingTalkTriggerMode string
+
+const (
+	DingTalkTriggerModeMention DingTalkTriggerMode = "mention"
+	DingTalkTriggerModeContext DingTalkTriggerMode = "context"
+)
+
 type DingTalkGroupBinding struct {
-	ConversationID  string   `json:"conversation_id"`
-	Name            string   `json:"name"`
-	Enabled         bool     `json:"enabled"`
-	TriggerKeywords []string `json:"trigger_keywords,omitempty"`
+	ConversationID  string              `json:"conversation_id"`
+	Name            string              `json:"name"`
+	Enabled         bool                `json:"enabled"`
+	TriggerMode     DingTalkTriggerMode `json:"trigger_mode,omitempty"`
+	TriggerKeywords []string            `json:"trigger_keywords,omitempty"`
+}
+
+// EffectiveTriggerMode returns the configured trigger mode, defaulting to mention for backward compatibility.
+func (g DingTalkGroupBinding) EffectiveTriggerMode() DingTalkTriggerMode {
+	if g.TriggerMode == DingTalkTriggerModeContext {
+		return DingTalkTriggerModeContext
+	}
+	return DingTalkTriggerModeMention
 }
 
 type DingTalkBotConfig struct {

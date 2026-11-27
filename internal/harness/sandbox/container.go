@@ -77,6 +77,16 @@ func ValidateWorkspaceWritePath(containerPath string) (string, error) {
 	return cleaned, nil
 }
 
+func absMountPath(p string) string {
+	if p == "" || filepath.IsAbs(p) {
+		return p
+	}
+	if abs, err := filepath.Abs(p); err == nil {
+		return abs
+	}
+	return p
+}
+
 // BuildRunArgs produces fixed, hardened Docker arguments:
 // - Root filesystem is --read-only; ONLY /workspace is writable (per-agent isolated).
 // - All source code and external files are mounted strictly read-only under /readonly/...
@@ -120,17 +130,17 @@ func BuildRunArgs(s ContainerSpec) ([]string, error) {
 		"--memory", fmt.Sprintf("%dm", mem),
 		"--pids-limit", fmt.Sprintf("%d", pids),
 		"-w", ContainerWorkspaceDir,
-		"-v", s.Mounts.WorkspaceDir + ":" + ContainerWorkspaceDir + ":rw",
+		"-v", absMountPath(s.Mounts.WorkspaceDir) + ":" + ContainerWorkspaceDir + ":rw",
 	}
 
 	if s.Mounts.ReposDir != "" {
-		args = append(args, "-v", s.Mounts.ReposDir+":"+ContainerReadOnlyRoot+"/repos:ro")
+		args = append(args, "-v", absMountPath(s.Mounts.ReposDir)+":"+ContainerReadOnlyRoot+"/repos:ro")
 	}
 	if s.Mounts.AttachDir != "" {
-		args = append(args, "-v", s.Mounts.AttachDir+":"+ContainerReadOnlyRoot+"/attachments:ro")
+		args = append(args, "-v", absMountPath(s.Mounts.AttachDir)+":"+ContainerReadOnlyRoot+"/attachments:ro")
 	}
 	if s.Mounts.KBDir != "" {
-		args = append(args, "-v", s.Mounts.KBDir+":"+ContainerReadOnlyRoot+"/kb:ro")
+		args = append(args, "-v", absMountPath(s.Mounts.KBDir)+":"+ContainerReadOnlyRoot+"/kb:ro")
 	}
 	for _, extra := range s.Mounts.ExtraReadOnly {
 		cleanName := path.Clean("/" + strings.TrimSpace(extra.Name))
@@ -138,7 +148,7 @@ func BuildRunArgs(s ContainerSpec) ([]string, error) {
 		if cleanName == "" || cleanName == "." || strings.Contains(cleanName, "..") {
 			return nil, fmt.Errorf("%w: %q", ErrInvalidMountName, extra.Name)
 		}
-		args = append(args, "-v", extra.HostPath+":"+ContainerReadOnlyRoot+"/external/"+cleanName+":ro")
+		args = append(args, "-v", absMountPath(extra.HostPath)+":"+ContainerReadOnlyRoot+"/external/"+cleanName+":ro")
 	}
 
 	args = append(args, img, "sleep", "infinity")

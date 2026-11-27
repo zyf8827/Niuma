@@ -7,7 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -275,4 +278,79 @@ func (c *OpenAPIClient) postRobotMessage(ctx context.Context, tok, path string, 
 		}
 	}
 	return domain.NewID("dtapi"), nil
+}
+
+// DownloadRobotMessageFile exchanges a DingTalk Stream/Webhook downloadCode for a temporary URL
+// and saves the file into destDir.
+func (c *OpenAPIClient) DownloadRobotMessageFile(ctx context.Context, downloadCode, destDir, fallbackName string) (string, error) {
+	if !c.Configured() {
+		return "", errors.New("dingtalk app credentials not configured")
+	}
+	code := strings.TrimSpace(downloadCode)
+	if code == "" {
+		return "", errors.New("downloadCode is required")
+	}
+	tok, err := c.GetAccessToken(ctx)
+	if err != nil {
+		return "", err
+	}
+	payload, _ := json.Marshal(map[string]string{
+		"downloadCode": code,
+		"robotCode":    c.effectiveRobotCode(),
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.effectiveBase()+"/v1.0/robot/messageFiles/download", bytes.NewReader(payload))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-acs-dingtalk-access-token", tok)
+	resp, err := c.client().Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if resp.StatusCode >= 300 {
+		return "", fmt.Errorf("dingtalk downloadCode returned %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	var parsed struct {
+		DownloadURL string `json:"downloadUrl"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil || strings.TrimSpace(parsed.DownloadURL) == "" {
+		return "", fmt.Errorf("dingtalk downloadUrl missing in response")
+	}
+
+	dlReq, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.DownloadURL, nil)
+	if err != nil {
+		return "", err
+	}
+	dlResp, err := c.client().Do(dlReq)
+	if err != nil {
+		return "", err
+	}
+	defer dlResp.Body.Close()
+	if dlResp.StatusCode >= 300 {
+		return "", fmt.Errorf("download file returned %d", dlResp.StatusCode)
+	}
+	if err := os.MkdirAll(destDir, 0o755); err != nil {
+		return "", err
+	}
+	name := filepath.Base(strings.TrimSpace(fallbackName))
+	if name == "" || name == "." || name == "/" {
+		ext := ".bin"
+		if ct := dlResp.Header.Get("Content-Type"); ct != "" {
+			if exts, _ := mime.ExtensionsByType(ct); len(exts) > 0 {
+				ext = exts[0]
+			}
+		}
+		name = domain.NewID("dtatt") + ext
+	}
+	data, err := io.ReadAll(io.LimitReader(dlResp.Body, 50<<20))
+	if err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(filepath.Join(destDir, name), data, 0o644); err != nil {
+		return "", err
+	}
+	return name, nil
 }

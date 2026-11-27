@@ -19,9 +19,15 @@ type ticketAgentLease struct {
 	done  bool
 }
 
+type authSessionRecord struct {
+	userID    string
+	expiresAt time.Time
+}
+
 type MemoryStore struct {
 	mu            sync.RWMutex
 	users         map[string]*domain.User
+	sessions      map[string]authSessionRecord
 	projects      map[string]*domain.Project
 	projectRepos  map[string]*domain.ProjectRepo
 	agentLeases   map[string]ticketAgentLease
@@ -41,6 +47,7 @@ func (m *MemoryStore) SetChangeNotifier(fn Notifier) { m.changes.set(fn) }
 func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{
 		users:        make(map[string]*domain.User),
+		sessions:     make(map[string]authSessionRecord),
 		projects:     make(map[string]*domain.Project),
 		projectRepos: make(map[string]*domain.ProjectRepo),
 		agentLeases:  make(map[string]ticketAgentLease),
@@ -281,6 +288,7 @@ func (m *MemoryStore) NextTicketNumber(_ context.Context, projectID, projectKey 
 
 func cloneTicket(t *domain.Ticket) *domain.Ticket {
 	cp := *t
+	cp.Priority = domain.NormalizePriority(cp.Priority)
 	if len(t.Participants) > 0 {
 		cp.Participants = append([]domain.TicketParticipant(nil), t.Participants...)
 	}
@@ -609,4 +617,52 @@ func (m *MemoryStore) CompleteTicketAgentEvent(_ context.Context, id, token stri
 	lease.done = true
 	m.agentLeases[id] = lease
 	return nil
+}
+
+func (m *MemoryStore) CreateSession(_ context.Context, token, userID string, expiresAt time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.sessions[token] = authSessionRecord{userID: userID, expiresAt: expiresAt}
+	return nil
+}
+
+func (m *MemoryStore) GetSession(_ context.Context, token string) (string, time.Time, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	rec, ok := m.sessions[token]
+	if !ok {
+		return "", time.Time{}, ErrNotFound
+	}
+	return rec.userID, rec.expiresAt, nil
+}
+
+func (m *MemoryStore) DeleteSession(_ context.Context, token string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.sessions, token)
+	return nil
+}
+
+func (m *MemoryStore) FailInterruptedRuns(_ context.Context, reason string) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now().UTC()
+	count := 0
+	for _, j := range m.kbImportJobs {
+		if j.Status == domain.KBImportStatusQueued || j.Status == domain.KBImportStatusRunning {
+			j.Status = domain.KBImportStatusFailed
+			j.Error = reason
+			j.CompletedAt = &now
+			count++
+		}
+	}
+	for _, r := range m.agentRuns {
+		if r.Status == "running" {
+			r.Status = "failed"
+			r.StopReason = "interrupted"
+			r.EndedAt = &now
+			count++
+		}
+	}
+	return count, nil
 }

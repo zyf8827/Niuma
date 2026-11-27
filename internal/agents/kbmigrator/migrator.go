@@ -67,6 +67,8 @@ type MigrateRequest struct {
 	KeepRecentTokens int
 	TriggerRatio     float64
 	Limits           runtime.Limits
+	WorkspaceMode    bool
+	ExtraTools       []tool.Tool
 }
 
 // Run executes the multi-step KB migration agent loop and persists progress/results into Store.
@@ -105,15 +107,55 @@ func (m *Migrator) Run(ctx context.Context, req MigrateRequest) (*domain.KBImpor
 		warnings:    append([]string(nil), req.Job.Warnings...),
 	}
 
-	reg := tool.NewRegistry(
-		&listSourceFilesTool{state: state},
-		&readSourceFileTool{state: state},
-		&listTargetKBTool{kb: m.kb, projectKey: req.Project.Key},
-		&searchTargetKBTool{kb: m.kb, projectKey: req.Project.Key},
-		&readTargetKBTool{kb: m.kb, projectKey: req.Project.Key},
-		&writeKBDocTool{kb: m.kb, state: state},
-		&finishMigrationTool{state: state},
-	)
+	persistProgress := func(step, addIn, addOut int) {
+		state.mu.Lock()
+		if step > req.Job.Steps {
+			req.Job.Steps = step
+		}
+		if addIn > 0 {
+			req.Job.TokensIn += addIn
+		}
+		if addOut > 0 {
+			req.Job.TokensOut += addOut
+		}
+		req.Job.WrittenDocs = append([]domain.KBImportWrittenDoc(nil), state.writtenDocs...)
+		req.Job.SkippedItems = append([]domain.KBImportSkippedItem(nil), state.skippedItems...)
+		req.Job.Warnings = append([]string(nil), state.warnings...)
+		jobSnap := *req.Job
+		state.mu.Unlock()
+		pctx, pcancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer pcancel()
+		_ = m.store.UpdateKBImportJob(pctx, &jobSnap)
+	}
+
+	writeDocTool := &writeKBDocTool{
+		kb:         m.kb,
+		state:      state,
+		onProgress: func() { persistProgress(0, 0, 0) },
+	}
+	var toolList []tool.Tool
+	if req.WorkspaceMode && len(req.ExtraTools) > 0 {
+		toolList = append(toolList, req.ExtraTools...)
+		toolList = append(toolList,
+			&searchTargetKBTool{kb: m.kb, projectKey: req.Project.Key},
+			writeDocTool,
+			&finishMigrationTool{state: state},
+		)
+	} else {
+		toolList = []tool.Tool{
+			&listSourceFilesTool{state: state},
+			&readSourceFileTool{state: state},
+			&listTargetKBTool{kb: m.kb, projectKey: req.Project.Key},
+			&searchTargetKBTool{kb: m.kb, projectKey: req.Project.Key},
+			&readTargetKBTool{kb: m.kb, projectKey: req.Project.Key},
+			writeDocTool,
+			&finishMigrationTool{state: state},
+		}
+		if len(req.ExtraTools) > 0 {
+			toolList = append(toolList, req.ExtraTools...)
+		}
+	}
+	reg := tool.NewRegistry(toolList...)
 
 	cfg := req.Project.AgentConfig.KBMigrator.Resolved()
 	limits := req.Limits
@@ -133,6 +175,13 @@ func (m *Migrator) Run(ctx context.Context, req MigrateRequest) (*domain.KBImpor
 		TriggerRatio:     req.TriggerRatio,
 	}
 
+	sysPrompt := buildSystemPrompt(req.Project)
+	userPrompt := buildInitialUserPrompt(req.Job)
+	if req.WorkspaceMode && len(req.ExtraTools) > 0 {
+		sysPrompt = buildWorkspaceSystemPrompt(req.Project)
+		userPrompt = buildWorkspaceInitialUserPrompt(req.Job)
+	}
+
 	runner := runtime.NewRunner(m.provider)
 	ctx = llm.WithCallAttr(ctx, llm.CallAttr{
 		ProjectID: req.Project.ID,
@@ -142,8 +191,8 @@ func (m *Migrator) Run(ctx context.Context, req MigrateRequest) (*domain.KBImpor
 	res, err := runner.Run(ctx, runtime.RunRequest{
 		RunID:       runID,
 		ProfileName: req.ProfileName,
-		System:      buildSystemPrompt(req.Project),
-		InitialUser: buildInitialUserPrompt(req.Job),
+		System:      sysPrompt,
+		InitialUser: userPrompt,
 		Limits:      limits,
 		Compaction:  compCfg,
 		Tools:       reg,
@@ -153,6 +202,16 @@ func (m *Migrator) Run(ctx context.Context, req MigrateRequest) (*domain.KBImpor
 		},
 		OnEvent: func(ev *domain.AgentEvent) {
 			_ = m.store.AppendAgentEvent(ctx, ev)
+			if ev.Type == "llm_response" {
+				var p struct {
+					Step      int `json:"step"`
+					TokensIn  int `json:"tokens_in"`
+					TokensOut int `json:"tokens_out"`
+				}
+				if json.Unmarshal(ev.Payload, &p) == nil {
+					persistProgress(p.Step, p.TokensIn, p.TokensOut)
+				}
+			}
 			if m.onEvent != nil {
 				m.onEvent(ev)
 			}
@@ -216,18 +275,65 @@ func buildSystemPrompt(prj *domain.Project) string {
    - 忠于事实，禁止编造源文档中不存在的错误码、配置项或命令；对存疑、过时或缺少上下文的内容，降低 confidence（medium 或 low）并在 warnings 中提醒人工核实。
    - 过滤无迁移价值的杂项（如空白占位文件、纯目录索引、与技术支持无关的行政公告等），记录到 skipped_items。
 
-## 标准工作流
+## 标准工作流（务必分批读、分批写，切勿一次把所有文件读完再写）
 1. 调用 list_source_files 盘点本次导入 zip 中的全部源文件，同时调用 list_target_kb 了解项目现有知识库目录。
-2. 逐批调用 read_source_file 阅读源文件内容（超长文件使用 offset/limit 分段阅读）。
-3. 写入前如有疑似重叠主题，先用 search_target_kb / read_target_kb 检查已有条目。
-4. 调用 write_kb_doc 逐篇写入重构后的知识条目（工具会自动生成规范 YAML Frontmatter 并提交 Git）。
-5. 全部源文档处理完毕后，调用 finish_migration 提交结构化迁移总结、跳过项与人工复核建议。
+2. 按主题/目录分成小批（每批 3–6 个相关文件），逐批调用 read_source_file 阅读（超长文件使用 offset/limit 分段阅读）。
+3. 读完一批后立刻检查重叠（search_target_kb / read_target_kb）并调用 write_kb_doc 写入 1–2 篇重构后的知识条目，再继续下一批；单步不要一次性输出超过 2 篇 write_kb_doc。
+4. 全部源文档处理完毕后，调用 finish_migration 提交结构化迁移总结、跳过项与人工复核建议。
 `)
 	if strings.TrimSpace(prj.ProfileMD) != "" {
 		fmt.Fprintf(&b, "\n## 当前项目档案（%s · %s）\n%s\n", prj.Key, prj.Name, strings.TrimSpace(prj.ProfileMD))
 	} else {
 		fmt.Fprintf(&b, "\n## 当前项目\nKey: %s, 名称: %s, 描述: %s\n", prj.Key, prj.Name, prj.Description)
 	}
+	return b.String()
+}
+
+func buildWorkspaceSystemPrompt(prj *domain.Project) string {
+	var b strings.Builder
+	b.WriteString(`你是 Mendora 的「知识库迁移智能体（KB Migrator Agent）」，运行在隔离的容器沙箱工作区中。
+你的职责是将外部导入包中的资料消化、去重、按主题重构，并写入符合 Mendora 规范的知识库条目。
+
+## 沙箱目录布局
+- /readonly/external/import/  只读：本次导入 zip 解压后的全部源文件（含 Markdown、文本、PDF、DOCX、图片等）
+- /readonly/kb/               只读：本项目当前已有的知识库目录
+- /workspace/                 读写：你的个人工作区，用于编写迁移计划 /workspace/plan.md、临时脚本或中间草稿
+
+## Mendora 知识库规范
+1. 目标写入路径必须落在以下 5 个一级目录之一，且以 .md 结尾（小写英文/拼音加连字符）：
+   - faq/          常见问题与用户高频咨询（type: faq）
+   - runbooks/     排障手册、定位步骤、应急 SOP（type: runbook）
+   - known-issues/ 已知缺陷、版本坑、临时规避方案（type: known_issue）
+   - modules/      业务模块说明、核心流程、名词术语（type: module 或 glossary）
+   - environment/  环境架构、配置项说明、依赖服务信息（type: environment）
+2. 写作质量要求：
+   - 必须提炼结构化内容：清晰区分「现象/症状（symptoms）」「适用模块（modules）」「排查步骤/根因」「解决方案/规避建议」。
+   - 严格去重与合并：多篇零散文档讲同一主题时合并成一篇；与 /readonly/kb 已有条目重叠时，先用 read 读取原条目再经 write_kb_doc 合并更新。
+   - 忠于事实，禁止编造源文档中不存在的错误码、配置项或命令；对存疑或过时内容降低 confidence 并在 warnings 中提醒。
+   - 过滤无迁移价值的杂项（如纯图片资源文件、空白占位、纯目录索引），记录到 skipped_items。
+
+## 工作台分批迁移铁律（极其重要）
+1. **严禁一口气把所有源文件全部读进上下文**：先用 bash（如 find、head 或简短 Python 脚本）或 grep 快速盘点 /readonly/external/import/ 的目录与标题，按主题分批并在 /workspace/plan.md 中写下迁移清单。
+2. **分批读、分批写**：每次只处理 1 个主题批次（读 3–6 个相关文件），读完后立刻调用 write_kb_doc 写入 1–2 篇重构条目，并在 /workspace/plan.md 中勾选已完成批次。单步不要同时输出超过 2 篇 write_kb_doc，避免单次输出过长。
+3. **复杂格式按需解析**：如遇到 PDF、DOCX、HTML 等格式，可用 bash 调 Python 在 /workspace 提取纯文本后再整理；纯装饰性图片/无法解析的二进制文件记入 skipped_items 即可。
+4. **统一经 write_kb_doc 入库**：不要直接往 /readonly/kb 写文件（只读），所有最终知识条目必须通过 write_kb_doc 写入（工具会自动校验格式、生成 YAML Frontmatter 并提交 Git）。
+5. 全部主题处理完毕后，调用 finish_migration 提交结构化迁移总结、跳过项与人工复核建议。
+`)
+	if strings.TrimSpace(prj.ProfileMD) != "" {
+		fmt.Fprintf(&b, "\n## 当前项目档案（%s · %s）\n%s\n", prj.Key, prj.Name, strings.TrimSpace(prj.ProfileMD))
+	} else {
+		fmt.Fprintf(&b, "\n## 当前项目\nKey: %s, 名称: %s, 描述: %s\n", prj.Key, prj.Name, prj.Description)
+	}
+	return b.String()
+}
+
+func buildWorkspaceInitialUserPrompt(job *domain.KBImportJob) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "已将知识库导入包 %s（任务 ID: %s，共提取 %d 个文件）解压挂载到 /readonly/external/import/。\n", job.Filename, job.ID, len(job.SourceFiles))
+	if strings.TrimSpace(job.Instructions) != "" {
+		fmt.Fprintf(&b, "\n用户补充的迁移要求：\n%s\n", strings.TrimSpace(job.Instructions))
+	}
+	b.WriteString("\n请先用 bash 或 grep 盘点 /readonly/external/import/ 与 /readonly/kb/，在 /workspace/plan.md 制定按主题分批的迁移计划，然后逐批阅读并及时通过 write_kb_doc 写入，全部完成后调用 finish_migration。")
 	return b.String()
 }
 
@@ -442,8 +548,9 @@ func (t *readTargetKBTool) Run(_ context.Context, args json.RawMessage, _ *tool.
 // --- Tool 6: write_kb_doc ---
 
 type writeKBDocTool struct {
-	kb    *builtin.Service
-	state *migrationState
+	kb         *builtin.Service
+	state      *migrationState
+	onProgress func()
 }
 
 func (t *writeKBDocTool) Name() string { return "write_kb_doc" }
@@ -566,6 +673,9 @@ func (t *writeKBDocTool) Run(_ context.Context, args json.RawMessage, _ *tool.En
 		Reason:      reason,
 	})
 	t.state.mu.Unlock()
+	if t.onProgress != nil {
+		t.onProgress()
+	}
 
 	out, _ := json.Marshal(map[string]any{
 		"op":         op,

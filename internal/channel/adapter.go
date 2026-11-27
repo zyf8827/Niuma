@@ -29,6 +29,14 @@ const (
 	SourcePull IngestSource = "pull" // Assistant dws poll
 )
 
+type InboundAttachment struct {
+	Kind         string `json:"kind,omitempty"`          // picture | video | audio | file
+	FileName     string `json:"file_name,omitempty"`
+	ResourceID   string `json:"resource_id,omitempty"`   // dws mediaId / fileId
+	ResourceType string `json:"resource_type,omitempty"` // mediaId | fileId | image | file
+	DownloadCode string `json:"download_code,omitempty"` // DingTalk Stream/Webhook downloadCode
+}
+
 type InboundMessage struct {
 	Channel        string
 	ConvPlatformID string
@@ -42,6 +50,7 @@ type InboundMessage struct {
 	MentionsBot    bool
 	ReplyToMsgID   string
 	Source         IngestSource
+	Attachments    []InboundAttachment
 }
 
 type Capabilities struct {

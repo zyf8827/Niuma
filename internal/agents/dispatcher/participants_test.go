@@ -10,6 +10,7 @@ import (
 
 	"mendora/internal/channel"
 	"mendora/internal/domain"
+	"mendora/internal/harness/llm"
 	"mendora/internal/store"
 )
 
@@ -225,5 +226,60 @@ func TestDispatcher_DirectChatRejectsCrossUserMergeAndOmitsMentions(t *testing.T
 	}
 	if len(sender.mentions) != 0 {
 		t.Fatalf("expected no mentions in direct chat, got %v", sender.mentions)
+	}
+}
+
+type scriptedProvider struct {
+	step int
+}
+
+func (p *scriptedProvider) Chat(_ context.Context, _ llm.ChatRequest) (*llm.ChatResponse, error) {
+	p.step++
+	if p.step == 1 {
+		return &llm.ChatResponse{
+			FinishReason: "tool_calls",
+			Message: llm.Message{
+				Role: "assistant",
+				ToolCalls: []llm.ToolCall{{
+					ID: "c1", Type: "function",
+					Function: llm.ToolCallFunction{
+						Name:      "create_ticket",
+						Arguments: `{"title":"摄像头黑屏打不开","summary":"摄像头黑屏"}`,
+					},
+				}},
+			},
+		}, nil
+	}
+	return &llm.ChatResponse{
+		FinishReason: "stop",
+		Message: llm.Message{
+			Role:    "assistant",
+			Content: "问题已收到，正在为您排查处理。",
+		},
+	}, nil
+}
+
+func TestOrchestrator_AutoSendsFinalTextAfterCreateTicket(t *testing.T) {
+	ctx := context.Background()
+	st := store.NewMemoryStore()
+	prj := &domain.Project{ID: "prj_ack", Key: "ACK", Name: "Ack", AgentConfig: domain.DefaultProjectAgentConfig()}
+	if err := st.CreateProject(ctx, prj); err != nil {
+		t.Fatal(err)
+	}
+	sender := &captureMentionsSender{}
+	orch := NewOrchestrator(st, nil, sender, channel.NewOutboundGuard(), &scriptedProvider{})
+	inbound := channel.InboundMessage{
+		Channel: "dingtalk", ConvPlatformID: "cid_ack", ConvType: channel.ConvGroup,
+		PlatformMsgID: "m1", SenderID: "u_1", SenderName: "张云飞", Text: "摄像头黑屏打不开", MentionsBot: true,
+	}
+	_, _, err := orch.RunOnce(ctx, prj, "cid_ack", "strong", "dingtalk.mention", nil, []channel.InboundMessage{inbound}, inbound, RunOptions{})
+	if err != nil {
+		t.Fatalf("RunOnce failed: %v", err)
+	}
+	if !strings.Contains(sender.text, "问题已收到") {
+		t.Fatalf("expected FinalText to be sent to IM automatically, got %q", sender.text)
+	}
+	if len(sender.mentions) != 1 || sender.mentions[0] != "u_1" {
+		t.Fatalf("expected mention [u_1], got %v", sender.mentions)
 	}
 }

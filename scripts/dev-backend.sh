@@ -5,6 +5,21 @@
 set -u
 cd "$(dirname "$0")/.."
 
+if [ -f .env ]; then
+  set -a
+  # shellcheck disable=SC1091
+  . ./.env
+  set +a
+fi
+
+if [ -z "${MENDORA_DATABASE_URL:-}" ] && [ "${MENDORA_USE_MEMORY:-0}" != "1" ]; then
+  if (exec 3<>/dev/tcp/127.0.0.1/15487) 2>/dev/null; then
+    exec 3>&- 2>/dev/null || true
+    export MENDORA_DATABASE_URL="postgres://mendora:${PG_PASSWORD:-mendora_dev_pass}@127.0.0.1:15487/mendora?sslmode=disable"
+    echo "==> detected local PostgreSQL on 127.0.0.1:15487; using persistent store"
+  fi
+fi
+
 GO=/usr/local/go/bin/go
 BIN=bin/mendora-dev
 MARK=bin/.dev-backend.stamp

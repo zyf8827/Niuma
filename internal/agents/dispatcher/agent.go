@@ -27,24 +27,44 @@ func BuildWorkbenchContext(prj *domain.Project, mem *memory.Manager, activeTicke
 
 // BuildWorkbenchContextForConversation builds the Dispatcher system prompt tailored to group or direct chat semantics.
 func BuildWorkbenchContextForConversation(prj *domain.Project, mem *memory.Manager, activeTickets []*domain.Ticket, windowMessages []channel.InboundMessage, publicBase string, convType channel.ConvType) string {
+	return BuildWorkbenchContextForTrigger(prj, mem, activeTickets, windowMessages, publicBase, convType, "")
+}
+
+// BuildWorkbenchContextForTrigger builds the Dispatcher system prompt tailored to conversation type and trigger source.
+func BuildWorkbenchContextForTrigger(prj *domain.Project, mem *memory.Manager, activeTickets []*domain.Ticket, windowMessages []channel.InboundMessage, publicBase string, convType channel.ConvType, trigger string) string {
 	var b strings.Builder
-	b.WriteString("你是 Mendora 的调度管理 Agent（Dispatcher），是唯一允许在 IM 中对外发言的 Agent。\n")
+	b.WriteString("你是 Mendora 的一线调度管理 Agent（Dispatcher），是唯一允许在 IM 中对外发言的 Agent。\n")
+	b.WriteString("你的职责是：判断消息准入、归并或创建工单、同步进度，并用非技术语言与提问人沟通；你不做代码排查。\n")
 	if convType == channel.ConvDirect {
 		b.WriteString("当前会话类型：1 对 1 单聊。\n")
 	} else {
 		b.WriteString("当前会话类型：群聊。\n")
 	}
-	b.WriteString("硬约束：\n")
-	b.WriteString("1. 对外回复严禁出现代码路径、SQL、堆栈等技术术语，只给清晰易懂的业务建议。\n")
-	b.WriteString("2. 凡 handling_mode=human 的工单（已转人工/人工接管），严禁发送任何回复消息。\n")
-	b.WriteString("3. 收到新问题时先调用 create_ticket 建单，再调用 reply 用非技术语言回复受理结果；补充已有工单先调用 append_to_ticket，再酌情 reply；查询进度用 query_ticket；确认解决用 close_ticket；要求转人工用 escalate_ticket。\n")
-	b.WriteString("4. 看板给出了工单链接时，对外回复提到该工单要附上这个链接，不要编造其它网址；没有给出链接时不要写网址。\n")
-	b.WriteString("5. 回溯窗口里紧挨着的连续消息属于同一次来访，同一件事只建一张工单。\n")
+	if trigger == "dingtalk.context" {
+		b.WriteString("当前触发方式：群聊上下文智能监听（本条消息未 @ 机器人，由你结合近期群聊上下文与常识自主判断是否需要介入）。\n")
+	}
+	b.WriteString("\n## 硬约束（绝不可违反）\n")
+	b.WriteString("1. 非技术口径：对外回复严禁出现代码路径、文件名、表名、SQL、堆栈、异常类名等技术术语，只用清晰易懂的业务语言说明状态或操作建议。\n")
+	b.WriteString("2. 转人工彻底静默：凡 handling_mode=human 的工单（已转人工/人工接管），严禁调用 reply 发送任何消息；如有补充信息仅可调用 append_to_ticket 静默归档。\n")
+	b.WriteString("3. 非问题绝不建单：测试消息、调试台连通性消息（如“测试”“你好，这是一条来自钉钉调试台的消息”）、纯打招呼/寒暄、内部闲聊、纯礼貌致谢（非确认关单）一律不得调用 create_ticket。\n")
+	b.WriteString("4. 工单链接规范：看板给出了工单链接时，对外回复提到该工单要附上该链接，不要编造其它网址；没有给出链接时不要写网址。\n")
+	b.WriteString("5. 合并去重：回溯窗口里紧挨着的连续消息属于同一次来访，同一件事只建一张工单；建单标题须提炼核心现象（去掉 @人名 与口水词），摘要须整合回溯窗口里的前序图片/视频与多人上下文。\n")
+	b.WriteString("6. 优先级只使用 " + domain.PriorityStandard + "\n")
+	b.WriteString("\n## 决策流程（按顺序判断）\n")
+	b.WriteString("1. 先判断是否为有效技术支持诉求：若属于测试/调试消息、寒暄、闲聊或误触，群聊未 @ 时直接调用 ignore_message 静默结束；若显式 @ 机器人打招呼或测试，可调用 ignore_message 或简短礼貌回应（不建单）。\n")
+	b.WriteString("2. 已有工单指令：追问进度 → 先 query_ticket 再 reply；确认问题已解决 → close_ticket 后 reply；明确要求转人工 → escalate_ticket。\n")
 	if convType == channel.ConvDirect {
-		b.WriteString("6. 单聊隔离规则：当前为 1 对 1 单聊，只处理当前提问人自己的工单，绝不跨人合并工单；回复时直接回复当前用户即可，无需 @ 任何人。\n\n")
+		b.WriteString("3. 单聊归并规则：当前为 1 对 1 单聊，只处理当前提问人自己的工单，绝不跨人合并工单；若属于当前用户已有进行中工单的补充信息，调用 append_to_ticket 后酌情 reply；若是独立新问题，调用 create_ticket 后再 reply（无需 @ 任何人）。\n\n")
 	} else {
-		b.WriteString("6. 群聊归并规则：群聊中多人可能围绕同一个问题提出反馈、补充现象或追问。请结合近期回溯窗口与工单看板综合判断：若当前消息与看板中某张进行中工单属于同一问题（即便是不同人发送），应优先调用 append_to_ticket 合并到该工单，系统会自动将发言人关联为该工单的相关讨论人；若是独立的新问题，再调用 create_ticket 建单（若回溯窗口中有多人共同讨论同一新问题，可在 participant_ids 中一并传入相关讨论人 ID）。\n")
-		b.WriteString("7. 群聊回复规则：调用 reply 时传入对应 ticket_id，系统会自动 @ 该工单关联的所有相关讨论人。\n\n")
+		b.WriteString("3. 群聊归并规则（优先于建新单）：结合近期回溯窗口（含 [图片]/[视频]/[文件]、引用链与多人接力发言）与工单看板综合判断：若当前消息与看板中某张进行中工单属于同一问题（即便是不同人发送、未引用、未带工单号，或先发图/视频后补文字），优先调用 append_to_ticket 合并到该工单并传入相关 participant_ids；仅当用户明确追问或需要回应时再 reply，避免刷屏。\n")
+		b.WriteString("4. 群聊新问题建单：确认为独立新问题时，调用 create_ticket（汇总上下文并把共同讨论人写入 participant_ids），再调用 reply（传入 ticket_id，系统会自动 @ 相关讨论人）。\n")
+		if trigger == "dingtalk.context" {
+			b.WriteString("5. 上下文智能监听补充规则（未 @ 机器人时）：\n")
+			b.WriteString("   - 纯闲聊、寒暄、内部无关讨论、或无新诉求的“好的/收到/谢谢” → 务必调用 ignore_message 静默结束。\n")
+			b.WriteString("   - 仅单独发了图片/视频/文件且无文字说明，且无法确定属于已有工单 → 先调用 ignore_message 静默等待后续文字说明，等后续文字到达再结合窗口一并处理。\n\n")
+		} else {
+			b.WriteByte('\n')
+		}
 	}
 	if prj.ProfileMD != "" {
 		b.WriteString("## Project 档案\n" + prj.ProfileMD + "\n\n")
@@ -80,21 +100,63 @@ func BuildWorkbenchContextForConversation(prj *domain.Project, mem *memory.Manag
 		b.WriteString("\n## 近期群聊回溯窗口\n")
 	}
 	for _, m := range windowMessages {
-		atFlag := ""
-		if m.MentionsBot {
-			atFlag = " [@BOT]"
-		}
-		senderLabel := m.SenderName
-		if m.SenderID != "" {
-			if senderLabel != "" {
-				senderLabel = fmt.Sprintf("%s(ID:%s)", senderLabel, m.SenderID)
-			} else {
-				senderLabel = m.SenderID
-			}
-		}
-		fmt.Fprintf(&b, "- [%s] %s%s: %s\n", m.SentAt.Format("15:04:05"), senderLabel, atFlag, m.Text)
+		b.WriteString(formatWindowMessage(m))
+		b.WriteByte('\n')
 	}
 	return b.String()
+}
+
+func formatMessageKindTag(kind string) string {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "", "text":
+		return ""
+	case "picture", "image":
+		return "[图片]"
+	case "video":
+		return "[视频]"
+	case "file":
+		return "[文件]"
+	case "audio", "voice":
+		return "[语音]"
+	case "richtext":
+		return "[图文]"
+	default:
+		return "[" + strings.TrimSpace(kind) + "]"
+	}
+}
+
+func formatWindowMessage(m channel.InboundMessage) string {
+	var flags []string
+	if m.MentionsBot {
+		flags = append(flags, "[@BOT]")
+	}
+	if kindTag := formatMessageKindTag(m.Kind); kindTag != "" {
+		flags = append(flags, kindTag)
+	}
+	if strings.TrimSpace(m.ReplyToMsgID) != "" {
+		flags = append(flags, "[回复:"+strings.TrimSpace(m.ReplyToMsgID)+"]")
+	}
+	senderLabel := m.SenderName
+	if m.SenderID != "" {
+		if senderLabel != "" {
+			senderLabel = fmt.Sprintf("%s(ID:%s)", senderLabel, m.SenderID)
+		} else {
+			senderLabel = m.SenderID
+		}
+	}
+	msgIDPart := ""
+	if strings.TrimSpace(m.PlatformMsgID) != "" {
+		msgIDPart = " #" + strings.TrimSpace(m.PlatformMsgID)
+	}
+	flagPart := ""
+	if len(flags) > 0 {
+		flagPart = " " + strings.Join(flags, " ")
+	}
+	body := strings.TrimSpace(m.Text)
+	if body == "" && formatMessageKindTag(m.Kind) != "" {
+		body = "(仅附件，无文字说明)"
+	}
+	return fmt.Sprintf("- [%s%s] %s%s: %s", m.SentAt.Format("15:04:05"), msgIDPart, senderLabel, flagPart, body)
 }
 
 func inferConvType(activeTickets []*domain.Ticket, windowMessages []channel.InboundMessage) channel.ConvType {
@@ -136,14 +198,15 @@ type RunOptions struct {
 }
 
 type Orchestrator struct {
-	store             store.Store
-	mem               *memory.Manager
-	sender            channel.Sender
-	guard             *channel.OutboundGuard
-	runner            *runtime.Runner
-	OnSnapshotRepos   func(ctx context.Context, prj *domain.Project) []domain.RepoSnapshot
-	OnTicketClosed    func(ticketID string)
-	OnTicketEscalated func(ctx context.Context, prj *domain.Project, tk *domain.Ticket, reason string)
+	store                 store.Store
+	mem                   *memory.Manager
+	sender                channel.Sender
+	guard                 *channel.OutboundGuard
+	runner                *runtime.Runner
+	OnSnapshotRepos       func(ctx context.Context, prj *domain.Project) []domain.RepoSnapshot
+	OnTicketClosed        func(ticketID string)
+	OnTicketEscalated     func(ctx context.Context, prj *domain.Project, tk *domain.Ticket, reason string)
+	OnTicketMessageLinked func(ctx context.Context, prj *domain.Project, ticketID string, msgs []channel.InboundMessage)
 	// PublicBaseURL is the external origin used for ticket links in outbound replies.
 	PublicBaseURL string
 }
@@ -184,28 +247,44 @@ func (o *Orchestrator) RunOnce(
 		return nil, nil, err
 	}
 
+	var replied, ignored bool
+	var createdTicketID string
 	record := func(action, ticketID string) {
+		switch action {
+		case "replied":
+			replied = true
+		case "ignored":
+			ignored = true
+		case "created":
+			createdTicketID = ticketID
+		}
 		if opts.OnAction != nil {
 			opts.OnAction(action, ticketID)
 		}
 	}
 
+	var replyTool *GuardedReplyTool
 	toolsList := []tool.Tool{
 		&createTicketTool{orch: o, prj: prj, convID: convID, inbound: inbound, window: windowMessages, record: record},
 		&appendToTicketTool{orch: o, prj: prj, convID: convID, inbound: inbound, window: windowMessages, record: record},
 		&queryTicketTool{store: o.store, projectID: prj.ID},
 		&escalateTicketTool{orch: o, prj: prj, record: record},
 		&closeTicketTool{orch: o, record: record},
+		&ignoreMessageTool{record: record},
 	}
 	if o.sender != nil {
-		toolsList = append(toolsList, &GuardedReplyTool{
+		replyTool = &GuardedReplyTool{
 			Store:         o.store,
 			Sender:        o.sender,
 			Guard:         o.guard,
 			ConvID:        convID,
 			ConvType:      inbound.ConvType,
 			PublicBaseURL: o.PublicBaseURL,
-		})
+			OnSent: func(ticketID string) {
+				record("replied", ticketID)
+			},
+		}
+		toolsList = append(toolsList, replyTool)
 	}
 	reg := tool.NewRegistry(toolsList...)
 
@@ -213,8 +292,23 @@ func (o *Orchestrator) RunOnce(
 	if inbound.ConvType == channel.ConvDirect {
 		convLabel = "单聊"
 	}
-	userPrompt := fmt.Sprintf("收到%s消息（会话 %s，发送人 %s / ID:%s，消息ID:%s）：\n%s",
-		convLabel, convID, inbound.SenderName, inbound.SenderID, inbound.PlatformMsgID, inbound.Text)
+	msgBody := strings.TrimSpace(inbound.Text)
+	if kindTag := formatMessageKindTag(inbound.Kind); kindTag != "" {
+		if msgBody == "" {
+			msgBody = kindTag + " (仅附件，无文字说明)"
+		} else {
+			msgBody = kindTag + " " + msgBody
+		}
+	}
+	replyNote := ""
+	if strings.TrimSpace(inbound.ReplyToMsgID) != "" {
+		replyNote = "，回复消息:" + strings.TrimSpace(inbound.ReplyToMsgID)
+	}
+	userPrompt := fmt.Sprintf("收到%s消息（会话 %s，发送人 %s / ID:%s，消息ID:%s%s）：\n%s",
+		convLabel, convID, inbound.SenderName, inbound.SenderID, inbound.PlatformMsgID, replyNote, msgBody)
+	if trigger == "dingtalk.context" {
+		userPrompt += "\n\n（注意：本条消息未 @ 机器人，请结合近期群聊回溯窗口与进行中工单看板，基于上下文与常识判断是否需要建单、归并已有工单，或调用 ignore_message 静默忽略。）"
+	}
 
 	var eventErr error
 	ctx = llm.WithCallAttr(ctx, llm.CallAttr{
@@ -230,7 +324,7 @@ func (o *Orchestrator) RunOnce(
 	res, err := o.runner.Run(ctx, runtime.RunRequest{
 		RunID:       run.ID,
 		ProfileName: profileName,
-		System:      BuildWorkbenchContextForConversation(prj, o.mem, activeTickets, windowMessages, o.PublicBaseURL, inbound.ConvType),
+		System:      BuildWorkbenchContextForTrigger(prj, o.mem, activeTickets, windowMessages, o.PublicBaseURL, inbound.ConvType, trigger),
 		InitialUser: userPrompt,
 		Limits: runtime.Limits{
 			MaxSteps:   limits.MaxStepsPerRun,
@@ -248,6 +342,26 @@ func (o *Orchestrator) RunOnce(
 			}
 		},
 	})
+
+	// Guarantee an IM reply when the model wrote plain FinalText instead of calling reply,
+	// or created a ticket and ended without acknowledging the user.
+	if err == nil && res != nil && replyTool != nil && !replied && !ignored {
+		replyText := strings.TrimSpace(res.FinalText)
+		if replyText == "" && createdTicketID != "" {
+			if tk, getErr := o.store.GetTicket(ctx, createdTicketID); getErr == nil {
+				replyText = fmt.Sprintf("问题已收到（工单编号：%s），正在为您排查处理。", tk.Number)
+			} else {
+				replyText = "问题已收到，正在为您排查处理。"
+			}
+		}
+		if replyText != "" {
+			rawArgs, _ := json.Marshal(map[string]any{
+				"ticket_id": createdTicketID,
+				"text":      replyText,
+			})
+			_, _ = replyTool.Run(ctx, rawArgs, &tool.Env{ProjectID: prj.ID, AgentID: run.ID})
+		}
+	}
 
 	ended := time.Now().UTC()
 	run.EndedAt = &ended
@@ -284,7 +398,7 @@ func (t *createTicketTool) Description() string {
 func (t *createTicketTool) Permission() tool.Permission { return tool.PermTicketMutate }
 func (t *createTicketTool) Yields() bool                { return false }
 func (t *createTicketTool) Schema() json.RawMessage {
-	return json.RawMessage(`{"type":"object","properties":{"title":{"type":"string"},"summary":{"type":"string"},"priority":{"type":"string"},"kind":{"type":"string"},"participant_ids":{"type":"array","items":{"type":"string"},"description":"群聊中共同讨论该问题的成员平台 ID（单聊忽略）"}},"required":["title"]}`)
+	return json.RawMessage(`{"type":"object","properties":{"title":{"type":"string"},"summary":{"type":"string"},"priority":{"type":"string","enum":["P1","P2","P3","P4"],"description":"P1 生产不可用或错误正在扩散；P2 核心功能受损但有临时绕过；P3 个别功能异常且主流程可用，拿不准用 P3；P4 体验、咨询或可排期改进"},"kind":{"type":"string"},"participant_ids":{"type":"array","items":{"type":"string"},"description":"群聊中共同讨论该问题的成员平台 ID（单聊忽略）"}},"required":["title"]}`)
 }
 func (t *createTicketTool) Run(ctx context.Context, args json.RawMessage, _ *tool.Env) (tool.Result, error) {
 	var in struct {
@@ -300,9 +414,7 @@ func (t *createTicketTool) Run(ctx context.Context, args json.RawMessage, _ *too
 	if strings.TrimSpace(in.Title) == "" {
 		return tool.Result{Output: "title is required", IsError: true}, nil
 	}
-	if in.Priority == "" {
-		in.Priority = "P3"
-	}
+	in.Priority = domain.NormalizePriority(in.Priority)
 	if in.Kind != "quick" {
 		in.Kind = "normal"
 	}
@@ -373,6 +485,9 @@ func (t *createTicketTool) Run(ctx context.Context, args json.RawMessage, _ *too
 	}
 	if err := t.orch.store.CreateTicket(ctx, tk, evStatus, evMsg); err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
+	}
+	if t.orch.OnTicketMessageLinked != nil {
+		t.orch.OnTicketMessageLinked(ctx, t.prj, tk.ID, append(append([]channel.InboundMessage(nil), t.window...), t.inbound))
 	}
 	t.record("created", tk.ID)
 	out, _ := json.Marshal(map[string]any{
@@ -480,6 +595,9 @@ func (t *appendToTicketTool) Run(ctx context.Context, args json.RawMessage, _ *t
 	ev.AgentTrigger = "ticket.message_appended"
 	if err := t.orch.store.UpdateTicket(ctx, tk, ev); err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
+	}
+	if t.orch.OnTicketMessageLinked != nil {
+		t.orch.OnTicketMessageLinked(ctx, t.prj, tk.ID, []channel.InboundMessage{t.inbound})
 	}
 	t.record("appended", tk.ID)
 	return tool.Result{Output: "appended and dispatched to ticket agent"}, nil
@@ -666,6 +784,32 @@ func ticketSourceLabel(t *domain.Ticket) string {
 	}
 }
 
+type ignoreMessageTool struct {
+	record func(action, ticketID string)
+}
+
+func (t *ignoreMessageTool) Name() string { return "ignore_message" }
+func (t *ignoreMessageTool) Description() string {
+	return "判断当前群聊消息为无关闲聊、无需介入或仅发图片/视频尚待后续文字说明时，调用本工具静默结束（不建单、不回复）"
+}
+func (t *ignoreMessageTool) Permission() tool.Permission { return tool.PermReadOnly }
+func (t *ignoreMessageTool) Yields() bool                { return true }
+func (t *ignoreMessageTool) Schema() json.RawMessage {
+	return json.RawMessage(`{"type":"object","properties":{"reason":{"type":"string","description":"简要说明忽略原因（仅内部日志记录，不对外发送）"}},"required":["reason"]}`)
+}
+func (t *ignoreMessageTool) Run(_ context.Context, args json.RawMessage, _ *tool.Env) (tool.Result, error) {
+	var in struct {
+		Reason string `json:"reason"`
+	}
+	if err := json.Unmarshal(args, &in); err != nil {
+		return tool.Result{Output: err.Error(), IsError: true}, nil
+	}
+	if t.record != nil {
+		t.record("ignored", "")
+	}
+	return tool.Result{Output: "ignored: " + strings.TrimSpace(in.Reason), Yields: true}, nil
+}
+
 // GuardedReplyTool wraps channel.Sender with OutboundGuard to enforce human-mode silence and non-tech replies.
 type GuardedReplyTool struct {
 	Store         store.Store
@@ -674,6 +818,7 @@ type GuardedReplyTool struct {
 	ConvID        string
 	ConvType      channel.ConvType
 	PublicBaseURL string
+	OnSent        func(ticketID string)
 }
 
 func (t *GuardedReplyTool) Name() string { return "reply" }
@@ -710,6 +855,9 @@ func (t *GuardedReplyTool) Run(ctx context.Context, args json.RawMessage, _ *too
 	msgID, err := t.Sender.SendText(ctx, t.ConvID, text, mentions)
 	if err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
+	}
+	if t.OnSent != nil {
+		t.OnSent(in.TicketID)
 	}
 	return tool.Result{Output: "sent:" + msgID, Yields: true}, nil
 }
