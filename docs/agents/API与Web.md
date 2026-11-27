@@ -34,6 +34,8 @@
 | `GET /projects`、`POST /projects` | 项目列表、创建（key 自动转大写） |
 | `GET /projects/{id}` | 项目详情，附 `resolved_models` |
 | `GET /projects/{id}/dingtalk/status` | 已登录。查看项目专属钉钉机器人（`dingtalk_bot`）或系统继承模式的运行态与 Stream 连接状态 |
+| `GET /projects/{id}/dingtalk/debug` | 已登录。本进程最近收到的该项目机器人 HTTP / Stream 消息，最多 200 条，含脱敏后的原始报文。`sessionWebhook`、token、secret 不回显。未启用项目专属机器人时，一并返回系统 Stream 上未能路由到任何项目的报文。重启后清空。不含 dws 轮询 |
+| `DELETE /projects/{id}/dingtalk/debug` | 已登录。清空该项目的调试记录；未启用专属机器人时同时清空未路由记录 |
 | `PUT /projects/{id}/profile` | 更新项目档案 `profile_md` |
 | `PUT /projects/{id}/agent-config` | **整体替换** `agent_config`；模型字段必须是系统已定义且类型匹配的档位名或留空，否则 400。`dingtalk_bot.app_secret`、通知 Webhook、外部源 `dsn` / `headers` 只写不回显，省略原字段时保留已有值；保存后即时热更新项目机器人与 Stream 连接 |
 | `POST /projects/{id}/external-sources/test` | 仅超管。测试项目外部知识源（MCP / 只读 SQL / 钉钉文档）连通性，返回 `ok` 与耗时 |
@@ -109,7 +111,7 @@ web/src/
 ├── types/domain.ts        # 与 Go 结构体一一对应的类型（snake_case）
 ├── App.tsx                # QueryClient、路由表、AuthGate（未登录显示 LoginPage）
 ├── layouts/AppLayout.tsx  # 侧边栏加顶栏外壳
-├── components/            # CodeEditor（CodeMirror 6）、AccountsPanel、ProjectReposPanel、ProjectRuntimePanel、kb/ProjectKBPanel、TicketBadges、LDAPSettingsButton
+├── components/            # CodeEditor（CodeMirror 6）、AccountsPanel、ProjectReposPanel、ProjectRuntimePanel、ProjectDingTalkGroupsCard、DingTalkMessageDebug、kb/ProjectKBPanel、TicketBadges、LDAPSettingsButton
 └── pages/                 # Dashboard、TicketDetail、Projects、ProjectDetail、SystemSettings、Login
 ```
 

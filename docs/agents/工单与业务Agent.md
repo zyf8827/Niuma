@@ -76,13 +76,15 @@ Web 建单、重开、交回 AI 和技术协助回复会将工单变化及时间
 
 ## 3. 调度 Agent（`agents/dispatcher`）
 
-每个项目一份配置，没有常驻长会话。`@` 或单聊进来时现拼一轮：角色约束、会话类型（单聊隔离 / 群聊多人同问题归并）、Project 档案、本角色私有记忆、本会话未关闭工单（含相关讨论人）、回溯窗口（含发送人 ID）。钉钉出站走 `dingtalkOutboundSender`，`reply` 发送前过 `OutboundGuard`；群聊回复关联工单时自动 `@` 工单所有相关讨论人，单聊则直接回复当前用户。
+每个项目一份配置，没有常驻长会话。`@` 或单聊进来时现拼一轮：角色约束、会话类型（单聊隔离 / 群聊多人同问题归并）、Project 档案、本角色私有记忆、本会话未关闭工单（含相关讨论人）、回溯窗口（含发送人 ID）。钉钉出站走 `dingtalkOutboundSender`，`reply` 发送前过 `OutboundGuard`；群聊回复关联工单时自动 `@` 工单所有相关讨论人（及本次主动 `@` 提问人），单聊则直接回复当前用户。
+
+私聊或群聊主动 `@` 机器人时（除关联 `handling_mode=human` 工单需保持静默外），禁用 `ignore_message` 静默忽略：遇到闲聊/打招呼/测试消息不建单、不接话茬，礼貌回复本职工作；遇到已有 AI 处理中工单的相关人员未提供新线索仅催问进展时，不新建工单也不调用 `append_to_ticket` 打断排查，通过 `query_ticket`（返回非技术进展摘要、进行中排查状态、待补充问题与处理建议）结合 `reply` 直接同步当前进展。
 
 项目详情「Agent 设置 → 调度 Agent」写入 `agent_config.dispatcher`，缺省由 `DispatcherConfig.Resolved` 补上：
 
 | 字段 | 默认 | 作用 |
 | --- | --- | --- |
-| `lookback_minutes` / `lookback_max_messages` | 120 分钟 / 200 条 | 回溯窗口，先按时间丢掉更早的消息，再保留最新若干条 |
+| `lookback_minutes` / `lookback_max_messages` | 60 分钟 / 200 条 | 回溯窗口，先按时间丢掉更早的消息，再保留最新若干条 |
 | `max_steps_per_run` / `max_tokens_per_run` / `max_seconds_per_run` | 16 步 / 20 万 token / 180 秒 | 单次运行预算 |
 | `debounce_seconds` / `debounce_max_seconds` | 8 秒 / 45 秒 | 同一会话连续发言合并成一轮。安静达到静默秒数，或从第一句起超过最长等待，才调用模型。0 表示立即跑 |
 
