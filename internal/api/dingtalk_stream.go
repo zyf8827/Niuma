@@ -148,6 +148,9 @@ func (s *Server) reconfigureDingTalk() {
 			continue
 		}
 		projectID := pid
+		cfg.DebugHook = func(raw []byte, parsed dingtalk.ParsedCallback, err error) {
+			s.recordDingTalkInbound(projectID, "stream", raw, parsed, err)
+		}
 		sc := dingtalk.NewStreamClient(cfg, func(ctx context.Context, parsed dingtalk.ParsedCallback) {
 			s.handleProjectStreamCallback(ctx, projectID, parsed)
 		})
@@ -175,6 +178,17 @@ func (s *Server) reconfigureDingTalk() {
 			AppKey:    ch.DingTalkAppKey,
 			AppSecret: ch.DingTalkAppSecret,
 			Logger:    s.logger,
+			DebugHook: func(raw []byte, parsed dingtalk.ParsedCallback, err error) {
+				projectID := ""
+				if err == nil {
+					if conv := strings.TrimSpace(parsed.Message.ConvPlatformID); conv != "" {
+						if prj, resolveErr := s.resolveProjectForConversation(context.Background(), conv); resolveErr == nil && prj != nil {
+							projectID = prj.ID
+						}
+					}
+				}
+				s.recordDingTalkInbound(projectID, "stream", raw, parsed, err)
+			},
 		}, s.handleDingTalkStreamCallback)
 		runCtx, cancel := context.WithCancel(baseCtx)
 		done := make(chan struct{})

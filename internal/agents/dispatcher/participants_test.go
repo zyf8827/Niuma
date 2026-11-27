@@ -283,3 +283,294 @@ func TestOrchestrator_AutoSendsFinalTextAfterCreateTicket(t *testing.T) {
 		t.Fatalf("expected mention [u_1], got %v", sender.mentions)
 	}
 }
+
+type funcProvider struct {
+	fn func(ctx context.Context, req llm.ChatRequest) (*llm.ChatResponse, error)
+}
+
+func (p *funcProvider) Chat(ctx context.Context, req llm.ChatRequest) (*llm.ChatResponse, error) {
+	return p.fn(ctx, req)
+}
+
+func TestDispatcher_PromptExplicitGreetingAndProgressRules(t *testing.T) {
+	prj := &domain.Project{Key: "ERP"}
+	mentionPrompt := BuildWorkbenchContextForTrigger(prj, nil, nil, nil, "", channel.ConvGroup, "dingtalk.mention")
+	for _, want := range []string{
+		"群聊主动 @ 机器人",
+		"严禁静默忽略",
+		"绝不能接话茬",
+		"本职工作",
+		"未提供新线索时不要调用 append_to_ticket",
+		"先调用 query_ticket 获取最新进展",
+	} {
+		if !strings.Contains(mentionPrompt, want) {
+			t.Fatalf("expected mention prompt to contain %q", want)
+		}
+	}
+
+	dmPrompt := BuildWorkbenchContextForTrigger(prj, nil, nil, nil, "", channel.ConvDirect, "dingtalk.direct")
+	if !strings.Contains(dmPrompt, "1 对 1 单聊（用户主动私聊机器人）") {
+		t.Fatalf("expected direct prompt trigger header, got: %s", dmPrompt)
+	}
+}
+
+func TestOrchestrator_ExplicitMentionOrDirectGreetingRejectsIgnoreAndRepliesDuty(t *testing.T) {
+	ctx := context.Background()
+	st := store.NewMemoryStore()
+	prj := &domain.Project{ID: "prj_greet", Key: "GRT", Name: "Greet", AgentConfig: domain.DefaultProjectAgentConfig()}
+	if err := st.CreateProject(ctx, prj); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Group @BOT chitchat: LLM first tries ignore_message -> rejected by tool guardrail -> falls back to reply.
+	step := 0
+	var sawIgnoreErr bool
+	sender := &captureMentionsSender{}
+	orch := NewOrchestrator(st, nil, sender, channel.NewOutboundGuard(), &funcProvider{
+		fn: func(_ context.Context, req llm.ChatRequest) (*llm.ChatResponse, error) {
+			step++
+			if step == 1 {
+				return &llm.ChatResponse{
+					FinishReason: "tool_calls",
+					Message: llm.Message{
+						Role: "assistant",
+						ToolCalls: []llm.ToolCall{{
+							ID: "ign_1", Type: "function",
+							Function: llm.ToolCallFunction{
+								Name:      "ignore_message",
+								Arguments: `{"reason":"闲聊"}`,
+							},
+						}},
+					},
+				}, nil
+			}
+			last := req.Messages[len(req.Messages)-1]
+			if last.Role == "tool" && strings.Contains(last.Content, "不可静默忽略") {
+				sawIgnoreErr = true
+			}
+			return &llm.ChatResponse{
+				FinishReason: "tool_calls",
+				Message: llm.Message{
+					Role: "assistant",
+					ToolCalls: []llm.ToolCall{{
+						ID: "rep_1", Type: "function",
+						Function: llm.ToolCallFunction{
+							Name:      "reply",
+							Arguments: `{"text":"您好，我是技术支持调度助手，主要负责受理系统问题、建单排查与同步处理进展。如有问题请直接描述现象。"}`,
+						},
+					}},
+				},
+			}, nil
+		},
+	})
+	inbound := channel.InboundMessage{
+		Channel: "dingtalk", ConvPlatformID: "cid_grt", ConvType: channel.ConvGroup,
+		PlatformMsgID: "m_grt_1", SenderID: "u_chat", SenderName: "小明", Text: "今天天气真不错", MentionsBot: true,
+	}
+	if _, _, err := orch.RunOnce(ctx, prj, "cid_grt", "strong", "dingtalk.mention", nil, []channel.InboundMessage{inbound}, inbound, RunOptions{}); err != nil {
+		t.Fatalf("RunOnce failed: %v", err)
+	}
+	if !sawIgnoreErr {
+		t.Fatal("expected ignore_message on explicit @BOT without human ticket to return error")
+	}
+	if !strings.Contains(sender.text, "技术支持调度助手") {
+		t.Fatalf("expected duty reply, got %q", sender.text)
+	}
+	if !reflect.DeepEqual(sender.mentions, []string{"u_chat"}) {
+		t.Fatalf("expected group greeting reply to @ sender u_chat, got %v", sender.mentions)
+	}
+	if tks, _ := st.ListTickets(ctx, store.TicketFilter{ProjectID: prj.ID}); len(tks) != 0 {
+		t.Fatalf("expected 0 tickets for greeting, got %d", len(tks))
+	}
+
+	// 2. Direct chat greeting with empty FinalText -> fallback sends defaultDispatcherDutyReply with no mentions.
+	dmSender := &captureMentionsSender{}
+	dmOrch := NewOrchestrator(st, nil, dmSender, channel.NewOutboundGuard(), &funcProvider{
+		fn: func(_ context.Context, _ llm.ChatRequest) (*llm.ChatResponse, error) {
+			return &llm.ChatResponse{FinishReason: "stop", Message: llm.Message{Role: "assistant", Content: ""}}, nil
+		},
+	})
+	dmInbound := channel.InboundMessage{
+		Channel: "dingtalk", ConvPlatformID: "cid_dm_grt", ConvType: channel.ConvDirect,
+		PlatformMsgID: "m_dm_grt", SenderID: "u_dm", SenderName: "小红", Text: "你好",
+	}
+	if _, _, err := dmOrch.RunOnce(ctx, prj, "cid_dm_grt", "strong", "dingtalk.direct", nil, []channel.InboundMessage{dmInbound}, dmInbound, RunOptions{}); err != nil {
+		t.Fatalf("DM RunOnce failed: %v", err)
+	}
+	if dmSender.text != defaultDispatcherDutyReply {
+		t.Fatalf("expected default duty reply for direct greeting, got %q", dmSender.text)
+	}
+	if len(dmSender.mentions) != 0 {
+		t.Fatalf("expected no mentions in direct chat, got %v", dmSender.mentions)
+	}
+}
+
+func TestOrchestrator_ProgressQueryRepliesWithoutInterruptingTicketAndMentionsAsker(t *testing.T) {
+	ctx := context.Background()
+	st := store.NewMemoryStore()
+	prj := &domain.Project{ID: "prj_prog", Key: "PRG", Name: "Progress", AgentConfig: domain.DefaultProjectAgentConfig()}
+	if err := st.CreateProject(ctx, prj); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	tk := &domain.Ticket{
+		ID:               "tkt_prog_1",
+		ProjectID:        prj.ID,
+		Number:           "PRG-1",
+		Title:            "订单提交超时",
+		Status:           domain.TicketStatusInvestigating,
+		HandlingMode:     domain.HandlingModeAI,
+		Priority:         "P2",
+		ReporterID:       "u_reporter",
+		ReporterName:     "张三",
+		Participants:     []domain.TicketParticipant{{ID: "u_reporter", Name: "张三"}},
+		ConversationID:   "cid_prog",
+		SourceChannel:    "dingtalk",
+		ConversationType: string(channel.ConvGroup),
+		LastActivityAt:   now,
+		CreatedAt:        now,
+		UpdatedAt:        now,
+	}
+	if err := st.CreateTicket(ctx, tk); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateAgentRun(ctx, &domain.AgentRun{
+		ID:        "arun_tkt_1",
+		ProjectID: prj.ID,
+		TicketID:  tk.ID,
+		Role:      domain.AgentRoleTicket,
+		Model:     "strong",
+		Status:    "running",
+		StartedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var queriedToolOut string
+	callStep := 0
+	sender := &captureMentionsSender{}
+	orch := NewOrchestrator(st, nil, sender, channel.NewOutboundGuard(), &funcProvider{
+		fn: func(_ context.Context, req llm.ChatRequest) (*llm.ChatResponse, error) {
+			callStep++
+			if callStep == 1 {
+				return &llm.ChatResponse{
+					FinishReason: "tool_calls",
+					Message: llm.Message{
+						Role: "assistant",
+						ToolCalls: []llm.ToolCall{{
+							ID: "q_1", Type: "function",
+							Function: llm.ToolCallFunction{
+								Name:      "query_ticket",
+								Arguments: `{"ticket_id":"tkt_prog_1"}`,
+							},
+						}},
+					},
+				}, nil
+			}
+			queriedToolOut = req.Messages[len(req.Messages)-1].Content
+			// Even if model stops without calling reply explicitly, RunOnce synthesizes a non-technical progress reply.
+			return &llm.ChatResponse{
+				FinishReason: "stop",
+				Message:      llm.Message{Role: "assistant", Content: ""},
+			}, nil
+		},
+	})
+	inbound := channel.InboundMessage{
+		Channel: "dingtalk", ConvPlatformID: "cid_prog", ConvType: channel.ConvGroup,
+		PlatformMsgID: "m_prog_1", SenderID: "u_colleague", SenderName: "李四",
+		Text: "这个问题现在什么进展了？", MentionsBot: true,
+	}
+	if _, _, err := orch.RunOnce(ctx, prj, "cid_prog", "strong", "dingtalk.mention", []*domain.Ticket{tk}, []channel.InboundMessage{inbound}, inbound, RunOptions{}); err != nil {
+		t.Fatalf("RunOnce failed: %v", err)
+	}
+	if !strings.Contains(queriedToolOut, `"investigation_active":true`) || !strings.Contains(queriedToolOut, "正在自动排查分析中") {
+		t.Fatalf("expected query_ticket to include active investigation progress, got %s", queriedToolOut)
+	}
+	if !strings.Contains(sender.text, "PRG-1") || !strings.Contains(sender.text, "正在自动排查分析中") {
+		t.Fatalf("expected synthesized progress reply, got %q", sender.text)
+	}
+	wantMentions := []string{"u_reporter", "u_colleague"}
+	if !reflect.DeepEqual(sender.mentions, wantMentions) {
+		t.Fatalf("expected mentions %v, got %v", wantMentions, sender.mentions)
+	}
+	// Ticket revision must not be bumped (would cancel active ticket agent run).
+	afterTk, err := st.GetTicket(ctx, tk.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterTk.Revision != tk.Revision {
+		t.Fatalf("expected ticket revision to stay %d, got %d", tk.Revision, afterTk.Revision)
+	}
+	if tks, _ := st.ListTickets(ctx, store.TicketFilter{ProjectID: prj.ID}); len(tks) != 1 {
+		t.Fatalf("expected still 1 ticket, got %d", len(tks))
+	}
+}
+
+func TestOrchestrator_HumanModeTicketRemainsSilentEvenOnExplicitMention(t *testing.T) {
+	ctx := context.Background()
+	st := store.NewMemoryStore()
+	prj := &domain.Project{ID: "prj_hum", Key: "HUM", Name: "Human", AgentConfig: domain.DefaultProjectAgentConfig()}
+	if err := st.CreateProject(ctx, prj); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	tk := &domain.Ticket{
+		ID:               "tkt_hum_1",
+		ProjectID:        prj.ID,
+		Number:           "HUM-1",
+		Title:            "对账异常",
+		Status:           domain.TicketStatusHumanHandling,
+		HandlingMode:     domain.HandlingModeHuman,
+		Priority:         "P1",
+		ReporterID:       "u_r",
+		ReporterName:     "张三",
+		ConversationID:   "cid_hum",
+		SourceChannel:    "dingtalk",
+		ConversationType: string(channel.ConvGroup),
+		LastActivityAt:   now,
+		CreatedAt:        now,
+		UpdatedAt:        now,
+	}
+	if err := st.CreateTicket(ctx, tk); err != nil {
+		t.Fatal(err)
+	}
+
+	step := 0
+	sender := &captureMentionsSender{}
+	orch := NewOrchestrator(st, nil, sender, channel.NewOutboundGuard(), &funcProvider{
+		fn: func(_ context.Context, _ llm.ChatRequest) (*llm.ChatResponse, error) {
+			step++
+			if step == 1 {
+				return &llm.ChatResponse{
+					FinishReason: "tool_calls",
+					Message: llm.Message{
+						Role: "assistant",
+						ToolCalls: []llm.ToolCall{{
+							ID: "a_1", Type: "function",
+							Function: llm.ToolCallFunction{
+								Name:      "append_to_ticket",
+								Arguments: `{"ticket_id":"tkt_hum_1","text":"补充截图"}`,
+							},
+						}},
+					},
+				}, nil
+			}
+			// Even if the model accidentally outputs FinalText after appended_silent, RunOnce must NOT send it.
+			return &llm.ChatResponse{
+				FinishReason: "stop",
+				Message:      llm.Message{Role: "assistant", Content: "不应外发"},
+			}, nil
+		},
+	})
+	inbound := channel.InboundMessage{
+		Channel: "dingtalk", ConvPlatformID: "cid_hum", ConvType: channel.ConvGroup,
+		PlatformMsgID: "m_hum_1", SenderID: "u_r", SenderName: "张三",
+		Text: "HUM-1 补充截图", MentionsBot: true,
+	}
+	if _, _, err := orch.RunOnce(ctx, prj, "cid_hum", "strong", "dingtalk.mention", []*domain.Ticket{tk}, []channel.InboundMessage{inbound}, inbound, RunOptions{}); err != nil {
+		t.Fatalf("RunOnce failed: %v", err)
+	}
+	if sender.text != "" {
+		t.Fatalf("expected human mode ticket to remain completely silent, got %q", sender.text)
+	}
+}

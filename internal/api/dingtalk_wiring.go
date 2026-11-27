@@ -74,7 +74,6 @@ type dingtalkHub struct {
 	selfMessageIDs      map[string]bool
 	selfFingerprints    map[string]time.Time
 	botUserID           string
-	botUserName         string
 	dedupe              *dingtalk.DedupeIngester
 	botSender           *dingtalk.BotSender
 	guard               *channel.OutboundGuard
@@ -90,6 +89,7 @@ type dingtalkHub struct {
 	streamDone          chan struct{}
 	streamClient        *dingtalk.StreamClient
 	callbackWG          sync.WaitGroup
+	debug               *dingtalk.DebugLog
 }
 
 type persistedDingTalkSession struct {
@@ -133,6 +133,7 @@ func newDingTalkHub(dataDir, dwsConfigDir string) *dingtalkHub {
 		dwsBinary:           "dws",
 		projectOpenAPI:      make(map[string]*dingtalk.OpenAPIClient),
 		projectStreams:      make(map[string]*projectStreamRunner),
+		debug:               dingtalk.NewDebugLog(200),
 	}
 	h.loadState()
 	return h
@@ -401,48 +402,51 @@ func (h *dingtalkHub) markHistorySeen(convID, msgID string, mentioned bool) {
 	}
 }
 
-func (h *dingtalkHub) setBotSelf(userID, userName string) {
+func (h *dingtalkHub) setDwsUserID(userID string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if strings.TrimSpace(userID) != "" {
 		h.botUserID = strings.TrimSpace(userID)
 	}
-	if strings.TrimSpace(userName) != "" {
-		h.botUserName = strings.TrimSpace(userName)
-	}
 }
 
-func (h *dingtalkHub) botName() string {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.botUserName
-}
-
-func (h *dingtalkHub) recordSelfOutbound(convID, msgID, text string) {
+func (h *dingtalkHub) recordSelfOutbound(convID, msgID string, texts ...string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if strings.TrimSpace(msgID) != "" {
 		h.selfMessageIDs[convID+"::"+strings.TrimSpace(msgID)] = true
 	}
-	norm := normalizeFingerprint(text)
-	if norm != "" {
-		now := time.Now().UTC()
-		for k, exp := range h.selfFingerprints {
-			if now.After(exp) {
-				delete(h.selfFingerprints, k)
+	now := time.Now().UTC()
+	cleaned := false
+	for _, text := range texts {
+		norm := normalizeFingerprint(text)
+		if norm == "" {
+			continue
+		}
+		if !cleaned {
+			for k, exp := range h.selfFingerprints {
+				if now.After(exp) {
+					delete(h.selfFingerprints, k)
+				}
 			}
+			cleaned = true
 		}
 		h.selfFingerprints[convID+"::"+norm] = now.Add(10 * time.Minute)
 	}
 }
 
 func (h *dingtalkHub) isSelfMessage(msg channel.InboundMessage) bool {
+	if msg.IsBot {
+		return true
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if msg.PlatformMsgID != "" && h.selfMessageIDs[msg.ConvPlatformID+"::"+msg.PlatformMsgID] {
 		return true
 	}
-	if h.botUserID != "" && msg.SenderID != "" && msg.SenderID == h.botUserID {
+	// Enterprise bot callbacks (SourcePush) only deliver user messages directed to the bot;
+	// h.botUserID reflects the dws CLI account, which may be a human admin account.
+	if msg.Source != channel.SourcePush && h.botUserID != "" && msg.SenderID != "" && msg.SenderID == h.botUserID {
 		return true
 	}
 	if norm := normalizeFingerprint(msg.Text); norm != "" {
@@ -1037,15 +1041,7 @@ func (s *Server) hasDispatcherLLM(prj *domain.Project) bool {
 
 func (s *Server) matchesGroupTrigger(prj *domain.Project, convID, text string) bool {
 	lower := strings.ToLower(strings.TrimSpace(text))
-	if lower == "" {
-		return false
-	}
-	if botName := strings.TrimSpace(s.dingtalk.botName()); botName != "" {
-		if strings.Contains(lower, "@"+strings.ToLower(botName)) {
-			return true
-		}
-	}
-	if prj == nil {
+	if lower == "" || prj == nil {
 		return false
 	}
 	for _, g := range prj.AgentConfig.DingTalkGroups {
@@ -1362,7 +1358,7 @@ func (s *Server) PollDingTalkGroups(ctx context.Context) error {
 		return dingtalk.ErrAuthExpired
 	}
 	s.dingtalk.setDWSAuthError("")
-	s.dingtalk.setBotSelf(st.UserID, st.UserName)
+	s.dingtalk.setDwsUserID(st.UserID)
 
 	targets := make([]pollTarget, 0, len(targetByConv))
 	for _, t := range targetByConv {
@@ -1372,7 +1368,7 @@ func (s *Server) PollDingTalkGroups(ctx context.Context) error {
 
 	for _, target := range targets {
 		lookbackN := 200
-		lookbackAge := 120 * time.Minute
+		lookbackAge := 60 * time.Minute
 		if prj, err := s.store.GetProject(ctx, target.projectID); err == nil {
 			cfg := prj.AgentConfig.Dispatcher.Resolved()
 			lookbackN = cfg.LookbackMaxMessages

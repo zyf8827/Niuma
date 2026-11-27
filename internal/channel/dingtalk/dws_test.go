@@ -193,3 +193,26 @@ esac
 		t.Fatalf("expected chat message send args, got:\n%s", logStr)
 	}
 }
+
+func TestDwsClient_ListGroupMessagesParsesRobotSendTypeAndStringSender(t *testing.T) {
+	tmp := t.TempDir()
+	fakeDws := filepath.Join(tmp, "dws")
+	script := `#!/bin/sh
+echo '{"messages":[{"messageId":"msg_bot_1","text":"您好，我是答疑助手","sendType":"robot","sender":"听鉴答疑助手","senderId":"DTwEh123","createTime":"2026-11-27 17:13:16"}]}'
+`
+	if err := os.WriteFile(fakeDws, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	c := NewDwsClient(tmp)
+	c.Binary = fakeDws
+	msgs, err := c.ListGroupMessages(context.Background(), "cid_real_1", 10)
+	if err != nil {
+		t.Fatalf("ListGroupMessages failed: %v", err)
+	}
+	if len(msgs) != 1 {
+		t.Fatalf("expected 1 message, got %d", len(msgs))
+	}
+	if !msgs[0].IsBot || msgs[0].SenderName != "听鉴答疑助手" || msgs[0].SenderID != "DTwEh123" {
+		t.Fatalf("unexpected parsed robot message: %+v", msgs[0])
+	}
+}

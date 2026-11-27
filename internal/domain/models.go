@@ -251,7 +251,7 @@ func (c DispatcherConfig) Resolved() DispatcherConfig {
 
 func defaultDispatcherConfig() DispatcherConfig {
 	return DispatcherConfig{
-		LookbackMinutes:     120,
+		LookbackMinutes:     60,
 		LookbackMaxMessages: 200,
 		AllowQuickAnswer:    true,
 		QuickAnswerMinScore: 0.85,

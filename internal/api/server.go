@@ -123,6 +123,8 @@ func (s *Server) Router() http.Handler {
 			r.With(requireSuperAdmin).Post("/projects", s.handleCreateProject)
 			r.Get("/projects/{id}", s.handleGetProject)
 			r.Get("/projects/{id}/dingtalk/status", s.handleGetProjectDingTalkStatus)
+			r.Get("/projects/{id}/dingtalk/debug", s.handleListDingTalkDebug)
+			r.Delete("/projects/{id}/dingtalk/debug", s.handleClearDingTalkDebug)
 			r.With(requireSuperAdmin).Put("/projects/{id}/profile", s.handleUpdateProjectProfile)
 			r.With(requireSuperAdmin).Put("/projects/{id}/agent-config", s.handleUpdateAgentConfig)
 			r.With(requireSuperAdmin).Post("/projects/{id}/external-sources/test", s.handleTestExternalSource)
@@ -231,27 +233,33 @@ func (s *Server) handleDingTalkWebhook(w http.ResponseWriter, r *http.Request) {
 		appSecret = strings.TrimSpace(s.cfg.Channel.DingTalkAppSecret)
 		s.cfgMu.RUnlock()
 	}
-	if appSecret != "" {
-		if err := dingtalk.VerifyCallbackSignature(appSecret, r.Header.Get("timestamp"), r.Header.Get("sign"), time.Now().UTC()); err != nil {
-			s.logger.Warn("dingtalk callback signature invalid", "project_id", projectID, "error", err)
-			writeErr(w, http.StatusUnauthorized, "invalid dingtalk callback signature")
-			return
-		}
-	}
 	raw, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "read body failed")
 		return
 	}
+	if appSecret != "" {
+		if err := dingtalk.VerifyCallbackSignature(appSecret, r.Header.Get("timestamp"), r.Header.Get("sign"), time.Now().UTC()); err != nil {
+			s.logger.Warn("dingtalk callback signature invalid", "project_id", projectID, "error", err)
+			parsed, _ := dingtalk.ParseBotCallbackFull(raw)
+			s.recordDingTalkInbound(projectID, "http", raw, parsed, err)
+			writeErr(w, http.StatusUnauthorized, "invalid dingtalk callback signature")
+			return
+		}
+	}
 	parsed, err := dingtalk.ParseBotCallbackFull(raw)
 	if err != nil {
+		s.recordDingTalkInbound(projectID, "http", raw, dingtalk.ParsedCallback{}, err)
 		writeErr(w, http.StatusBadRequest, "invalid dingtalk callback: "+err.Error())
 		return
 	}
 	if strings.TrimSpace(parsed.Message.ConvPlatformID) == "" || strings.TrimSpace(parsed.Message.PlatformMsgID) == "" {
+		miss := errors.New("conversationId and msgId are required")
+		s.recordDingTalkInbound(projectID, "http", raw, parsed, miss)
 		writeErr(w, http.StatusBadRequest, "conversationId and msgId are required")
 		return
 	}
+	s.recordDingTalkInbound(projectID, "http", raw, parsed, nil)
 
 	s.dingtalk.callbackWG.Add(1)
 	go func(pid string, p dingtalk.ParsedCallback) {

@@ -35,6 +35,10 @@ type StreamConfig struct {
 	ReadTimeout    time.Duration
 	InitialBackoff time.Duration
 	MaxBackoff     time.Duration
+	// DebugHook runs for each bot CALLBACK payload after the ACK is written.
+	// raw is the callback JSON. err is set when that JSON does not parse.
+	// It must return quickly and must not keep raw without copying it.
+	DebugHook func(raw []byte, parsed ParsedCallback, err error)
 }
 
 type StreamStatus struct {
@@ -100,6 +104,7 @@ func NewStreamClient(cfg StreamConfig, onMessage func(ctx context.Context, parse
 			ReadTimeout:    readTimeout,
 			InitialBackoff: initialBackoff,
 			MaxBackoff:     maxBackoff,
+			DebugHook:      cfg.DebugHook,
 		},
 		httpClient: &http.Client{Timeout: 15 * time.Second},
 		onMessage:  onMessage,
@@ -390,6 +395,9 @@ func (s *StreamClient) connectAndServe(ctx context.Context, isReconnect bool, co
 			}
 			if topic == "" || topic == streamCallbackBotTopic {
 				parsed, parseErr := ParseBotCallbackFull(dataBytes)
+				if s.cfg.DebugHook != nil {
+					s.cfg.DebugHook(append([]byte(nil), dataBytes...), parsed, parseErr)
+				}
 				if parseErr != nil {
 					continue
 				}

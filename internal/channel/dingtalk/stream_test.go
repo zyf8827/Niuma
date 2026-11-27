@@ -112,6 +112,8 @@ func TestStreamClient_PingCallbackAckAndReconnect(t *testing.T) {
 	var mu sync.Mutex
 	var acks []map[string]any
 	var received []ParsedCallback
+	var debugRaw []byte
+	var debugN atomic.Int32
 
 	doneCh := make(chan struct{})
 	var srv *httptest.Server
@@ -178,6 +180,18 @@ func TestStreamClient_PingCallbackAckAndReconnect(t *testing.T) {
 		BaseURL:   srv.URL,
 		AppKey:    "ak_test",
 		AppSecret: "sec_test",
+		DebugHook: func(raw []byte, parsed ParsedCallback, err error) {
+			if err != nil {
+				t.Errorf("debug hook: %v", err)
+			}
+			if parsed.Message.PlatformMsgID != "msg_s_1" {
+				t.Errorf("debug hook msg id %q", parsed.Message.PlatformMsgID)
+			}
+			debugN.Add(1)
+			mu.Lock()
+			debugRaw = append([]byte(nil), raw...)
+			mu.Unlock()
+		},
 	}, func(_ context.Context, p ParsedCallback) {
 		mu.Lock()
 		received = append(received, p)
@@ -213,6 +227,9 @@ func TestStreamClient_PingCallbackAckAndReconnect(t *testing.T) {
 	}
 	if len(received) != 1 || received[0].Message.ConvPlatformID != "cid_stream_1" || received[0].Message.Text != "Stream 测试工单" {
 		t.Fatalf("unexpected received callbacks: %+v", received)
+	}
+	if debugN.Load() != 1 || !strings.Contains(string(debugRaw), "cid_stream_1") || !strings.Contains(string(debugRaw), "session=abc") {
+		t.Fatalf("debug hook raw = %q calls=%d", debugRaw, debugN.Load())
 	}
 	if len(acks) < 2 {
 		t.Fatalf("expected ping + callback ACKs, got %+v", acks)

@@ -1374,3 +1374,271 @@ func configureMockDispatcherLLM(t *testing.T, sysCfg *config.Config) {
 	sysCfg.LLM.ModelProfiles["test"] = config.ModelProfile{Provider: "test", Model: "test"}
 	sysCfg.LLM.Providers["test"] = config.ProviderConfig{BaseURL: srv.URL, APIKey: "secret-key"}
 }
+
+func TestDingTalkWiring_ExplicitGreetingAndProgressInquiryReply(t *testing.T) {
+	ctx := context.Background()
+	st := store.NewMemoryStore()
+	prj := &domain.Project{
+		ID: domain.NewID("prj"), Key: "OPT", Name: "OptTest",
+		AgentConfig: domain.DefaultProjectAgentConfig(), Status: "active",
+	}
+	prj.AgentConfig.Dispatcher.DebounceSeconds = 0
+	if err := st.CreateProject(ctx, prj); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	existingTk := &domain.Ticket{
+		ID:               "tkt_opt_1",
+		ProjectID:        prj.ID,
+		Number:           "OPT-1",
+		Title:            "报表导出空白",
+		Status:           domain.TicketStatusInvestigating,
+		HandlingMode:     domain.HandlingModeAI,
+		Priority:         "P2",
+		ReporterID:       "u_grp_1",
+		ReporterName:     "张三",
+		Participants:     []domain.TicketParticipant{{ID: "u_grp_1", Name: "张三"}},
+		ConversationID:   "cid_opt_grp",
+		SourceChannel:    "dingtalk",
+		ConversationType: string(channel.ConvGroup),
+		LastActivityAt:   now,
+		CreatedAt:        now,
+		UpdatedAt:        now,
+	}
+	if err := st.CreateTicket(ctx, existingTk); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var outboundTexts []string
+	whSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if textObj, ok := body["text"].(map[string]any); ok {
+			if c, _ := textObj["content"].(string); c != "" {
+				mu.Lock()
+				outboundTexts = append(outboundTexts, c)
+				mu.Unlock()
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"errcode":0,"errmsg":"ok"}`))
+	}))
+	defer whSrv.Close()
+
+	modelSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content any    `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+
+		var userText, toolText string
+		hasTool := false
+		for _, m := range req.Messages {
+			s, _ := m.Content.(string)
+			switch m.Role {
+			case "user":
+				userText = s
+			case "tool":
+				hasTool = true
+				toolText = s
+			}
+		}
+		if hasTool {
+			var qOut struct {
+				TicketID        string `json:"ticket_id"`
+				TicketNumber    string `json:"ticket_number"`
+				ProgressSummary string `json:"progress_summary"`
+			}
+			_ = json.Unmarshal([]byte(toolText), &qOut)
+			args, _ := json.Marshal(map[string]any{
+				"ticket_id": qOut.TicketID,
+				"text":      qOut.TicketNumber + " 当前进展：" + qOut.ProgressSummary,
+			})
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []any{map[string]any{
+					"finish_reason": "tool_calls",
+					"message": map[string]any{
+						"role": "assistant",
+						"tool_calls": []any{map[string]any{
+							"id": "r_prog", "type": "function",
+							"function": map[string]string{"name": "reply", "arguments": string(args)},
+						}},
+					},
+				}},
+			})
+			return
+		}
+
+		if strings.Contains(userText, "进展") {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []any{map[string]any{
+					"finish_reason": "tool_calls",
+					"message": map[string]any{
+						"role": "assistant",
+						"tool_calls": []any{map[string]any{
+							"id": "q_prog", "type": "function",
+							"function": map[string]string{"name": "query_ticket", "arguments": `{"ticket_id":"tkt_opt_1"}`},
+						}},
+					},
+				}},
+			})
+			return
+		}
+
+		args, _ := json.Marshal(map[string]any{
+			"text": "您好，我是 Mendora 技术支持调度助手，主要负责受理系统技术支持问题、建单排查及同步进度，如需处理问题请直接描述现象。",
+		})
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{map[string]any{
+				"finish_reason": "tool_calls",
+				"message": map[string]any{
+					"role": "assistant",
+					"tool_calls": []any{map[string]any{
+						"id": "r_duty", "type": "function",
+						"function": map[string]string{"name": "reply", "arguments": string(args)},
+					}},
+				},
+			}},
+		})
+	}))
+	defer modelSrv.Close()
+
+	sysCfg := config.Default()
+	sysCfg.Storage.DataDir = t.TempDir()
+	sysCfg.LLM.DefaultModelProfile = "test"
+	sysCfg.LLM.RoleDefaultProfiles["dispatcher"] = "test"
+	sysCfg.LLM.ModelProfiles["test"] = config.ModelProfile{Provider: "test", Model: "test"}
+	sysCfg.LLM.Providers["test"] = config.ProviderConfig{BaseURL: modelSrv.URL, APIKey: "secret-key"}
+	s := NewServer(sysCfg, st, auth.NewService(st), memory.NewManager(sysCfg.Storage.DataDir), builtin.NewService(sysCfg.Storage.DataDir), nil, slog.Default())
+
+	// 1. Direct chat greeting -> replies with own duty, 0 new tickets.
+	actDM, _, err := s.ProcessDingTalkMessage(ctx, prj.ID, channel.InboundMessage{
+		Channel: "dingtalk", ConvPlatformID: "cid_opt_dm", ConvType: channel.ConvDirect,
+		PlatformMsgID: "m_opt_dm", SenderID: "u_dm_1", SenderName: "王五",
+		SentAt: time.Now().UTC(), Kind: "text", Text: "早上好，吃早饭了吗", MentionsBot: false,
+	}, whSrv.URL)
+	if err != nil || actDM != "replied" {
+		t.Fatalf("expected direct greeting to reply, got act=%q err=%v", actDM, err)
+	}
+
+	// 2. Group @BOT chitchat -> replies with own duty, 0 new tickets.
+	actGrp, _, err := s.ProcessDingTalkMessage(ctx, prj.ID, channel.InboundMessage{
+		Channel: "dingtalk", ConvPlatformID: "cid_opt_grp", ConvType: channel.ConvGroup,
+		PlatformMsgID: "m_opt_g1", SenderID: "u_grp_2", SenderName: "赵六",
+		SentAt: time.Now().UTC(), Kind: "text", Text: "哈哈周末去哪玩", MentionsBot: true,
+	}, whSrv.URL)
+	if err != nil || actGrp != "replied" {
+		t.Fatalf("expected group @BOT chitchat to reply, got act=%q err=%v", actGrp, err)
+	}
+
+	// 3. Group @BOT asking progress on in-progress ticket without new clues -> replies progress without creating or mutating ticket.
+	actProg, tkID, err := s.ProcessDingTalkMessage(ctx, prj.ID, channel.InboundMessage{
+		Channel: "dingtalk", ConvPlatformID: "cid_opt_grp", ConvType: channel.ConvGroup,
+		PlatformMsgID: "m_opt_g2", SenderID: "u_grp_2", SenderName: "赵六",
+		SentAt: time.Now().UTC(), Kind: "text", Text: "报表这个问题现在什么进展了", MentionsBot: true,
+	}, whSrv.URL)
+	if err != nil || actProg != "replied" || tkID != existingTk.ID {
+		t.Fatalf("expected progress inquiry to reply for %s, got act=%q tkID=%q err=%v", existingTk.ID, actProg, tkID, err)
+	}
+
+	tks, err := st.ListTickets(ctx, store.TicketFilter{ProjectID: prj.ID})
+	if err != nil || len(tks) != 1 {
+		t.Fatalf("expected no extra tickets created, got %d err=%v", len(tks), err)
+	}
+	if tks[0].Revision != existingTk.Revision {
+		t.Fatalf("expected existing ticket revision unchanged (%d), got %d", existingTk.Revision, tks[0].Revision)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(outboundTexts) != 3 {
+		t.Fatalf("expected 3 outbound replies, got %d: %v", len(outboundTexts), outboundTexts)
+	}
+	if !strings.Contains(outboundTexts[2], "OPT-1") || !strings.Contains(outboundTexts[2], "@u_grp_1") || !strings.Contains(outboundTexts[2], "@u_grp_2") {
+		t.Fatalf("expected progress reply to include ticket number and @ both participant & asker, got %q", outboundTexts[2])
+	}
+}
+
+func TestDingTalkWiring_PushDirectNotBlockedByDwsAccountAndRobotPullIgnored(t *testing.T) {
+	ctx := context.Background()
+	st := store.NewMemoryStore()
+	prj := &domain.Project{
+		ID: domain.NewID("prj"), Key: "SELF", Name: "SelfFilter",
+		AgentConfig: domain.DefaultProjectAgentConfig(), Status: "active",
+	}
+	prj.AgentConfig.Dispatcher.DebounceSeconds = 0
+	if err := st.CreateProject(ctx, prj); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var outboundCount int
+	whSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		outboundCount++
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"errcode":0,"errmsg":"ok"}`))
+	}))
+	defer whSrv.Close()
+
+	sysCfg := config.Default()
+	sysCfg.Storage.DataDir = t.TempDir()
+	configureMockDispatcherLLM(t, sysCfg)
+	s := NewServer(sysCfg, st, auth.NewService(st), memory.NewManager(sysCfg.Storage.DataDir), builtin.NewService(sysCfg.Storage.DataDir), nil, slog.Default())
+
+	// Simulate dws CLI logged in with the admin user's personal staffId ("u_admin_1").
+	s.dingtalk.setDwsUserID("u_admin_1")
+
+	// 1. Direct message pushed from Stream by u_admin_1 must NOT be treated as ignored_self.
+	actDM, tkID, err := s.ProcessDingTalkMessage(ctx, prj.ID, channel.InboundMessage{
+		Channel: "dingtalk", ConvPlatformID: "cid_dm_self", ConvType: channel.ConvDirect,
+		PlatformMsgID: "m_dm_self_1", SenderID: "u_admin_1", SenderName: "张云飞",
+		SentAt: time.Now().UTC(), Kind: "text", Text: "单聊屏幕黑屏了", MentionsBot: true, Source: channel.SourcePush,
+	}, whSrv.URL)
+	if err != nil || actDM != "created" || tkID == "" {
+		t.Fatalf("expected direct push from same staffId as dws user to create ticket, got act=%q tkID=%q err=%v", actDM, tkID, err)
+	}
+
+	// 2. Pulled robot message (sendType=robot -> IsBot=true) must be ignored as ignored_self to prevent echo loops.
+	actRobot, _, err := s.ProcessDingTalkMessage(ctx, prj.ID, channel.InboundMessage{
+		Channel: "dingtalk", ConvPlatformID: "cid_grp_self", ConvType: channel.ConvGroup,
+		PlatformMsgID: "m_bot_echo_1", SenderID: "DTwRobot1", SenderName: "听鉴答疑助手",
+		SentAt: time.Now().UTC(), Kind: "text", Text: "您好，我是答疑助手\n\n@张云飞", MentionsBot: true, IsBot: true, Source: channel.SourcePull,
+	}, whSrv.URL)
+	if err != nil || actRobot != "ignored_self" {
+		t.Fatalf("expected pulled robot message to be ignored_self, got act=%q err=%v", actRobot, err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if outboundCount != 1 {
+		t.Fatalf("expected 1 outbound reply (for direct push only), got %d", outboundCount)
+	}
+
+	// 3. Regardless of whether an enterprise bot is configured, @<dws_user_name> in a pulled group message
+	// must NEVER be treated as MentionsBot=true.
+	prjNoBot := &domain.Project{
+		ID: domain.NewID("prj"), Key: "NOBOT", Name: "NoBot",
+		AgentConfig: domain.DefaultProjectAgentConfig(), Status: "active",
+	}
+	prjNoBot.AgentConfig.DingTalkGroups = []domain.DingTalkGroupBinding{
+		{ConversationID: "cid_nobot_1", Name: "群", Enabled: true, TriggerMode: domain.DingTalkTriggerModeMention},
+	}
+	if err := st.CreateProject(ctx, prjNoBot); err != nil {
+		t.Fatal(err)
+	}
+	actHumanMention, _, err := s.ProcessDingTalkMessage(ctx, prjNoBot.ID, channel.InboundMessage{
+		Channel: "dingtalk", ConvPlatformID: "cid_nobot_1", ConvType: channel.ConvGroup,
+		PlatformMsgID: "m_human_at_1", SenderID: "u_colleague", SenderName: "同事",
+		SentAt: time.Now().UTC(), Kind: "text", Text: "@张云飞 午饭吃啥", MentionsBot: false, Source: channel.SourcePull,
+	}, "")
+	if err != nil || actHumanMention != "stored" {
+		t.Fatalf("expected @dws_user_name never to trigger as bot mention, got act=%q err=%v", actHumanMention, err)
+	}
+}

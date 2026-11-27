@@ -144,7 +144,7 @@ func (c *DwsClient) ListGroupMessages(ctx context.Context, groupID string, limit
 			continue
 		}
 		senderID := firstStringField(m, "senderStaffId", "senderId", "senderOpenDingTalkId", "sender_id")
-		senderName := firstStringField(m, "senderNick", "senderName", "sender_name")
+		senderName := firstStringField(m, "senderNick", "senderName", "sender_name", "sender")
 		if sender, ok := m["sender"].(map[string]any); ok {
 			if senderID == "" {
 				senderID = firstStringField(sender, "staffId", "userId", "openDingTalkId", "id")
@@ -174,6 +174,7 @@ func (c *DwsClient) ListGroupMessages(ctx context.Context, groupID string, limit
 
 		sentAt := parseDwsTimestamp(m, "createTime", "createdAt", "created_at", "sentAt")
 		mentionsBot := boolField(m, "mentionsBot", "isInAtList")
+		isBot := strings.EqualFold(firstStringField(m, "sendType", "send_type"), "robot")
 		atts := parseDwsResourceRefs(m, kind)
 		if (kind == "" || kind == "text") && len(atts) > 0 {
 			kind = atts[0].Kind
@@ -190,6 +191,7 @@ func (c *DwsClient) ListGroupMessages(ctx context.Context, groupID string, limit
 			Kind:           kind,
 			Text:           text,
 			MentionsBot:    mentionsBot,
+			IsBot:          isBot,
 			ReplyToMsgID:   replyTo,
 			Source:         channel.SourcePull,
 			Attachments:    atts,

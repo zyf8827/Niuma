@@ -30,7 +30,7 @@ const (
 )
 
 type InboundAttachment struct {
-	Kind         string `json:"kind,omitempty"`          // picture | video | audio | file
+	Kind         string `json:"kind,omitempty"` // picture | video | audio | file
 	FileName     string `json:"file_name,omitempty"`
 	ResourceID   string `json:"resource_id,omitempty"`   // dws mediaId / fileId
 	ResourceType string `json:"resource_type,omitempty"` // mediaId | fileId | image | file
@@ -48,6 +48,7 @@ type InboundMessage struct {
 	Kind           string
 	Text           string
 	MentionsBot    bool
+	IsBot          bool
 	ReplyToMsgID   string
 	Source         IngestSource
 	Attachments    []InboundAttachment
