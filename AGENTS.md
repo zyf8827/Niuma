@@ -31,7 +31,7 @@ make sandbox-image                  # 构建沙箱镜像 mendora-agent-runtime:3
 ## 2. 必须遵守
 
 - 写任何代码前先读[开发约定](docs/agents/开发约定.md)：语言规范、ID 与时间、双 Store、迁移写法、测试方式、提交格式都在那里。
-- **`store.Store` 有两个实现**（`MemoryStore` / `PostgresStore`），测试只跑内存实现。改接口或加字段要同时改接口、两个实现和 `migrations/00001_init.sql`。
+- **`store.Store` 有两个实现**（`MemoryStore` / `PostgresStore`），测试只跑内存实现。改接口或加字段要同时改接口、两个实现并在 `internal/store/migrations/` 新增编号迁移 SQL（禁止改动已发布的迁移文件）。写法见[数据库迁移](docs/agents/数据库迁移.md)。
 - 把"仅库"的包接进 `main.go`，或把桩接口做成真实实现之后，同步更新[项目现状与边界](docs/agents/项目现状与边界.md)。
 - `internal/harness/**` 不 import `agents`、`api`、`store`、`channel`、`knowledge`；完整的依赖方向见[代码地图](docs/agents/代码地图.md)。
 - 模型档位只在系统配置里集中定义，Project 只能选用已有档位或留空，不要开"Project 自定义模型"的口子。

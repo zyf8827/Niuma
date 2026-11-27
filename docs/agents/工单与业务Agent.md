@@ -86,9 +86,13 @@ Web 建单、重开、交回 AI 和技术协助回复会将工单变化及时间
 | `max_steps_per_run` / `max_tokens_per_run` / `max_seconds_per_run` | 16 步 / 20 万 token / 180 秒 | 单次运行预算 |
 | `debounce_seconds` / `debounce_max_seconds` | 8 秒 / 45 秒 | 同一会话连续发言合并成一轮。安静达到静默秒数，或从第一句起超过最长等待，才调用模型。0 表示立即跑 |
 
-工具：`create_ticket`、`append_to_ticket`、`query_ticket`、`escalate_ticket`、`close_ticket`、`reply`。未配置模型密钥时按归属结果直接建单或归入。
+工具：`create_ticket`、`append_to_ticket`、`query_ticket`、`escalate_ticket`、`close_ticket`、`ignore_message`、`reply`。未配置模型档位或供应商 API Key 时静默跳过，不建单也不对外回复。
 
-同一会话用 `convMu` 串行更新窗口，模型调用不占这把锁。运行中又收到 `@` 时不取消本轮（取消可能把同一件事建成两张工单），本轮结束后再按静默时间合并一轮。未 `@` 的群消息仍立即做规则归属；若此时已在等待调度，这些插话会把静默计时往后推，但不超过最长等待。
+优先级只有 P1–P4，标准写在 `domain.PriorityStandard`，调度提示词和 `create_ticket` 的参数都用这一份。P1 是生产不可用或错误正在扩散，P2 是核心功能受损但有临时绕过，P3 是个别功能异常且主流程还能用，P4 是体验、咨询或可排期的改进。空值、`medium` 这类自由文本和无法识别的值都记成 P3。
+
+钉钉群绑定（`dingtalk_groups`）支持按群设置 `trigger_mode`：`context`（智能上下文判断，未 `@` 机器人的非规则高置信归并消息也会在防抖合并后交给调度 Agent 结合回溯窗口中的图片/视频/文件占位、引用关系与多人对话自主判断是否建单、归并或 `ignore_message` 静默忽略；未配置调度模型时安全降级为仅记录）和 `mention`（缺省兼容值，仅 `@` 助理/机器人或命中 `trigger_keywords` 时触发调度 Agent）。
+
+同一会话用 `convMu` 串行更新窗口，模型调用不占这把锁。运行中又收到新触发时不取消本轮（取消可能把同一件事建成两张工单），本轮结束后再按静默时间合并一轮。未 `@` 的群消息仍立即做规则归属；若此时已在等待调度，这些插话会把静默计时往后推，但不超过最长等待。
 
 受理线索、快速答复和重复问题合并仍未做。`allow_quick_answer` 与 `quick_answer_min_score` 不生效。
 
@@ -106,7 +110,7 @@ Web 建单、重开、交回 AI 和技术协助回复会将工单变化及时间
 - `CurateTicket`：对已关闭工单（跳过 `quick` 与 `invalid`）检索 5 条相似知识，让模型输出 `ADD / UPDATE / DELETE / NOOP` 动作数组，逐条写知识库。每个动作各产生一次 Git 提交，提交信息带来源工单号。
 - `ReflectRoleMemory`：按角色读取 `MEMORY.md`，让模型只重写 Learned 区块，再经 `memory.SaveReflection` 落盘（保护 Pinned 区、校验字数上限），并写一条 `agent_memory_changes`。
 
-关闭工单后会提炼。`curator.enabled` 为 false 时跳过；`learn_from_auto_closed` 为 false 时跳过 `resolution=auto_closed` 的工单。`nightly_cron` 不生效。记忆反思在 `memory.auto_reflect_enabled` 打开时每 24 小时跑一次，不读 `reflect_cron`。手动反思在项目页「角色记忆」里。知识库迁移的步数、token 和时长在「Agent 设置 → 知识库迁移」，缺省 60 步 / 120 万 token / 20 分钟，模型档位用总结 Agent。
+关闭工单后会提炼。`curator.enabled` 为 false 时跳过；`learn_from_auto_closed` 为 false 时跳过 `resolution=auto_closed` 的工单。`nightly_cron` 不生效。记忆反思在 `memory.auto_reflect_enabled` 打开时每 24 小时跑一次，不读 `reflect_cron`。手动反思在项目页「角色记忆」里。知识库迁移的步数、token 和时长在「Agent 设置 → 知识库迁移」，缺省 60 步 / 120 万 token / 20 分钟，模型档位用总结 Agent。沙箱可用时，知识库迁移会将 zip 解压后以只读挂载至 `/readonly/external/import/`、现有知识库挂载至 `/readonly/kb/`，在容器沙箱内使用通用 `read / write / edit / grep / bash` 工具在 `/workspace` 制定分批计划并经 `write_kb_doc` 实时落库进度与提交 Git；沙箱不可用时自动降级为内置读写工具。
 
 ## 5. 消息归属（`conversation/correlator.go`）
 

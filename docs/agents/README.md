@@ -16,7 +16,8 @@
 | [工单与业务 Agent](工单与业务Agent.md) | 工单状态机、工单 / 调度 / 总结 Agent、出站守卫、消息归属、通知、定时任务 | 改 `internal/ticket`、`internal/agents/**`、`internal/conversation`、`internal/notify`、`internal/scheduler` |
 | [知识库与私有记忆](知识库与私有记忆.md) | 公共知识库、角色私有记忆、外部知识源、代码库镜像 | 改 `internal/knowledge/**`、`internal/harness/memory`、`internal/repo` |
 | [API 与 Web 前端](API与Web.md) | 路由表、鉴权与会话、SSE、配置接口语义、前端结构与约定、内嵌构建 | 改 `internal/api`、`internal/auth`、`web/**` |
-| [开发约定](开发约定.md) | 语言规范、ID / 时间 / JSON、双 Store、迁移、测试、提交格式、安全清单 | **写任何代码之前** |
+| [开发约定](开发约定.md) | 语言规范、ID / 时间 / JSON、双 Store、测试、提交格式、安全清单 | **写任何代码之前** |
+| [数据库迁移](数据库迁移.md) | 迁移怎么执行、如何编号、怎样写 SQL 才不会让已有库升级失败 | 改 `internal/store/migrations/` 或 `postgres.go` 的 SQL 时 |
 
 ## 设计文档
 

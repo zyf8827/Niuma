@@ -52,7 +52,7 @@
 | `GET /projects/{id}/kb/imports` | 项目知识库迁移任务列表 |
 | `GET /projects/{id}/kb/imports/{job_id}` | 单个知识库迁移任务详情（含写入条目、跳过项、警告与关联 `run_id`） |
 | `GET /tickets` | 全部工单；筛选参数 `project_id`、`status`、`mode`、`issue_kind`、`q` |
-| `GET`、`POST /projects/{id}/tickets` | 项目工单列表、创建（`title` 必填，`priority` 默认 P3；建单时同事务写入工单 Agent 事件） |
+| `GET`、`POST /projects/{id}/tickets` | 项目工单列表、创建（`title` 必填；`priority` 只接受 P1–P4，空值和其他写法记为 P3；建单时同事务写入工单 Agent 事件） |
 | `GET /tickets/{id}`、`GET /tickets/{id}/timeline` | 工单详情、时间线 |
 | `POST /tickets/{id}/actions` | `{action, reason}`；`action` 取 `takeover`、`claim`、`close`、`reopen`、`return_to_ai` |
 | `POST /tickets/{id}/tech-assist` | 技术协助回复：`multipart/form-data`（`content_md` 加多个 `files`）或 JSON（`content_md`、`files`）；上传文件以唯一文件名保存到 `<data_dir>/attachments/<工单ID>/tech_assist/`，请求上限 64 MiB。状态与唤醒事件同事务写入 |
@@ -109,11 +109,11 @@ web/src/
 ├── types/domain.ts        # 与 Go 结构体一一对应的类型（snake_case）
 ├── App.tsx                # QueryClient、路由表、AuthGate（未登录显示 LoginPage）
 ├── layouts/AppLayout.tsx  # 侧边栏加顶栏外壳
-├── components/            # CodeEditor（CodeMirror 6）、AccountsPanel、ProjectReposPanel、kb/ProjectKBPanel、TicketBadges、LDAPSettingsButton
-└── pages/                 # Dashboard、AgentRuntime、Tickets、TicketDetail、Projects、ProjectDetail、SystemSettings、Login
+├── components/            # CodeEditor（CodeMirror 6）、AccountsPanel、ProjectReposPanel、ProjectRuntimePanel、kb/ProjectKBPanel、TicketBadges、LDAPSettingsButton
+└── pages/                 # Dashboard、TicketDetail、Projects、ProjectDetail、SystemSettings、Login
 ```
 
-路由：`/`、`/agents`、`/tickets`、`/tickets/:id`、`/projects`、`/projects/:projectId`、`/system`（`/knowledge` 重定向至 `/projects`）。
+路由：`/`、`/tickets/:id`、`/projects`、`/projects/:projectId`、`/system`（`/agents`、`/tickets`、`/knowledge` 重定向至 `/projects`）。项目详情顶部可切换项目。工单在「项目工单」，运行拓扑在「运行状态」，一次只看当前项目。
 
 约定：
 
