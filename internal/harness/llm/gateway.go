@@ -58,11 +58,12 @@ type ChatRequest struct {
 }
 
 type ChatResponse struct {
-	Message      Message
-	FinishReason string // stop | tool_calls | length | content_filter
-	TokensIn     int
-	TokensOut    int
-	Model        string
+	Message        Message
+	FinishReason   string // stop | tool_calls | length | content_filter
+	TokensIn       int
+	CachedTokensIn int
+	TokensOut      int
+	Model          string
 }
 
 // Redactor is a pre-reserved hook for future PII/secret redaction before outbound LLM calls (D26).
@@ -412,6 +413,31 @@ func (g *OpenAICompatGateway) chatSingle(ctx context.Context, prof config.ModelP
 	return parseJSONChatResponse(respBytes)
 }
 
+type usagePayload struct {
+	PromptTokens        int `json:"prompt_tokens"`
+	CompletionTokens    int `json:"completion_tokens"`
+	PromptCacheHit      int `json:"prompt_cache_hit_tokens"`
+	CachedTokens        int `json:"cached_tokens"`
+	PromptTokensDetails *struct {
+		CachedTokens int `json:"cached_tokens"`
+	} `json:"prompt_tokens_details"`
+}
+
+func (u usagePayload) cachedInputTokens() int {
+	cached := 0
+	if u.PromptTokensDetails != nil && u.PromptTokensDetails.CachedTokens > 0 {
+		cached = u.PromptTokensDetails.CachedTokens
+	} else if u.PromptCacheHit > 0 {
+		cached = u.PromptCacheHit
+	} else if u.CachedTokens > 0 {
+		cached = u.CachedTokens
+	}
+	if u.PromptTokens > 0 && cached > u.PromptTokens {
+		cached = u.PromptTokens
+	}
+	return cached
+}
+
 func parseJSONChatResponse(respBytes []byte) (*ChatResponse, bool, error) {
 	var parsed struct {
 		Model   string `json:"model"`
@@ -419,10 +445,7 @@ func parseJSONChatResponse(respBytes []byte) (*ChatResponse, bool, error) {
 			Message      Message `json:"message"`
 			FinishReason string  `json:"finish_reason"`
 		} `json:"choices"`
-		Usage struct {
-			PromptTokens     int `json:"prompt_tokens"`
-			CompletionTokens int `json:"completion_tokens"`
-		} `json:"usage"`
+		Usage usagePayload `json:"usage"`
 	}
 	if err := json.Unmarshal(respBytes, &parsed); err != nil {
 		return nil, false, fmt.Errorf("decode llm response: %w", err)
@@ -431,11 +454,12 @@ func parseJSONChatResponse(respBytes []byte) (*ChatResponse, bool, error) {
 		return nil, false, fmt.Errorf("llm returned zero choices")
 	}
 	return &ChatResponse{
-		Message:      parsed.Choices[0].Message,
-		FinishReason: parsed.Choices[0].FinishReason,
-		TokensIn:     parsed.Usage.PromptTokens,
-		TokensOut:    parsed.Usage.CompletionTokens,
-		Model:        parsed.Model,
+		Message:        parsed.Choices[0].Message,
+		FinishReason:   parsed.Choices[0].FinishReason,
+		TokensIn:       parsed.Usage.PromptTokens,
+		CachedTokensIn: parsed.Usage.cachedInputTokens(),
+		TokensOut:      parsed.Usage.CompletionTokens,
+		Model:          parsed.Model,
 	}, false, nil
 }
 
@@ -445,7 +469,7 @@ func parseSSEChatResponse(r io.Reader, onActivity func()) (*ChatResponse, error)
 	var role string
 	var model string
 	var finishReason string
-	var tokensIn, tokensOut int
+	var tokensIn, cachedTokensIn, tokensOut int
 
 	type toolAcc struct {
 		id   string
@@ -486,10 +510,7 @@ func parseSSEChatResponse(r io.Reader, onActivity func()) (*ChatResponse, error)
 						} `json:"delta"`
 						FinishReason string `json:"finish_reason"`
 					} `json:"choices"`
-					Usage *struct {
-						PromptTokens     int `json:"prompt_tokens"`
-						CompletionTokens int `json:"completion_tokens"`
-					} `json:"usage"`
+					Usage *usagePayload `json:"usage"`
 				}
 				if uerr := json.Unmarshal([]byte(data), &chunk); uerr == nil {
 					sawChunk = true
@@ -499,6 +520,9 @@ func parseSSEChatResponse(r io.Reader, onActivity func()) (*ChatResponse, error)
 					if chunk.Usage != nil {
 						if chunk.Usage.PromptTokens > 0 {
 							tokensIn = chunk.Usage.PromptTokens
+						}
+						if cached := chunk.Usage.cachedInputTokens(); cached > 0 {
+							cachedTokensIn = cached
 						}
 						if chunk.Usage.CompletionTokens > 0 {
 							tokensOut = chunk.Usage.CompletionTokens
@@ -577,10 +601,11 @@ func parseSSEChatResponse(r io.Reader, onActivity func()) (*ChatResponse, error)
 			Content:   content.String(),
 			ToolCalls: assembled,
 		},
-		FinishReason: finishReason,
-		TokensIn:     tokensIn,
-		TokensOut:    tokensOut,
-		Model:        model,
+		FinishReason:   finishReason,
+		TokensIn:       tokensIn,
+		CachedTokensIn: cachedTokensIn,
+		TokensOut:      tokensOut,
+		Model:          model,
 	}, nil
 }
 
@@ -598,10 +623,11 @@ func (g *OpenAICompatGateway) recordUsage(ctx context.Context, requestedProfile 
 		model = used.Model
 	}
 	g.usage.RecordLLMCall(ctx, CallUsage{
-		CallAttr:  attr,
-		Profile:   requestedProfile,
-		Model:     model,
-		TokensIn:  resp.TokensIn,
-		TokensOut: resp.TokensOut,
+		CallAttr:       attr,
+		Profile:        requestedProfile,
+		Model:          model,
+		TokensIn:       resp.TokensIn,
+		CachedTokensIn: resp.CachedTokensIn,
+		TokensOut:      resp.TokensOut,
 	})
 }

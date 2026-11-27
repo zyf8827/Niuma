@@ -195,9 +195,11 @@ func TestDingTalkWiring_CallbackDispatcherCorrelationSilenceAndRelay(t *testing.
 		t.Fatalf("unexpected callback response: %+v", cbResp)
 	}
 	s.WaitDingTalkCallbacks()
-	if createdTicketID == "" {
-		t.Fatal("expected async callback to create ticket")
+	createdTickets, err := st.ListTickets(ctx, store.TicketFilter{ProjectID: prj.ID})
+	if err != nil || len(createdTickets) == 0 {
+		t.Fatalf("expected async callback to create ticket, got %d err=%v", len(createdTickets), err)
 	}
+	createdTicketID = createdTickets[0].ID
 
 	// 2. Duplicate push/pull of the same msg_1 is deduplicated and creates no second ticket.
 	actionDup, _, err := s.ProcessDingTalkMessage(ctx, prj.ID, channel.InboundMessage{
@@ -1308,8 +1310,11 @@ func configureMockDispatcherLLM(t *testing.T, sysCfg *config.Config) {
 			return
 		}
 
-		// Extract the inbound message body after the first newline in userText.
+		// Extract the inbound message body after the "收到...消息（...）：\n" line in userText.
 		title := strings.TrimSpace(userText)
+		if marker := strings.Index(title, "消息（"); marker >= 0 {
+			title = title[marker:]
+		}
 		if idx := strings.Index(title, "\n"); idx >= 0 {
 			title = strings.TrimSpace(title[idx+1:])
 		}
@@ -1317,8 +1322,9 @@ func configureMockDispatcherLLM(t *testing.T, sysCfg *config.Config) {
 			title = "钉钉反馈"
 		}
 
-		// Check if userText references any open ticket number listed in sysText ("- NUM (ID:tkt_...)").
-		for _, line := range strings.Split(sysText, "\n") {
+		// Check if the inbound message references any open ticket number listed on the workbench board ("- NUM (ID:tkt_...)").
+		boardText := sysText + "\n" + userText
+		for _, line := range strings.Split(boardText, "\n") {
 			line = strings.TrimSpace(line)
 			if !strings.HasPrefix(line, "- ") || !strings.Contains(line, "(ID:") {
 				continue
@@ -1335,7 +1341,7 @@ func configureMockDispatcherLLM(t *testing.T, sysCfg *config.Config) {
 				continue
 			}
 			tkID := idPart[:end]
-			if num != "" && strings.Contains(userText, num) {
+			if num != "" && strings.Contains(title, num) {
 				appendArgs, _ := json.Marshal(map[string]any{"ticket_id": tkID, "text": title})
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"choices": []any{map[string]any{
@@ -1640,5 +1646,137 @@ func TestDingTalkWiring_PushDirectNotBlockedByDwsAccountAndRobotPullIgnored(t *t
 	}, "")
 	if err != nil || actHumanMention != "stored" {
 		t.Fatalf("expected @dws_user_name never to trigger as bot mention, got act=%q err=%v", actHumanMention, err)
+	}
+}
+
+func TestDingTalkWiring_CreateTicketImmediateReplyAndSilentRePullMerge(t *testing.T) {
+	ctx := context.Background()
+	st := store.NewMemoryStore()
+	prj := &domain.Project{
+		ID: domain.NewID("prj"), Key: "TJ", Name: "听鉴",
+		AgentConfig: domain.DefaultProjectAgentConfig(), Status: "active",
+	}
+	prj.AgentConfig.Dispatcher.DebounceSeconds = 0
+	prj.AgentConfig.DingTalkGroups = []domain.DingTalkGroupBinding{
+		{ConversationID: "cid_repull_1", Name: "听鉴反馈群", Enabled: true, TriggerMode: domain.DingTalkTriggerModeContext},
+	}
+	if err := st.CreateProject(ctx, prj); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var outboundTexts []string
+	whSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if textObj, ok := body["text"].(map[string]any); ok {
+			if c, _ := textObj["content"].(string); c != "" {
+				mu.Lock()
+				outboundTexts = append(outboundTexts, c)
+				mu.Unlock()
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"errcode":0,"errmsg":"ok"}`))
+	}))
+	defer whSrv.Close()
+
+	now := time.Now().UTC()
+	tmp := t.TempDir()
+	fakeDws := filepath.Join(tmp, "dws")
+	nowRFC := now.Format(time.RFC3339)
+	script := `#!/bin/sh
+case "$*" in
+  "auth status --format json")
+    echo '{"authenticated":true,"user_id":"bot_staff_repull","user_name":"听鉴答疑助手"}'
+    ;;
+  "chat message list --conversation-id cid_repull_1"*)
+    echo '{"messages":[{"messageId":"m_file_extra","msgType":"file","text":"Desktop.zip","senderStaffId":"u_zyf","senderNick":"张云飞","createTime":"` + nowRFC + `"},{"messageId":"m_at_main","msgType":"text","text":"听鉴的麦克风经常连接不上，排查一下","senderStaffId":"u_zyf","senderNick":"张云飞","createTime":"` + nowRFC + `","isInAtList":true}]}'
+    ;;
+  *)
+    echo "unexpected args: $@" >&2
+    exit 1
+    ;;
+esac
+`
+	if err := os.WriteFile(fakeDws, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	llmCalls := 0
+	modelSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		llmCalls++
+		w.Header().Set("Content-Type", "application/json")
+		args, _ := json.Marshal(map[string]any{
+			"title":   "听鉴麦克风经常连接不上",
+			"summary": "用户反馈听鉴的麦克风经常连接不上",
+		})
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{map[string]any{
+				"finish_reason": "tool_calls",
+				"message": map[string]any{
+					"role": "assistant",
+					"tool_calls": []any{map[string]any{
+						"id": "c_repull", "type": "function",
+						"function": map[string]string{"name": "create_ticket", "arguments": string(args)},
+					}},
+				},
+			}},
+		})
+	}))
+	defer modelSrv.Close()
+
+	sysCfg := config.Default()
+	sysCfg.Storage.DataDir = tmp
+	sysCfg.Channel.DwsConfigDir = filepath.Join(tmp, "dws_cfg")
+	sysCfg.LLM.DefaultModelProfile = "test"
+	sysCfg.LLM.RoleDefaultProfiles["dispatcher"] = "test"
+	sysCfg.LLM.ModelProfiles["test"] = config.ModelProfile{Provider: "test", Model: "test"}
+	sysCfg.LLM.Providers["test"] = config.ProviderConfig{BaseURL: modelSrv.URL, APIKey: "secret-key"}
+	s := NewServer(sysCfg, st, auth.NewService(st), memory.NewManager(tmp), builtin.NewService(tmp), nil, slog.Default())
+	s.dingtalk.dwsBinary = fakeDws
+	if s.dingtalk.dwsClient != nil {
+		s.dingtalk.dwsClient.Binary = fakeDws
+	}
+
+	act, tkID, err := s.ProcessDingTalkMessage(ctx, prj.ID, channel.InboundMessage{
+		Channel: "dingtalk", ConvPlatformID: "cid_repull_1", ConvType: channel.ConvGroup,
+		PlatformMsgID: "m_at_main", SenderID: "u_zyf", SenderName: "张云飞",
+		SentAt: now, Kind: "text", Text: "听鉴的麦克风经常连接不上，排查一下", MentionsBot: true, Source: channel.SourcePush,
+	}, whSrv.URL)
+	if err != nil || act != "created" || tkID == "" {
+		t.Fatalf("expected created ticket, got act=%q tkID=%q err=%v", act, tkID, err)
+	}
+
+	if llmCalls != 1 {
+		t.Fatalf("expected 1 LLM call (immediate reply + silent re-pull attach), got %d", llmCalls)
+	}
+	mu.Lock()
+	outCount := len(outboundTexts)
+	var firstReply string
+	if outCount > 0 {
+		firstReply = outboundTexts[0]
+	}
+	mu.Unlock()
+	if outCount != 1 {
+		t.Fatalf("expected exactly 1 outbound reply (no second silent-merge reply), got %d: %v", outCount, outboundTexts)
+	}
+	if !strings.Contains(firstReply, "TJ-1") {
+		t.Fatalf("expected immediate reply to mention ticket TJ-1, got %q", firstReply)
+	}
+
+	events, err := st.ListTicketEvents(ctx, tkID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundFile := false
+	for _, ev := range events {
+		if ev.Type == "im_message" && strings.Contains(string(ev.Payload), "m_file_extra") {
+			foundFile = true
+			break
+		}
+	}
+	if !foundFile {
+		t.Fatalf("expected unmentioned Desktop.zip from re-pull loop to be silently merged into ticket events, got %+v", events)
 	}
 }

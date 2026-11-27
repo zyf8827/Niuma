@@ -3,6 +3,7 @@ package ticket
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"mendora/internal/domain"
@@ -12,6 +13,7 @@ var (
 	ErrInvalidTransition = errors.New("invalid ticket state transition")
 	ErrAlreadyHumanMode  = errors.New("ticket is locked in human handling mode")
 	ErrMissingFixedVer   = errors.New("fixed_version is required to mark confirmed issue as fixed")
+	ErrMissingOutcome    = errors.New("关闭工单前必须记录处理结论")
 )
 
 var allowedTransitions = map[domain.TicketStatus][]domain.TicketStatus{
@@ -37,7 +39,8 @@ var allowedTransitions = map[domain.TicketStatus][]domain.TicketStatus{
 		domain.TicketStatusClosed,
 	},
 	domain.TicketStatusConfirmedIssue: {
-		domain.TicketStatusClosed, // Dev marks fixed + fixed_version
+		domain.TicketStatusInvestigating, // New collaboration material reopens investigation.
+		domain.TicketStatusClosed,        // Dev marks fixed + fixed_version
 		domain.TicketStatusEscalated,
 		domain.TicketStatusHumanHandling,
 	},
@@ -71,6 +74,15 @@ func CanTransition(from, to domain.TicketStatus) bool {
 	return false
 }
 
+// HasConclusion reports whether a ticket has a recorded human or evidence-backed AI conclusion.
+func HasConclusion(t *domain.Ticket) bool {
+	if strings.TrimSpace(t.HumanConclusionMD) != "" {
+		return true
+	}
+	c := t.AIConclusion
+	return c != nil && len(c.Evidence) > 0 && (strings.TrimSpace(c.Summary) != "" || strings.TrimSpace(c.UserAdvice) != "")
+}
+
 // Transition validates and applies a ticket state change, enforcing hard rules:
 // 1. Entering escalated or human_handling immediately locks handling_mode = human (AI silenced).
 // 2. waiting_tech_assist keeps handling_mode = ai (HITL, not escalated).
@@ -80,6 +92,11 @@ func Transition(t *domain.Ticket, to domain.TicketStatus, now time.Time) error {
 		return fmt.Errorf("%w: %s -> %s", ErrInvalidTransition, t.Status, to)
 	}
 	from := t.Status
+	if to == domain.TicketStatusClosed && !HasConclusion(t) &&
+		!(t.Resolution == "fixed" && strings.TrimSpace(t.FixedVersion) != "") &&
+		!(from == domain.TicketStatusWaitingInfo && t.Resolution == "waiting_info_timeout") {
+		return ErrMissingOutcome
+	}
 	t.Status = to
 	t.LastActivityAt = now
 	t.UpdatedAt = now
@@ -99,6 +116,7 @@ func Transition(t *domain.Ticket, to domain.TicketStatus, now time.Time) error {
 		if from == domain.TicketStatusClosed {
 			t.ReopenedCount++
 			t.ClosedAt = nil
+			t.Resolution = ""
 			t.HandlingMode = domain.HandlingModeAI
 		}
 		if from == domain.TicketStatusEscalated || from == domain.TicketStatusHumanHandling {
@@ -108,6 +126,7 @@ func Transition(t *domain.Ticket, to domain.TicketStatus, now time.Time) error {
 	if from == domain.TicketStatusClosed && to == domain.TicketStatusHumanHandling {
 		t.ReopenedCount++
 		t.ClosedAt = nil
+		t.Resolution = ""
 	}
 	return nil
 }
@@ -129,6 +148,22 @@ func ApplyTechAssistReply(t *domain.Ticket, now time.Time) error {
 	return fmt.Errorf("%w: cannot submit tech assist in status %s", ErrInvalidTransition, t.Status)
 }
 
+// ApplyCollaboration queues a new investigation when AI is in charge.
+func ApplyCollaboration(t *domain.Ticket, now time.Time) error {
+	if t.Status == domain.TicketStatusClosed {
+		return fmt.Errorf("%w: cannot add materials to a closed ticket", ErrInvalidTransition)
+	}
+	if t.HandlingMode == domain.HandlingModeHuman {
+		t.LastActivityAt = now
+		t.UpdatedAt = now
+		return nil
+	}
+	if t.Status == domain.TicketStatusInvestigating {
+		return ApplyTechAssistReply(t, now)
+	}
+	return Transition(t, domain.TicketStatusInvestigating, now)
+}
+
 // MarkConfirmedIssueFixed records fixed_version and closes a confirmed bug/enhancement ticket.
 func MarkConfirmedIssueFixed(t *domain.Ticket, fixedVersion, fixRef, fixedBy string, now time.Time) error {
 	if fixedVersion == "" {
@@ -148,7 +183,7 @@ func MarkConfirmedIssueFixed(t *domain.Ticket, fixedVersion, fixRef, fixedBy str
 // ShouldAutoClose returns true only for answered tickets past the auto-close threshold.
 // Confirmed issues never auto-close until resolved by engineering.
 func ShouldAutoClose(t *domain.Ticket, now time.Time, after time.Duration) bool {
-	if t.Status != domain.TicketStatusAnswered || t.AnsweredAt == nil {
+	if t.Status != domain.TicketStatusAnswered || t.AnsweredAt == nil || !HasConclusion(t) {
 		return false
 	}
 	return now.Sub(*t.AnsweredAt) >= after

@@ -30,10 +30,11 @@ func callAttrFrom(ctx context.Context) (CallAttr, bool) {
 // CallUsage is one successful chat completion.
 type CallUsage struct {
 	CallAttr
-	Profile   string
-	Model     string
-	TokensIn  int
-	TokensOut int
+	Profile        string
+	Model          string
+	TokensIn       int
+	CachedTokensIn int
+	TokensOut      int
 }
 
 // UsageRecorder persists chat usage. Implementations must not fail the model call.

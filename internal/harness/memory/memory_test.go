@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -67,5 +68,21 @@ func TestManager_PinnedProtectionAndBudget(t *testing.T) {
 	}
 	if err := mgr.AppendEpisode(ctx, "ERP", domain.AgentRoleDispatcher, "ERP-1", "首次反思记录"); err != nil {
 		t.Fatalf("AppendEpisode failed: %v", err)
+	}
+}
+
+func TestPromptBody_StripsFrontmatterMetadata(t *testing.T) {
+	day1 := Render(domain.AgentRoleTicket, 4000, "- 规则 A", "- 经验 B", time.Date(2026, 11, 27, 0, 0, 0, 0, time.UTC))
+	day2 := Render(domain.AgentRoleTicket, 4000, "- 规则 A", "- 经验 B", time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC))
+	b1 := PromptBody(day1)
+	b2 := PromptBody(day2)
+	if b1 != b2 {
+		t.Fatalf("PromptBody must stay byte-identical across dates:\nday1=%q\nday2=%q", b1, b2)
+	}
+	if strings.Contains(b1, "updated_at:") || strings.Contains(b1, "max_chars:") {
+		t.Fatalf("PromptBody must not contain frontmatter metadata: %q", b1)
+	}
+	if !strings.Contains(b1, "- 规则 A") || !strings.Contains(b1, "- 经验 B") {
+		t.Fatalf("PromptBody missing Pinned or Learned content: %q", b1)
 	}
 }

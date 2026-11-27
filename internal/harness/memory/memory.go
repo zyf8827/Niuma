@@ -56,6 +56,24 @@ func Parse(md string) Sections {
 	return s
 }
 
+// PromptBody strips frontmatter metadata (such as updated_at and max_chars) so role memory
+// injected into LLM system prompts stays byte-stable across days and metadata-only edits.
+func PromptBody(md string) string {
+	sec := Parse(md)
+	hasPinned := strings.TrimSpace(sec.Pinned) != ""
+	hasLearned := strings.TrimSpace(sec.Learned) != ""
+	switch {
+	case hasPinned && hasLearned:
+		return PinnedHeader + "\n" + sec.Pinned + "\n\n" + LearnedHeader + "\n" + sec.Learned
+	case hasPinned:
+		return PinnedHeader + "\n" + sec.Pinned
+	case hasLearned:
+		return LearnedHeader + "\n" + sec.Learned
+	default:
+		return ""
+	}
+}
+
 func Render(role domain.AgentRole, maxChars int, pinned, learned string, now time.Time) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "---\nrole: %s\nupdated_at: %s\nmax_chars: %d\n---\n\n", role, now.Format("2006-01-02"), maxChars)

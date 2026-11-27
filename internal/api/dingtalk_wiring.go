@@ -285,6 +285,24 @@ func (s *Server) effectiveDwsConfigDir() string {
 	return dataDir + "/dws"
 }
 
+func (s *Server) hasConfiguredDws() bool {
+	if s.dingtalk == nil {
+		return false
+	}
+	s.cfgMu.RLock()
+	cfgDir := strings.TrimSpace(s.cfg.Channel.DwsConfigDir)
+	s.cfgMu.RUnlock()
+	if cfgDir != "" {
+		return true
+	}
+	s.dingtalk.mu.Lock()
+	configured := s.dingtalk.dwsClient != nil ||
+		(s.dingtalk.dwsBinary != "" && s.dingtalk.dwsBinary != "dws") ||
+		s.dingtalk.botUserID != ""
+	s.dingtalk.mu.Unlock()
+	return configured
+}
+
 func (s *Server) dwsClient() *dingtalk.DwsClient {
 	dir := s.effectiveDwsConfigDir()
 	s.dingtalk.mu.Lock()
@@ -748,7 +766,7 @@ func (s *Server) ProcessDingTalkMessageWithExpiry(ctx context.Context, projectID
 	if !s.claimDispatcherRun(sess, prj.ID, merged, triggerReason, cfg) {
 		return "coalesced", "", nil
 	}
-	action, ticketID, runErr := s.runDingTalkDispatcher(ctx, prj, merged, triggerReason, openTickets, windowCopy, decision)
+	action, ticketID, runErr := s.runDispatcherWithPostCreateSync(ctx, sess, prj, merged, triggerReason, openTickets, windowCopy, decision)
 	s.finishDispatcher(ctx, sess)
 	return action, ticketID, runErr
 }
@@ -868,7 +886,7 @@ func (s *Server) fireDispatcher(sess *dingtalkSession, gen uint64) {
 		AnswerWindow:   time.Duration(prj.AgentConfig.Correlation.AnswerWindowMinutes) * time.Minute,
 		AttachMinScore: prj.AgentConfig.Correlation.AutoAttachMinScore,
 	})
-	if _, _, err := s.runDingTalkDispatcher(runCtx, prj, msg, triggerReason, tickets, window, decision); err != nil {
+	if _, _, err := s.runDispatcherWithPostCreateSync(runCtx, sess, prj, msg, triggerReason, tickets, window, decision); err != nil {
 		s.logger.Warn("dingtalk dispatcher run failed", "project_id", projectID, "conv", sess.convID, "error", err)
 	}
 	s.finishDispatcher(runCtx, sess)
@@ -937,13 +955,234 @@ func (s *Server) finishDispatcher(ctx context.Context, sess *dingtalkSession) {
 		AnswerWindow:   time.Duration(prj.AgentConfig.Correlation.AnswerWindowMinutes) * time.Minute,
 		AttachMinScore: prj.AgentConfig.Correlation.AutoAttachMinScore,
 	})
-	if _, _, runErr := s.runDingTalkDispatcher(ctx, prj, msg, triggerReason, tickets, window, decision); runErr != nil {
+	if _, _, runErr := s.runDispatcherWithPostCreateSync(ctx, sess, prj, msg, triggerReason, tickets, window, decision); runErr != nil {
 		s.logger.Warn("dingtalk dispatcher follow-up failed", "conv", sess.convID, "error", runErr)
 	}
 	s.finishDispatcher(ctx, sess)
 }
 
-func (s *Server) runDingTalkDispatcher(ctx context.Context, prj *domain.Project, merged channel.InboundMessage, triggerReason string, openTickets []*domain.Ticket, windowCopy []channel.InboundMessage, decision conversation.Decision) (string, string, error) {
+func (s *Server) runDispatcherWithPostCreateSync(
+	ctx context.Context,
+	sess *dingtalkSession,
+	prj *domain.Project,
+	merged channel.InboundMessage,
+	triggerReason string,
+	openTickets []*domain.Ticket,
+	windowCopy []channel.InboundMessage,
+	decision conversation.Decision,
+) (string, string, error) {
+	action, ticketID, runErr := s.runDingTalkDispatcher(ctx, prj, merged, triggerReason, openTickets, windowCopy, decision, false)
+	if runErr != nil {
+		return action, ticketID, runErr
+	}
+	if action == "created" && ticketID != "" && sess != nil {
+		s.syncPostCreateChatInputs(ctx, sess, prj, merged, ticketID, windowCopy)
+	}
+	return action, ticketID, nil
+}
+
+// syncPostCreateChatInputs runs after ticket creation + immediate ack reply:
+// it loops to pull latest group messages (and inspect concurrent window updates)
+// and silently merges any extra inputs into the newly created ticket without double-replying.
+func (s *Server) syncPostCreateChatInputs(
+	ctx context.Context,
+	sess *dingtalkSession,
+	prj *domain.Project,
+	triggerMsg channel.InboundMessage,
+	ticketID string,
+	initialWindow []channel.InboundMessage,
+) {
+	if s.dingtalk == nil || sess == nil || prj == nil || ticketID == "" {
+		return
+	}
+	knownMsgIDs := make(map[string]bool, len(initialWindow)+1)
+	for _, m := range initialWindow {
+		if m.PlatformMsgID != "" {
+			knownMsgIDs[m.PlatformMsgID] = true
+		}
+	}
+	if triggerMsg.PlatformMsgID != "" {
+		knownMsgIDs[triggerMsg.PlatformMsgID] = true
+	}
+
+	cfg := prj.AgentConfig.Dispatcher.Resolved()
+	s.cfgMu.RLock()
+	pullTimeoutSec := s.cfg.Channel.MentionImmediatePullTimeout
+	s.cfgMu.RUnlock()
+	if pullTimeoutSec <= 0 {
+		pullTimeoutSec = 3
+	}
+
+	var dwsClient *dingtalk.DwsClient
+	dwsChecked := false
+	dwsReady := false
+
+	const maxRounds = 3
+	for round := 0; round < maxRounds; round++ {
+		if ctx.Err() != nil {
+			return
+		}
+		var pulled []channel.InboundMessage
+		if sess.convType != channel.ConvDirect && s.hasConfiguredDws() {
+			if !dwsChecked {
+				dwsChecked = true
+				c := s.dwsClient()
+				if _, err := exec.LookPath(c.Binary); err == nil && s.dingtalk.dwsAuthError() == "" {
+					statusCtx, cancelStatus := context.WithTimeout(ctx, time.Duration(pullTimeoutSec)*time.Second)
+					st, stErr := c.Status(statusCtx)
+					cancelStatus()
+					if stErr == nil && st.Installed && st.Authenticated {
+						s.dingtalk.setDwsUserID(st.UserID)
+						dwsClient = c
+						dwsReady = true
+					}
+				}
+			}
+			if dwsReady {
+				pullCtx, cancelPull := context.WithTimeout(ctx, time.Duration(pullTimeoutSec)*time.Second)
+				msgs, pullErr := dwsClient.ListGroupMessages(pullCtx, sess.convID, cfg.LookbackMaxMessages)
+				cancelPull()
+				if pullErr != nil {
+					s.logger.Warn("post-create dingtalk pull failed", "conv", sess.convID, "ticket_id", ticketID, "error", pullErr)
+				} else {
+					sort.SliceStable(msgs, func(i, j int) bool {
+						return msgs[i].SentAt.Before(msgs[j].SentAt)
+					})
+					pulled = msgs
+				}
+			}
+		}
+
+		isInitialPull := false
+		if len(pulled) > 0 {
+			isInitialPull = s.dingtalk.markInitialWatermark(sess.convID)
+		}
+		refTime := triggerMsg.SentAt
+		if refTime.IsZero() {
+			refTime = time.Now().UTC()
+		}
+		burstCutoff := refTime.Add(-2 * time.Minute)
+
+		var extraMsgs []channel.InboundMessage
+		sess.convMu.Lock()
+		for _, m := range pulled {
+			if s.dingtalk.isSelfMessage(m) {
+				_, _ = s.dingtalk.dedupe.Ingest(m)
+				if m.PlatformMsgID != "" {
+					knownMsgIDs[m.PlatformMsgID] = true
+				}
+				continue
+			}
+			if !m.MentionsBot {
+				m.MentionsBot = s.matchesGroupTrigger(prj, m.ConvPlatformID, m.Text)
+			}
+			isNew, merged := s.dingtalk.dedupe.Ingest(m)
+			if !s.dingtalk.shouldProcessIngest(isNew, merged) {
+				continue
+			}
+			if isInitialPull && !merged.SentAt.IsZero() && merged.SentAt.Before(burstCutoff) {
+				s.dingtalk.markHistorySeen(sess.convID, merged.PlatformMsgID, merged.MentionsBot)
+				sess.window = append(sess.window, merged)
+				if merged.PlatformMsgID != "" {
+					knownMsgIDs[merged.PlatformMsgID] = true
+				}
+				continue
+			}
+			sess.window = append(sess.window, merged)
+		}
+		sess.window = dispatcher.TrimWindow(sess.window, cfg.LookbackMaxMessages, time.Duration(cfg.LookbackMinutes)*time.Minute, time.Now().UTC())
+		for _, m := range sess.window {
+			if m.PlatformMsgID == "" || knownMsgIDs[m.PlatformMsgID] {
+				continue
+			}
+			knownMsgIDs[m.PlatformMsgID] = true
+			if s.dingtalk.isSelfMessage(m) {
+				continue
+			}
+			extraMsgs = append(extraMsgs, m)
+		}
+		windowSnapshot := append([]channel.InboundMessage(nil), sess.window...)
+		sess.convMu.Unlock()
+
+		if len(pulled) > 0 {
+			s.dingtalk.saveState()
+		}
+
+		// Clear trailing burst trigger if this sync loop already consumed it.
+		sess.burst.mu.Lock()
+		if sess.burst.trailing && sess.burst.trigger.PlatformMsgID != "" && knownMsgIDs[sess.burst.trigger.PlatformMsgID] {
+			sess.burst.trailing = false
+			sess.burst.hasTrigger = false
+			sess.burst.triggerReason = ""
+		}
+		sess.burst.mu.Unlock()
+
+		if len(extraMsgs) == 0 {
+			break
+		}
+
+		openTickets, candidates, candErr := s.buildConversationCandidates(ctx, prj.ID, sess.convID, sess.convType, triggerMsg.SenderID)
+		if candErr != nil {
+			s.logger.Warn("post-create candidates load failed", "conv", sess.convID, "ticket_id", ticketID, "error", candErr)
+			return
+		}
+
+		for _, m := range extraMsgs {
+			if m.ConvPlatformID == "" {
+				m.ConvPlatformID = sess.convID
+			}
+			if m.ConvType == "" {
+				m.ConvType = sess.convType
+			}
+			isAtt := m.Kind == "file" || m.Kind == "picture" || m.Kind == "audio" || m.Kind == "video"
+			decision := conversation.Evaluate(conversation.MessageInput{
+				PlatformMsgID: m.PlatformMsgID,
+				SenderID:      m.SenderID,
+				Text:          m.Text,
+				ReplyToMsgID:  m.ReplyToMsgID,
+				SentAt:        m.SentAt,
+				IsAttachment:  isAtt,
+			}, candidates, conversation.Config{
+				AffinityWindow: time.Duration(prj.AgentConfig.Correlation.AffinityWindowMinutes) * time.Minute,
+				AnswerWindow:   time.Duration(prj.AgentConfig.Correlation.AnswerWindowMinutes) * time.Minute,
+				AttachMinScore: prj.AgentConfig.Correlation.AutoAttachMinScore,
+			})
+
+			sameSender := triggerMsg.SenderID != "" && m.SenderID == triggerMsg.SenderID
+			if !m.MentionsBot && (sameSender || decision.Action == "attach") {
+				targetID := ticketID
+				if decision.Action == "attach" && decision.Best != nil {
+					targetID = decision.Best.TicketID
+				}
+				if _, attachErr := s.attachDingTalkMessageToTicket(ctx, targetID, m); attachErr != nil {
+					s.logger.Warn("post-create silent attach failed", "ticket_id", targetID, "msg_id", m.PlatformMsgID, "error", attachErr)
+				}
+				continue
+			}
+
+			if !m.MentionsBot && !s.isContextTriggerEnabled(prj, sess.convID) {
+				continue
+			}
+			if !s.hasDispatcherLLM(prj) {
+				continue
+			}
+			followTrigger := "dingtalk.context"
+			if m.MentionsBot {
+				if m.ConvType == channel.ConvDirect {
+					followTrigger = "dingtalk.direct"
+				} else {
+					followTrigger = "dingtalk.mention"
+				}
+			}
+			silentFollowUp := !m.MentionsBot || sameSender
+			if _, _, dErr := s.runDingTalkDispatcher(ctx, prj, m, followTrigger, openTickets, windowSnapshot, decision, silentFollowUp); dErr != nil {
+				s.logger.Warn("post-create dispatcher follow-up failed", "ticket_id", ticketID, "msg_id", m.PlatformMsgID, "error", dErr)
+			}
+		}
+	}
+}
+
+func (s *Server) runDingTalkDispatcher(ctx context.Context, prj *domain.Project, merged channel.InboundMessage, triggerReason string, openTickets []*domain.Ticket, windowCopy []channel.InboundMessage, decision conversation.Decision, silentFollowUp bool) (string, string, error) {
 	if triggerReason == "" {
 		triggerReason = "dingtalk.mention"
 	}
@@ -960,6 +1199,7 @@ func (s *Server) runDingTalkDispatcher(ctx context.Context, prj *domain.Project,
 
 	sender := &dingtalkOutboundSender{srv: s, prj: prj, convType: merged.ConvType, reporterID: merged.SenderID}
 	orch := dispatcher.NewOrchestrator(s.store, s.mem, sender, s.dingtalk.guard, s.llmGateway(llmCfg))
+	orch.KB = s.kb
 	orch.PublicBaseURL = s.publicBaseURL()
 	orch.OnSnapshotRepos = s.snapshotProjectRepos
 	orch.OnTicketClosed = s.TriggerCurateClosedTicket
@@ -972,9 +1212,10 @@ func (s *Server) runDingTalkDispatcher(ctx context.Context, prj *domain.Project,
 	var action, affectedID string
 	_, _, runErr := orch.RunOnce(ctx, prj, merged.ConvPlatformID, resolved.ProfileName, triggerReason,
 		openTickets, windowCopy, merged, dispatcher.RunOptions{
-			MaxContext: resolved.Profile.MaxContext,
-			Compaction: s.harnessCompaction(resolved.Profile.MaxContext),
-			Publish:    s.sse.Publish,
+			MaxContext:     resolved.Profile.MaxContext,
+			Compaction:     s.harnessCompaction(resolved.Profile.MaxContext),
+			Publish:        s.sse.Publish,
+			SilentFollowUp: silentFollowUp,
 			OnAction: func(a, id string) {
 				if a == "replied" && action != "" {
 					return
@@ -1165,12 +1406,12 @@ func (s *Server) attachDingTalkMessageToTicket(ctx context.Context, ticketID str
 		tk.LastActivityAt = now
 		tk.UpdatedAt = now
 	}
+	if prj, err := s.store.GetProject(ctx, tk.ProjectID); err == nil {
+		s.downloadDingTalkAttachmentsForTicket(ctx, prj, tk.ID, msg)
+	}
 	ev.AgentTrigger = "ticket.message_appended"
 	if err := s.store.UpdateTicket(ctx, tk, ev); err != nil {
 		return "", err
-	}
-	if prj, err := s.store.GetProject(ctx, tk.ProjectID); err == nil {
-		s.downloadDingTalkAttachmentsForTicket(ctx, prj, tk.ID, msg)
 	}
 	return tk.ID, nil
 }

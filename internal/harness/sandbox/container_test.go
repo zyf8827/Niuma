@@ -3,6 +3,7 @@ package sandbox
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -71,5 +72,42 @@ func TestTruncateOrSpill_UTF8AndLineSafe(t *testing.T) {
 	entries, err := os.ReadDir(filepath.Join(ws, ".out"))
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("expected 1 spilled file, got entries=%v err=%v", entries, err)
+	}
+}
+
+func TestExecPreservesDockerFailureOutput(t *testing.T) {
+	bin := t.TempDir()
+	fake := "#!/bin/sh\nprintf 'partial stdout\\n'\nprintf 'container is not running\\n' >&2\nexit 17\n"
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(fake), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	m := &Manager{}
+	output, err := m.Exec(t.Context(), "test-container", "", "echo hello", 0)
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 17 {
+		t.Fatalf("expected Docker exit 17, got %v", err)
+	}
+	if !strings.Contains(output, "container is not running") || !strings.Contains(output, "partial stdout") {
+		t.Fatalf("missing Docker diagnostic output: %q", output)
+	}
+}
+
+func TestPrepareWorkspaceSharesLegacyFilesWithSandboxGroup(t *testing.T) {
+	workspace := t.TempDir()
+	file := filepath.Join(workspace, "script.sh")
+	if err := os.WriteFile(file, []byte("echo hi"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareWorkspace(workspace); err != nil {
+		t.Fatal(err)
+	}
+	dirInfo, err := os.Stat(workspace)
+	if err != nil || dirInfo.Mode()&(os.ModeSetgid|0o770) != os.ModeSetgid|0o770 {
+		t.Fatalf("workspace lacks group inheritance: %v %v", dirInfo, err)
+	}
+	fileInfo, err := os.Stat(file)
+	if err != nil || fileInfo.Mode().Perm()&0o020 == 0 {
+		t.Fatalf("existing file lacks group write: %v %v", fileInfo, err)
 	}
 }

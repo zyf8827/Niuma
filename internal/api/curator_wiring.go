@@ -21,7 +21,7 @@ func (s *Server) CurateClosedTicket(ctx context.Context, ticketID string) error 
 		return err
 	}
 	if tk.Status != domain.TicketStatusClosed || tk.Kind == "quick" ||
-		tk.Resolution == "invalid" || tk.Resolution == "waiting_info_timeout" {
+		tk.Resolution == "invalid" || tk.Resolution == "waiting_info_timeout" || tk.Resolution == "unresolved" || tk.Resolution == "duplicate" {
 		return nil
 	}
 

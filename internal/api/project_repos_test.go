@@ -37,7 +37,11 @@ func TestProjectRepos_CRUDAndSecretProtection(t *testing.T) {
 
 	_, adminTok, _ := authSvc.Login(ctx, "admin", "admin-pass-1234")
 	_, devTok, _ := authSvc.Login(ctx, "dev1", "dev-pass-12345")
-	handler := NewServer(config.Default(), st, authSvc, nil, nil, nil, slog.Default()).Router()
+	cfg := config.Default()
+	cfg.Storage.DataDir = t.TempDir()
+	s := NewServer(cfg, st, authSvc, nil, nil, nil, slog.Default())
+	s.repos = nil // Repository synchronization is exercised through the wiring test with a local Git repo.
+	handler := s.Router()
 
 	doReq := func(method, path, token, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, strings.NewReader(body))

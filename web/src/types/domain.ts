@@ -452,6 +452,7 @@ export interface AgentRuntimeNode {
   run_status?: string;
   model?: string;
   tokens_in?: number;
+  cached_tokens_in?: number;
   tokens_out?: number;
   calls?: number;
   started_at?: string;
@@ -461,6 +462,7 @@ export interface AgentRuntimeNode {
 export interface ModelUsageTotals {
   calls: number;
   tokens_in: number;
+  cached_tokens_in?: number;
   tokens_out: number;
 }
 
@@ -468,13 +470,26 @@ export interface ModelUsageRow {
   key: string;
   calls: number;
   tokens_in: number;
+  cached_tokens_in?: number;
   tokens_out: number;
+}
+
+export interface ModelUsageBucket {
+  start: string;
+  calls: number;
+  tokens_in: number;
+  cached_tokens_in?: number;
+  tokens_out: number;
+  models?: ModelUsageRow[];
 }
 
 export interface ModelUsageReport {
   totals: ModelUsageTotals;
   models: ModelUsageRow[];
   roles?: ModelUsageRow[];
+  days?: ModelUsageBucket[];
+  weeks?: ModelUsageBucket[];
+  months?: ModelUsageBucket[];
 }
 
 export interface ProjectAgentRuntime {

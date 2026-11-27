@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,9 +32,13 @@ type Config struct {
 type Service struct {
 	dataDir string
 	mu      sync.Mutex
+	fetchMu sync.Mutex
 }
 
 func NewService(dataDir string) *Service {
+	if abs, err := filepath.Abs(dataDir); err == nil {
+		dataDir = abs
+	}
 	return &Service{dataDir: dataDir}
 }
 
@@ -52,36 +57,83 @@ func (s *Service) worktreePath(ticketNumber, repoName string) string {
 
 // SyncMirror clones a bare mirror if missing or fetches latest refs with prune.
 func (s *Service) SyncMirror(ctx context.Context, projectKey string, cfg Config) (string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.fetchMu.Lock()
+	defer s.fetchMu.Unlock()
 
 	mirror := s.mirrorPath(projectKey, cfg.Name)
+	cfg.URL = mirrorRemote(cfg.URL)
 	if err := os.MkdirAll(filepath.Dir(mirror), 0o755); err != nil {
 		return "", err
 	}
 	env := gitAuthEnv(cfg)
 	if _, err := os.Stat(mirror); os.IsNotExist(err) {
-		if _, err := runGitWithEnv(ctx, "", env, "clone", "--mirror", cfg.URL, mirror); err != nil {
-			return "", fmt.Errorf("clone mirror %s: %w", cfg.Name, err)
-		}
-	} else {
-		if _, err := runGitWithEnv(ctx, mirror, env, "fetch", "--prune"); err != nil {
-			return "", fmt.Errorf("fetch mirror %s: %w", cfg.Name, err)
-		}
-	}
-	branch := cfg.ProdBranch
-	if branch == "" {
-		branch = "main"
-	}
-	sha, err := runGit(ctx, mirror, "rev-parse", "refs/heads/"+branch)
-	if err != nil {
-		// Fallback to HEAD if branch name differs
-		sha, err = runGit(ctx, mirror, "rev-parse", "HEAD")
+		staging, err := os.MkdirTemp(filepath.Dir(mirror), ".mirror-")
 		if err != nil {
 			return "", err
 		}
+		defer os.RemoveAll(staging)
+		if _, err := runGitWithEnv(ctx, "", env, "clone", "--mirror", "--", cfg.URL, staging); err != nil {
+			return "", fmt.Errorf("clone mirror %s: %s", cfg.Name, redactGitError(err, cfg))
+		}
+		if err := os.Rename(staging, mirror); err != nil {
+			return "", err
+		}
+	} else if err != nil {
+		return "", err
+	} else {
+		// Mirror remote branches directly, including non-fast-forward updates, without pruning local snapshot refs.
+		if _, err := runGitWithEnv(ctx, mirror, env, "fetch", "--atomic", "--prune", "--", cfg.URL,
+			"+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*"); err != nil {
+			return "", fmt.Errorf("fetch mirror %s: %s", cfg.Name, redactGitError(err, cfg))
+		}
+		if _, err := runGit(ctx, mirror, "remote", "set-url", "origin", cfg.URL); err != nil {
+			return "", fmt.Errorf("update mirror remote %s: %s", cfg.Name, redactGitError(err, cfg))
+		}
 	}
-	return strings.TrimSpace(sha), nil
+	return mirrorCommit(ctx, mirror, cfg.ProdBranch)
+}
+
+func redactGitError(err error, cfg Config) string {
+	msg := strings.ReplaceAll(err.Error(), cfg.URL, "[remote]")
+	if cfg.Secret != "" {
+		msg = strings.ReplaceAll(msg, cfg.Secret, "[redacted]")
+	}
+	return msg
+}
+
+func mirrorRemote(remote string) string {
+	if !strings.ContainsAny(remote, ":@") && !filepath.IsAbs(remote) {
+		if abs, err := filepath.Abs(remote); err == nil {
+			return abs
+		}
+	}
+	return remote
+}
+
+func mirrorCommit(ctx context.Context, mirror, branch string) (string, error) {
+	if branch == "" {
+		branch = "main"
+	}
+	out, err := runGit(ctx, mirror, "rev-parse", "--verify", "refs/heads/"+branch+"^{commit}")
+	return strings.TrimSpace(out), err
+}
+
+// Snapshot uses the last synchronized branch and keeps its commit reachable after a force-push.
+func (s *Service) Snapshot(ctx context.Context, projectKey string, cfg Config) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	mirror := s.mirrorPath(projectKey, cfg.Name)
+	remote, err := runGit(ctx, mirror, "config", "--get", "remote.origin.url")
+	if err != nil || strings.TrimSpace(remote) != mirrorRemote(cfg.URL) {
+		return "", fmt.Errorf("mirror for %s is not synchronized with the configured remote", cfg.Name)
+	}
+	sha, err := mirrorCommit(ctx, mirror, cfg.ProdBranch)
+	if err != nil {
+		return "", err
+	}
+	_, err = runGit(ctx, mirror, "update-ref", "refs/mendora/snapshots/"+sha, sha)
+	return sha, err
 }
 
 // CreateWorktree checks out a detached read-only worktree pinned to the ticket's snapshot commit.
@@ -91,8 +143,17 @@ func (s *Service) CreateWorktree(ctx context.Context, projectKey, ticketNumber, 
 
 	mirror := s.mirrorPath(projectKey, repoName)
 	wt := s.worktreePath(ticketNumber, repoName)
-	if _, err := os.Stat(wt); err == nil {
+	if info, err := os.Lstat(wt); err == nil {
+		if !info.IsDir() {
+			return "", fmt.Errorf("existing worktree path is not a directory: %s", wt)
+		}
+		head, verifyErr := runGit(ctx, wt, "rev-parse", "--verify", "HEAD")
+		if verifyErr != nil || strings.TrimSpace(head) != commitSHA {
+			return "", fmt.Errorf("existing worktree %s does not match snapshot %s", wt, commitSHA)
+		}
 		return wt, nil
+	} else if !os.IsNotExist(err) {
+		return "", err
 	}
 	if err := os.MkdirAll(filepath.Dir(wt), 0o755); err != nil {
 		return "", err
@@ -117,7 +178,21 @@ func (s *Service) ReadGuideFile(worktreePath, guidePath string) string {
 	if guidePath == "" {
 		guidePath = "AGENTS.md"
 	}
-	b, err := os.ReadFile(filepath.Join(worktreePath, guidePath))
+	root, err := os.OpenRoot(worktreePath)
+	if err != nil {
+		return ""
+	}
+	defer root.Close()
+	info, err := root.Stat(guidePath)
+	if err != nil || !info.Mode().IsRegular() {
+		return ""
+	}
+	f, err := root.Open(guidePath)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, 16<<10))
 	if err != nil {
 		return ""
 	}

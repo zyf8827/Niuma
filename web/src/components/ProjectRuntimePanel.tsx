@@ -384,10 +384,22 @@ function RuntimeCard({
             }}
           >
             {showUsage ? (
-              <span>
-                Token 输入 {formatTokens(node.tokens_in ?? 0)} / 输出 {formatTokens(node.tokens_out ?? 0)}
-                {node.calls ? ` · ${formatTokens(node.calls)} 次` : ''}
-              </span>
+              <Tooltip
+                title={
+                  node.cached_tokens_in && node.tokens_in
+                    ? `输入 ${formatTokens(node.tokens_in)}（缓存命中 ${formatTokens(node.cached_tokens_in)} · ${Math.min(100, (node.cached_tokens_in / node.tokens_in) * 100).toFixed(1).replace(/\.0$/, '')}%） / 输出 ${formatTokens(node.tokens_out ?? 0)}${node.calls ? ` · ${formatTokens(node.calls)} 次调用` : ''}`
+                    : undefined
+                }
+              >
+                <span>
+                  Token 输入 {formatTokens(node.tokens_in ?? 0)}
+                  {node.cached_tokens_in && node.tokens_in
+                    ? `（缓存 ${Math.min(100, (node.cached_tokens_in / node.tokens_in) * 100).toFixed(0)}%）`
+                    : ''}{' '}
+                  / 输出 {formatTokens(node.tokens_out ?? 0)}
+                  {node.calls ? ` · ${formatTokens(node.calls)} 次` : ''}
+                </span>
+              </Tooltip>
             ) : (
               <span />
             )}

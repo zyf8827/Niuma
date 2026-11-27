@@ -133,10 +133,10 @@ export const api = {
     request<Ticket>(`/api/v1/projects/${projectId}/tickets`, { method: 'POST', body: JSON.stringify(body) }),
   getTicket: (id: string) => request<Ticket>(`/api/v1/tickets/${id}`),
   listTicketTimeline: (id: string) => request<{ items: TicketEvent[] }>(`/api/v1/tickets/${id}/timeline`),
-  ticketAction: (id: string, action: string, reason?: string) =>
+  ticketAction: (id: string, action: string, reason?: string, outcome?: { resolution: string; human_conclusion_md?: string }) =>
     request<Ticket>(`/api/v1/tickets/${id}/actions`, {
       method: 'POST',
-      body: JSON.stringify({ action, reason }),
+      body: JSON.stringify({ action, reason, ...outcome }),
     }),
   submitTechAssist: (id: string, contentMD: string, files: File[]) => {
     const fd = new FormData();

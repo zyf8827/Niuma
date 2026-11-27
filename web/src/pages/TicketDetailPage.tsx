@@ -20,6 +20,7 @@ import {
   Input,
   Modal,
   Row,
+  Select,
   Space,
   Tabs,
   Tag,
@@ -32,6 +33,7 @@ import type { UploadFile } from 'antd/es/upload/interface';
 import { useEffect, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { api } from '../api/client';
+import { AgentExecutionRecords } from '../components/AgentExecutionRecords';
 import { CodeEditor } from '../components/CodeEditor';
 import { ModelUsagePanel } from '../components/ModelUsagePanel';
 import { HandlingModeTag, IssueKindTag, PriorityTag, TicketStatusTag, priorityLevel } from '../components/TicketBadges';
@@ -43,6 +45,10 @@ function formatFileSize(size: number): string {
   return `${(size / 1024 / 1024).toFixed(1)} MB`;
 }
 
+function attachmentDisplayName(name: string): string {
+  return name.replace(/^file_[0-9A-Z]{26}_/, '');
+}
+
 const timelineEventMeta: Record<string, { label: string; color: string }> = {
   im_message: { label: 'IM 消息', color: 'blue' },
   status_changed: { label: '状态变更', color: 'geekblue' },
@@ -50,7 +56,7 @@ const timelineEventMeta: Record<string, { label: string; color: string }> = {
   agent_report: { label: 'Agent 回复', color: 'purple' },
   summary_updated: { label: '摘要更新', color: 'default' },
   tech_assist_requested: { label: '请求技术协助', color: 'orange' },
-  tech_assist_replied: { label: '技术协助回复', color: 'green' },
+  tech_assist_replied: { label: '协作补充', color: 'green' },
   conclusion_set: { label: '结论更新', color: 'green' },
   human_relay_sent: { label: '人工代发回复', color: 'magenta' },
   issue_fixed: { label: '已标记修复', color: 'green' },
@@ -58,6 +64,7 @@ const timelineEventMeta: Record<string, { label: string; color: string }> = {
   notification_sent: { label: '通知已发送', color: 'default' },
   agent_budget_exhausted: { label: 'Agent 预算耗尽', color: 'red' },
   agent_run_unavailable: { label: 'Agent 暂不可用', color: 'red' },
+  agent_outcome_missing: { label: '智能体未提交结论', color: 'orange' },
 };
 
 const statusLabelMap: Record<string, string> = {
@@ -69,6 +76,22 @@ const statusLabelMap: Record<string, string> = {
   escalated: '已转人工',
   human_handling: '人工处理中',
   closed: '已关闭',
+};
+
+const closeOutcomes = [
+  { value: 'resolved', label: '已解决' },
+  { value: 'unresolved', label: '未解决' },
+  { value: 'duplicate', label: '重复工单' },
+  { value: 'invalid', label: '无需处理' },
+];
+
+const resolutionLabels: Record<string, string> = {
+  ...Object.fromEntries(closeOutcomes.map(({ value, label }) => [value, label])),
+  fixed: '已修复',
+  manual: '人工关闭',
+  reporter_confirmed: '提问人已确认解决',
+  auto_closed: '已答复后自动归档',
+  waiting_info_timeout: '未解决 · 等待补充超时',
 };
 
 const statusReasonMap: Record<string, string> = {
@@ -98,6 +121,13 @@ function summarizeTimelinePayload(type: string, raw: unknown): string | null {
     const toLabel = statusLabelMap[p.to] ?? p.to;
     const rawReason = typeof p.reason === 'string' ? p.reason : '';
     const reasonLabel = rawReason ? (statusReasonMap[rawReason] ?? rawReason) : '';
+    if (p.action === 'return_to_ai' && p.human_collaboration && typeof p.human_collaboration === 'object') {
+      const materials = p.human_collaboration as { posts?: number; attachments?: number };
+      return `智能体继续处理 · 人工期间补充 ${materials.posts ?? 0} 条，附件 ${materials.attachments ?? 0} 个`;
+    }
+    if (p.action === 'close' && typeof p.resolution === 'string') {
+      return `已关闭 · ${resolutionLabels[p.resolution] ?? p.resolution}`;
+    }
     return `状态变更为 ${toLabel}${reasonLabel ? ` · ${reasonLabel}` : ''}`;
   }
   if (type === 'im_message' && typeof p.text === 'string') {
@@ -110,7 +140,12 @@ function summarizeTimelinePayload(type: string, raw: unknown): string | null {
   if (type === 'tech_assist_requested' && Array.isArray(p.questions) && p.questions.length > 0) {
     return String(p.questions[0]);
   }
-  if (type === 'agent_budget_exhausted' && typeof p.message === 'string') {
+  if (type === 'tech_assist_replied') {
+    const text = typeof p.content_md === 'string' ? p.content_md.trim() : '';
+    const fileCount = Array.isArray(p.files) ? p.files.length : 0;
+    return text || (fileCount > 0 ? `补充了 ${fileCount} 个附件` : null);
+  }
+  if ((type === 'agent_budget_exhausted' || type === 'agent_outcome_missing') && typeof p.message === 'string') {
     return p.message;
   }
   return null;
@@ -124,6 +159,8 @@ export function TicketDetailPage() {
   const [assistText, setAssistText] = useState('');
   const [assistFiles, setAssistFiles] = useState<UploadFile[]>([]);
   const [textPreviewName, setTextPreviewName] = useState('');
+  const [outcomeDialog, setOutcomeDialog] = useState<'close' | 'edit'>();
+  const [outcomeForm] = Form.useForm<{ resolution: string; human_conclusion_md?: string }>();
   const [fixModalOpen, setFixModalOpen] = useState(false);
   const [fixForm] = Form.useForm();
   const [relayModalOpen, setRelayModalOpen] = useState(false);
@@ -158,17 +195,19 @@ export function TicketDetailPage() {
 
   const latestRun = runs?.items?.[0];
   const latestRunId = latestRun?.id ?? '';
-  const { data: runEvents } = useQuery({
-    queryKey: ['agent-events', latestRunId],
-    queryFn: () => api.listAgentEvents(latestRunId),
-    enabled: !!latestRunId,
+  const [selectedRunId, setSelectedRunId] = useState('');
+  const activeRunId = selectedRunId && runs?.items?.some((r) => r.id === selectedRunId) ? selectedRunId : latestRunId;
+  const { data: runEvents, isLoading: runEventsLoading } = useQuery({
+    queryKey: ['agent-events', activeRunId],
+    queryFn: () => api.listAgentEvents(activeRunId),
+    enabled: !!activeRunId,
   });
   const [liveEvents, setLiveEvents] = useState<AgentEvent[]>([]);
 
   useEffect(() => {
     setLiveEvents([]);
-    if (!latestRunId || latestRun?.status !== 'running') return;
-    const es = new EventSource(`/api/v1/agent-runs/${latestRunId}/stream`, { withCredentials: true });
+    if (!activeRunId || activeRunId !== latestRunId || latestRun?.status !== 'running') return;
+    const es = new EventSource(`/api/v1/agent-runs/${activeRunId}/stream`, { withCredentials: true });
     function onEvent(e: MessageEvent<string>) {
       try {
         const parsed = JSON.parse(e.data) as AgentEvent;
@@ -181,9 +220,9 @@ export function TicketDetailPage() {
       es.addEventListener(type, onEvent as EventListener);
     }
     return () => es.close();
-  }, [latestRunId, latestRun?.status]);
+  }, [activeRunId, latestRunId, latestRun?.status]);
 
-  const displayedEvents = liveEvents.length > 0 ? liveEvents : (runEvents?.items ?? []);
+  const displayedEvents = activeRunId === latestRunId && liveEvents.length > 0 ? liveEvents : (runEvents?.items ?? []);
 
   const refreshAll = () => {
     qc.invalidateQueries({ queryKey: ['ticket', id] });
@@ -196,9 +235,24 @@ export function TicketDetailPage() {
   };
 
   const actionMut = useMutation({
-    mutationFn: ({ action, reason }: { action: string; reason?: string }) => api.ticketAction(id, action, reason),
-    onSuccess: () => {
-      message.success('工单状态已更新');
+    mutationFn: ({ action, reason, outcome }: {
+      action: string; reason?: string; outcome?: { resolution: string; human_conclusion_md?: string };
+    }) => api.ticketAction(id, action, reason, outcome),
+    onSuccess: (updated, variables) => {
+      qc.setQueryData(['ticket', id], updated);
+      if (variables.action === 'close') setOutcomeDialog(undefined);
+      message.success(variables.action === 'return_to_ai' ? '已交回智能体继续处理' : '工单状态已更新');
+      refreshAll();
+    },
+    onError: (e: Error) => message.error(e.message),
+  });
+
+  const outcomeMut = useMutation({
+    mutationFn: (content: string) => api.saveHumanConclusion(id, content),
+    onSuccess: (updated) => {
+      qc.setQueryData(['ticket', id], updated);
+      setOutcomeDialog(undefined);
+      message.success('已保存人工结论');
       refreshAll();
     },
     onError: (e: Error) => message.error(e.message),
@@ -206,10 +260,11 @@ export function TicketDetailPage() {
 
   const assistMut = useMutation({
     mutationFn: () => {
-      const rawFiles: File[] = assistFiles.flatMap((f) => (f.originFileObj ? [f.originFileObj as File] : []));
+      const rawFiles: File[] = assistFiles.flatMap<File>((f) => f.originFileObj ? [f.originFileObj] : f instanceof File ? [f] : []);
       return api.submitTechAssist(id, assistText, rawFiles);
     },
     onSuccess: (res) => {
+      qc.setQueryData(['ticket', id], res.ticket);
       message.success(res.message);
       setAssistText('');
       setAssistFiles([]);
@@ -243,6 +298,15 @@ export function TicketDetailPage() {
 
   if (!ticket) return <Card loading />;
 
+  const aiConclusion = ticket.ai_conclusion;
+  const hasAIConclusion = Boolean(aiConclusion?.evidence?.length && (aiConclusion.summary?.trim() || aiConclusion.user_advice?.trim()));
+  const outcomeLabel = ticket.resolution ? (resolutionLabels[ticket.resolution] ?? ticket.resolution)
+    : ticket.status === 'confirmed_issue' ? '已确认问题，待修复' : '';
+  const showOutcomeDialog = (mode: 'close' | 'edit') => {
+    outcomeForm.setFieldsValue({ resolution: undefined, human_conclusion_md: ticket.human_conclusion_md ?? '' });
+    setOutcomeDialog(mode);
+  };
+
   const sourceTag =
     ticket.source_channel === 'dingtalk' || (!!ticket.conversation_id && ticket.source_channel !== 'web') ? (
       ticket.conversation_type === 'direct' ? (
@@ -258,6 +322,8 @@ export function TicketDetailPage() {
   const assistFilesItems = assistFileList?.items ?? [];
   const runItems = runs?.items ?? [];
   const fileCount = assistFilesItems.length;
+  const collaborationPosts = timelineItems.filter((event) => event.type === 'tech_assist_replied');
+  const canReturnToAgent = ticket.handling_mode === 'human' && (ticket.status === 'human_handling' || ticket.status === 'escalated');
 
   let latestWaitingInfo: { why?: string; questions: string[] } | null = null;
   for (let i = timelineItems.length - 1; i >= 0; i--) {
@@ -319,8 +385,19 @@ export function TicketDetailPage() {
                 转为人工处理
               </Button>
             )}
+            {canReturnToAgent && (
+              <Button
+                type="primary"
+                icon={<RobotOutlined />}
+                loading={actionMut.isPending}
+                disabled={assistMut.isPending}
+                onClick={() => actionMut.mutate({ action: 'return_to_ai' })}
+              >
+                智能体继续处理
+              </Button>
+            )}
             {(ticket.status === 'confirmed_issue' || ticket.status === 'human_handling') && (
-              <Button type="primary" icon={<CheckCircleOutlined />} onClick={() => setFixModalOpen(true)}>
+              <Button type={canReturnToAgent ? 'default' : 'primary'} icon={<CheckCircleOutlined />} onClick={() => setFixModalOpen(true)}>
                 标记已修复
               </Button>
             )}
@@ -330,7 +407,7 @@ export function TicketDetailPage() {
               </Button>
             )}
             {ticket.status !== 'closed' ? (
-              <Button onClick={() => actionMut.mutate({ action: 'close' })}>关闭工单</Button>
+              <Button onClick={() => showOutcomeDialog('close')}>关闭工单</Button>
             ) : (
               <Button onClick={() => actionMut.mutate({ action: 'reopen' })}>重开工单</Button>
             )}
@@ -341,13 +418,36 @@ export function TicketDetailPage() {
         </div>
       </Card>
 
-      {ticket.handling_mode === 'human' && (
-        <Alert type="warning" showIcon message="当前工单由人工处理，自动回复已停止。之后的新消息仍会记录在时间线中。" />
+      {canReturnToAgent && (
+        <Alert type="warning" showIcon message="当前工单由人工处理。协作补充会在恢复智能体处理时一并交给智能体。" />
       )}
 
       <Row gutter={[16, 16]} align="top">
         <Col xs={24} xl={16}>
           <Space direction="vertical" size={16} style={{ width: '100%' }}>
+            <Card title="处理结果" extra={
+              <Button type="link" onClick={() => showOutcomeDialog('edit')}>
+                {ticket.human_conclusion_md ? '编辑人工结论' : '填写人工结论'}
+              </Button>
+            }>
+              <Space direction="vertical" size={8} style={{ width: '100%' }}>
+                {outcomeLabel && <Typography.Text strong>{outcomeLabel}</Typography.Text>}
+                {ticket.fixed_version && <Typography.Text>修复版本 {ticket.fixed_version}</Typography.Text>}
+                {ticket.human_conclusion_md?.trim() ? (
+                  <Typography.Paragraph style={{ margin: 0, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+                    {ticket.human_conclusion_md}
+                  </Typography.Paragraph>
+                ) : (aiConclusion?.summary?.trim() || aiConclusion?.user_advice?.trim()) ? (
+                  <Typography.Paragraph style={{ margin: 0, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+                    {aiConclusion.summary?.trim() || aiConclusion.user_advice}
+                  </Typography.Paragraph>
+                ) : !ticket.fixed_version && ticket.resolution !== 'waiting_info_timeout' && (
+                  <Typography.Text type="secondary">
+                    {ticket.status === 'closed' ? '这张工单关闭时未记录结论。' : '暂无处理结论。'}
+                  </Typography.Text>
+                )}
+              </Space>
+            </Card>
             {ticket.status === 'waiting_info' && latestWaitingInfo && (
               <Card title="待补充信息">
                 <Alert
@@ -417,7 +517,7 @@ export function TicketDetailPage() {
                     label: `协作与附件${fileCount > 0 ? ` (${fileCount})` : ''}`,
                     children: (
                       <Space direction="vertical" size={16} style={{ width: '100%' }}>
-                        {ticket.handling_mode === 'ai' && ticket.status !== 'closed' && (
+                        {ticket.status !== 'closed' && (
                           <div>
                             {ticket.tech_assist_prompt && (
                               <Alert
@@ -428,10 +528,12 @@ export function TicketDetailPage() {
                                 style={{ marginBottom: 12 }}
                               />
                             )}
-                            <CodeEditor
+                            <Input.TextArea
+                              aria-label="补充说明"
                               value={assistText}
-                              onChange={setAssistText}
-                              placeholder="补充说明、排查结论或配置，仅内部可见"
+                              onChange={(event) => setAssistText(event.target.value)}
+                              autoSize={{ minRows: 3, maxRows: 10 }}
+                              placeholder="补充现象、排查进展或日志说明"
                             />
                             <div
                               style={{
@@ -455,17 +557,51 @@ export function TicketDetailPage() {
                                 type="primary"
                                 icon={<SendOutlined />}
                                 loading={assistMut.isPending}
+                                disabled={actionMut.isPending || (!assistText.trim() && assistFiles.length === 0)}
                                 onClick={() => assistMut.mutate()}
                               >
-                                提交并继续排查
+                                {ticket.handling_mode === 'human' ? '提交补充' : '提交并通知智能体'}
                               </Button>
                             </div>
                           </div>
                         )}
 
+                        {collaborationPosts.length > 0 && (
+                          <Space direction="vertical" size={8} style={{ width: '100%' }}>
+                            {[...collaborationPosts].reverse().map((event) => {
+                              const payload = event.payload as { user_name?: string; content_md?: string; files?: string[] } | undefined;
+                              return (
+                                <Card key={event.id} size="small">
+                                  <Space direction="vertical" size={6} style={{ width: '100%' }}>
+                                    <Space wrap>
+                                      <Typography.Text strong>{payload?.user_name || event.actor.replace(/^human:/, '')}</Typography.Text>
+                                      <Typography.Text type="secondary">{formatTimelineTime(event.created_at)}</Typography.Text>
+                                    </Space>
+                                    {payload?.content_md?.trim() && (
+                                      <Typography.Text style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+                                        {payload.content_md}
+                                      </Typography.Text>
+                                    )}
+                                    {!!payload?.files?.length && (
+                                      <Space wrap>
+                                        {payload.files.map((name, index) => (
+                                          <Button key={`${name}-${index}`} size="small" icon={<DownloadOutlined />}
+                                            href={api.techAssistFileURL(id, name)} download={attachmentDisplayName(name)}>
+                                            {attachmentDisplayName(name)}
+                                          </Button>
+                                        ))}
+                                      </Space>
+                                    )}
+                                  </Space>
+                                </Card>
+                              );
+                            })}
+                          </Space>
+                        )}
+
                         <div>
                           <Typography.Text strong style={{ display: 'block', marginBottom: 8 }}>
-                            工单附件（群聊与技术协助）
+                            工单附件
                           </Typography.Text>
                           {assistFileError instanceof Error ? (
                             <Typography.Text type="danger">{assistFileError.message}</Typography.Text>
@@ -486,7 +622,7 @@ export function TicketDetailPage() {
                                   }}
                                 >
                                   <Space wrap>
-                                    <Typography.Text style={{ wordBreak: 'break-all' }}>{file.name}</Typography.Text>
+                                    <Typography.Text style={{ wordBreak: 'break-all' }}>{attachmentDisplayName(file.name)}</Typography.Text>
                                     <Typography.Text type="secondary">{formatFileSize(file.size)}</Typography.Text>
                                     {file.preview === 'text' && (
                                       <Button
@@ -594,41 +730,15 @@ export function TicketDetailPage() {
                         <span>执行记录 ({runItems.length})</span>
                       </Space>
                     ),
-                    children:
-                      runItems.length === 0 ? (
-                        <Typography.Text type="secondary">暂无 Agent 执行记录</Typography.Text>
-                      ) : (
-                        <Space direction="vertical" size={12} style={{ width: '100%' }}>
-                          {runItems.map((r) => (
-                            <div
-                              key={r.id}
-                              style={{
-                                padding: '10px 12px',
-                                background: 'var(--mendora-surface-subtle)',
-                                border: '1px solid var(--mendora-border)',
-                                borderRadius: 8,
-                              }}
-                            >
-                              <Space wrap>
-                                <Tag color="blue">{r.role}</Tag>
-                                <Typography.Text code>{r.model}</Typography.Text>
-                                <Tag>{r.status}</Tag>
-                                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                                  Tokens: {r.tokens_in} / {r.tokens_out}
-                                </Typography.Text>
-                              </Space>
-                            </div>
-                          ))}
-                          {displayedEvents.map((ev) => (
-                            <div key={ev.id} style={{ borderLeft: '3px solid #4f46e5', paddingLeft: 10 }}>
-                              <Typography.Text strong style={{ fontSize: 12 }}>
-                                #{ev.seq} {ev.type}
-                              </Typography.Text>
-                              <pre className="mendora-json-pre">{JSON.stringify(ev.payload, null, 2)}</pre>
-                            </div>
-                          ))}
-                        </Space>
-                      ),
+                    children: (
+                      <AgentExecutionRecords
+                        runs={runItems}
+                        selectedRunId={activeRunId}
+                        onSelectRun={setSelectedRunId}
+                        events={displayedEvents}
+                        loading={runEventsLoading}
+                      />
+                    ),
                   },
                 ]}
               />
@@ -692,6 +802,45 @@ export function TicketDetailPage() {
           </Space>
         </Col>
       </Row>
+
+      <Modal
+        title={outcomeDialog === 'close' ? '记录处理结果并关闭' : '人工结论'}
+        open={!!outcomeDialog}
+        forceRender
+        onCancel={() => setOutcomeDialog(undefined)}
+        onOk={() => outcomeForm.submit()}
+        okText={outcomeDialog === 'close' ? '保存并关闭' : '保存结论'}
+        confirmLoading={actionMut.isPending || outcomeMut.isPending}
+      >
+        <Form form={outcomeForm} layout="vertical" preserve={false} onFinish={(outcome) => {
+          if (outcomeDialog === 'close') {
+            actionMut.mutate({ action: 'close', outcome });
+          } else {
+            outcomeMut.mutate(outcome.human_conclusion_md ?? '');
+          }
+        }}>
+          {outcomeDialog === 'close' && (
+            <Form.Item name="resolution" label="处理结果" rules={[{ required: true, message: '请选择处理结果' }]}>
+              <Select options={closeOutcomes} placeholder="请选择处理结果" />
+            </Form.Item>
+          )}
+          <Form.Item name="human_conclusion_md" label="处理结论" dependencies={['resolution']} rules={[
+            ({ getFieldValue }) => ({
+              validator: (_, value?: string) => {
+                if (value?.trim() || (outcomeDialog === 'close' && getFieldValue('resolution') === 'resolved' && hasAIConclusion)) {
+                  return Promise.resolve();
+                }
+                return Promise.reject(new Error('请填写处理结论，说明结果和原因'));
+              },
+            }),
+          ]}>
+            <Input.TextArea rows={4} placeholder="记录怎么处理、验证结果，或未解决的原因" />
+          </Form.Item>
+          {outcomeDialog === 'close' && hasAIConclusion && (
+            <Typography.Text type="secondary">选择已解决时，可以沿用已有的 AI 结论。</Typography.Text>
+          )}
+        </Form>
+      </Modal>
 
       <Modal
         title="标记已修复"

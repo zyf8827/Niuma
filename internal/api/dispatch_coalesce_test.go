@@ -1,7 +1,10 @@
 package api
 
 import (
+	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -41,6 +44,7 @@ func TestDispatcherCoalesce_BurstCreatesOneTicket(t *testing.T) {
 	sys := config.Default()
 	sys.Storage.DataDir = t.TempDir()
 	configureMockDispatcherLLM(t, sys)
+	webhook := coalesceWebhook(t)
 	s := NewServer(sys, st, auth.NewService(st), memory.NewManager(sys.Storage.DataDir), nil, nil, slog.Default())
 
 	msg := func(id, text string, mention bool) channel.InboundMessage {
@@ -50,11 +54,11 @@ func TestDispatcherCoalesce_BurstCreatesOneTicket(t *testing.T) {
 			SentAt: time.Now().UTC(), Kind: "text", Text: text, MentionsBot: mention,
 		}
 	}
-	action1, _, err := s.ProcessDingTalkMessage(ctx, prj.ID, msg("m1", "登录页面打不开", true), "")
+	action1, _, err := s.ProcessDingTalkMessage(ctx, prj.ID, msg("m1", "登录页面打不开", true), webhook)
 	if err != nil || action1 != "coalesced" {
 		t.Fatalf("first action=%q err=%v", action1, err)
 	}
-	action2, _, err := s.ProcessDingTalkMessage(ctx, prj.ID, msg("m2", "刷新后仍是 500", true), "")
+	action2, _, err := s.ProcessDingTalkMessage(ctx, prj.ID, msg("m2", "刷新后仍是 500", true), webhook)
 	if err != nil || action2 != "coalesced" {
 		t.Fatalf("second action=%q err=%v", action2, err)
 	}
@@ -69,7 +73,7 @@ func TestDispatcherCoalesce_BurstCreatesOneTicket(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(items) > 0 {
+		if len(items) > 0 && !coalesceDispatcherRunning(s, prj.ID, "cid_burst") {
 			break
 		}
 		time.Sleep(30 * time.Millisecond)
@@ -103,6 +107,7 @@ func TestDispatcherCoalesce_ChatterExtendsQuietWait(t *testing.T) {
 	sys := config.Default()
 	sys.Storage.DataDir = t.TempDir()
 	configureMockDispatcherLLM(t, sys)
+	webhook := coalesceWebhook(t)
 	s := NewServer(sys, st, auth.NewService(st), memory.NewManager(sys.Storage.DataDir), nil, nil, slog.Default())
 
 	mention := channel.InboundMessage{
@@ -110,7 +115,7 @@ func TestDispatcherCoalesce_ChatterExtendsQuietWait(t *testing.T) {
 		PlatformMsgID: "m1", SenderID: "staff_1", SenderName: "张三",
 		SentAt: time.Now().UTC(), Kind: "text", Text: "导出失败", MentionsBot: true,
 	}
-	if action, _, err := s.ProcessDingTalkMessage(ctx, prj.ID, mention, ""); err != nil || action != "coalesced" {
+	if action, _, err := s.ProcessDingTalkMessage(ctx, prj.ID, mention, webhook); err != nil || action != "coalesced" {
 		t.Fatalf("mention action=%q err=%v", action, err)
 	}
 	time.Sleep(700 * time.Millisecond)
@@ -119,7 +124,7 @@ func TestDispatcherCoalesce_ChatterExtendsQuietWait(t *testing.T) {
 	chatter.MentionsBot = false
 	chatter.Text = "我补一句，点导出就转圈"
 	chatter.SentAt = time.Now().UTC()
-	if action, _, err := s.ProcessDingTalkMessage(ctx, prj.ID, chatter, ""); err != nil || action != "stored" {
+	if action, _, err := s.ProcessDingTalkMessage(ctx, prj.ID, chatter, webhook); err != nil || action != "stored" {
 		t.Fatalf("chatter action=%q err=%v", action, err)
 	}
 	items, err := st.ListTickets(ctx, store.TicketFilter{ProjectID: prj.ID})
@@ -135,10 +140,28 @@ func TestDispatcherCoalesce_ChatterExtendsQuietWait(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(items) == 1 {
+		if len(items) == 1 && !coalesceDispatcherRunning(s, prj.ID, "cid_chat") {
 			return
 		}
 		time.Sleep(30 * time.Millisecond)
 	}
 	t.Fatalf("expected one ticket after the extended quiet gap, got %d", len(items))
+}
+
+func coalesceWebhook(t *testing.T) string {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"errcode":0}`)
+	}))
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
+func coalesceDispatcherRunning(s *Server, projectID, conversationID string) bool {
+	s.dingtalk.mu.Lock()
+	session := s.dingtalk.lookupSessionLocked(projectID, conversationID)
+	s.dingtalk.mu.Unlock()
+	session.burst.mu.Lock()
+	defer session.burst.mu.Unlock()
+	return session.burst.running
 }

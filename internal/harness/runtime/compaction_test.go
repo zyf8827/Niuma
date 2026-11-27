@@ -52,3 +52,27 @@ func TestCompactIfNeeded_TracksFileOpsAndPreservesToolBoundary(t *testing.T) {
 		t.Fatalf("expected <modified-files> tag in summary, got:\n%s", summary)
 	}
 }
+
+func TestRunnerPersistsCompactedResumeHistory(t *testing.T) {
+	history := []llm.Message{
+		{Role: "user", Content: strings.Repeat("old investigation ", 500)},
+		{Role: "assistant", Content: "ready for follow-up"},
+	}
+	var saved []llm.Message
+	result, err := NewRunner(compactStubProvider{}).Run(t.Context(), RunRequest{
+		System:      "current instruction",
+		History:     history,
+		InitialUser: "new evidence",
+		Compaction:  CompactionConfig{MaxContextTokens: 1000, KeepRecentTokens: 100},
+		SaveHistory: func(messages []llm.Message) error {
+			saved = append([]llm.Message(nil), messages...)
+			return nil
+		},
+	})
+	if err != nil || result.Compactions != 1 || len(saved) < 3 {
+		t.Fatalf("expected compacted session, result=%+v len=%d err=%v", result, len(saved), err)
+	}
+	if !strings.Contains(saved[0].Content, "<summary>") || saved[len(saved)-2].Content != "new evidence" {
+		t.Fatalf("expected compacted history and retained follow-up, got %+v", saved)
+	}
+}

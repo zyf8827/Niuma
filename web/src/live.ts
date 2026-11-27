@@ -34,6 +34,7 @@ export function useLiveUpdates() {
       if (change.ticket_id && change.kind !== 'refresh') {
         schedule(['ticket', change.ticket_id]);
         schedule(['ticket-timeline', change.ticket_id]);
+        schedule(['ticket-tech-assist-files', change.ticket_id]);
         schedule(['ticket-runs', change.ticket_id]);
         schedule(['ticket-model-usage', change.ticket_id]);
       } else {

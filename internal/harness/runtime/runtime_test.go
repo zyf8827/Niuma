@@ -60,6 +60,10 @@ func TestValidateConclusion_EvidenceGuard(t *testing.T) {
 	if err := ValidateConclusion(good, env); err != nil {
 		t.Fatalf("expected valid conclusion to pass, got %v", err)
 	}
+	good.Summary = " "
+	if err := ValidateConclusion(good, env); !errors.Is(err, ErrMissingSummary) {
+		t.Fatalf("expected a missing outcome to be rejected, got %v", err)
+	}
 }
 
 type fakeProvider struct {
@@ -172,5 +176,15 @@ func TestRunner_TruncatedLengthAndFollowUpInbox(t *testing.T) {
 	// Step 2: natural stop triggers follow_up inbox -> Step 3 completes
 	if res.Steps != 3 || res.StopReason != "end_turn" {
 		t.Fatalf("expected 3 steps (trunc reject -> end -> follow_up -> end), got %+v", res)
+	}
+}
+
+func TestRunnerRequiresWorkflowOutcome(t *testing.T) {
+	result, err := NewRunner(compactStubProvider{}).Run(t.Context(), RunRequest{
+		InitialUser:        "investigate",
+		RequireYieldPrompt: "use a workflow tool",
+	})
+	if err != nil || result.StopReason != "missing_outcome" || result.Steps != 2 {
+		t.Fatalf("plain text after a reminder must not complete the workflow: %+v %v", result, err)
 	}
 }

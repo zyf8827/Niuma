@@ -108,6 +108,11 @@ func main() {
 	sched.Add("dingtalk_poll", pollInterval, srv.PollDingTalkGroups)
 	sched.Add("ticket_agent", time.Second, srv.DispatchTicketAgents)
 	schedDone := sched.Start(schedCtx)
+	go func() {
+		if err := srv.SyncAllProjectRepos(schedCtx); err != nil && schedCtx.Err() == nil {
+			logger.Warn("initial repo sync failed", "error", err)
+		}
+	}()
 	srv.SetScheduler(sched)
 	srv.StartDingTalkStream(schedCtx)
 

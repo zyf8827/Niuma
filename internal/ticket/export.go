@@ -49,9 +49,12 @@ func ExportZip(ctx context.Context, st store.Store, dataDir, ticketID string, w 
 	fmt.Fprintf(&md, "# %s · %s\n\n", tk.Number, tk.Title)
 	fmt.Fprintf(&md, "- 状态：`%s` | 处理模式：`%s` | 优先级：`%s` | 缺陷类型：`%s`\n", tk.Status, tk.HandlingMode, tk.Priority, tk.IssueKind)
 	fmt.Fprintf(&md, "- 上报人：%s | 认领人：%s | 解决版本：%s\n\n", tk.ReporterName, tk.AssigneeName, tk.FixedVersion)
+	if tk.Resolution != "" {
+		fmt.Fprintf(&md, "- 处理结果：%s\n\n", tk.Resolution)
+	}
 	fmt.Fprintf(&md, "## 摘要\n%s\n\n", tk.Summary)
 	if tk.AIConclusion != nil {
-		fmt.Fprintf(&md, "## AI 结论（非技术视角建议）\n%s\n\n## 技术根因\n%s\n\n", tk.AIConclusion.UserAdvice, tk.AIConclusion.RootCause)
+		fmt.Fprintf(&md, "## AI 结论\n%s\n\n## 给提问人的建议\n%s\n\n## 技术根因\n%s\n\n", tk.AIConclusion.Summary, tk.AIConclusion.UserAdvice, tk.AIConclusion.RootCause)
 	}
 	if tk.HumanConclusionMD != "" {
 		fmt.Fprintf(&md, "## 人工结论\n%s\n", tk.HumanConclusionMD)

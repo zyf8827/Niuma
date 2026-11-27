@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -55,7 +56,8 @@ func (s *Server) handleListProjectRepos(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleCreateProjectRepo(w http.ResponseWriter, r *http.Request) {
 	projectID := chi.URLParam(r, "id")
-	if _, err := s.store.GetProject(r.Context(), projectID); err != nil {
+	prj, err := s.store.GetProject(r.Context(), projectID)
+	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeErr(w, http.StatusNotFound, "项目不存在")
 			return
@@ -71,8 +73,8 @@ func (s *Server) handleCreateProjectRepo(w http.ResponseWriter, r *http.Request)
 	}
 	name := strings.TrimSpace(body.Name)
 	repoURL := strings.TrimSpace(body.URL)
-	if name == "" || repoURL == "" {
-		writeErr(w, http.StatusBadRequest, "仓库名称和 Git 地址为必填项")
+	if !validSinglePathName(name) || repoURL == "" {
+		writeErr(w, http.StatusBadRequest, "请填写有效的仓库名称和 Git 地址")
 		return
 	}
 	authType, ok := validateRepoAuthType(body.AuthType)
@@ -113,6 +115,7 @@ func (s *Server) handleCreateProjectRepo(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusInternalServerError, "无法创建代码仓库")
 		return
 	}
+	go s.syncConfiguredRepo(context.WithoutCancel(r.Context()), prj.Key, projectID, repo.ID)
 	writeJSON(w, http.StatusCreated, repo)
 }
 
@@ -136,8 +139,8 @@ func (s *Server) handleUpdateProjectRepo(w http.ResponseWriter, r *http.Request)
 	}
 	name := strings.TrimSpace(body.Name)
 	repoURL := strings.TrimSpace(body.URL)
-	if name == "" || repoURL == "" {
-		writeErr(w, http.StatusBadRequest, "仓库名称和 Git 地址为必填项")
+	if !validSinglePathName(name) || repoURL == "" {
+		writeErr(w, http.StatusBadRequest, "请填写有效的仓库名称和 Git 地址")
 		return
 	}
 	authType, ok := validateRepoAuthType(body.AuthType)
@@ -176,6 +179,9 @@ func (s *Server) handleUpdateProjectRepo(w http.ResponseWriter, r *http.Request)
 		}
 		writeErr(w, http.StatusInternalServerError, "无法更新代码仓库")
 		return
+	}
+	if prj, err := s.store.GetProject(r.Context(), projectID); err == nil {
+		go s.syncConfiguredRepo(context.WithoutCancel(r.Context()), prj.Key, projectID, repoID)
 	}
 	writeJSON(w, http.StatusOK, existing)
 }

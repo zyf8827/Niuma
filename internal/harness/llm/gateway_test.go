@@ -276,3 +276,49 @@ func TestGateway_SSEStreamingToolCallsAndIdleTimeout(t *testing.T) {
 		t.Fatalf("expected idle timeout not to retry same profile, got %d attempts", attempts)
 	}
 }
+
+func TestGateway_ParsesCachedTokensFromJSONAndSSE(t *testing.T) {
+	// 1. OpenAI/DashScope prompt_tokens_details.cached_tokens in JSON response.
+	openAISrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"model":"qwen-plus","choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1000,"completion_tokens":50,"prompt_tokens_details":{"cached_tokens":768}}}`))
+	}))
+	defer openAISrv.Close()
+
+	// 2. DeepSeek prompt_cache_hit_tokens in SSE response.
+	deepSeekSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"model\":\"deepseek-chat\",\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"done\"},\"finish_reason\":\"stop\"}]}\n\n"))
+		_, _ = w.Write([]byte("data: {\"model\":\"deepseek-chat\",\"choices\":[],\"usage\":{\"prompt_tokens\":2000,\"completion_tokens\":80,\"prompt_cache_hit_tokens\":1600}}\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer deepSeekSrv.Close()
+
+	cfg := config.LLMConfig{
+		Providers: map[string]config.ProviderConfig{
+			"oa": {BaseURL: openAISrv.URL, APIKey: "k1"},
+			"ds": {BaseURL: deepSeekSrv.URL, APIKey: "k2"},
+		},
+		ModelProfiles: map[string]config.ModelProfile{
+			"fast":   {Kind: config.ModelKindLLM, Provider: "oa", Model: "qwen-plus"},
+			"strong": {Kind: config.ModelKindLLM, Provider: "ds", Model: "deepseek-chat"},
+		},
+	}
+	gw := NewGateway(cfg, nil)
+
+	resp1, err := gw.Chat(context.Background(), ChatRequest{ProfileName: "fast", Messages: []Message{{Role: "user", Content: "hi"}}})
+	if err != nil {
+		t.Fatalf("JSON chat failed: %v", err)
+	}
+	if resp1.TokensIn != 1000 || resp1.CachedTokensIn != 768 || resp1.TokensOut != 50 {
+		t.Fatalf("unexpected OpenAI cached usage: %+v", resp1)
+	}
+
+	resp2, err := gw.Chat(context.Background(), ChatRequest{ProfileName: "strong", Messages: []Message{{Role: "user", Content: "hi"}}})
+	if err != nil {
+		t.Fatalf("SSE chat failed: %v", err)
+	}
+	if resp2.TokensIn != 2000 || resp2.CachedTokensIn != 1600 || resp2.TokensOut != 80 {
+		t.Fatalf("unexpected DeepSeek cached usage: %+v", resp2)
+	}
+}

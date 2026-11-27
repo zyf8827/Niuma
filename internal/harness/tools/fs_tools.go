@@ -66,31 +66,54 @@ func (b *FSBridge) ResolveReadPath(containerPath string) (hostPath string, norma
 	if !strings.HasPrefix(cleaned, "/") {
 		cleaned = path.Clean(path.Join(sandbox.ContainerWorkspaceDir, cleaned))
 	}
+	for _, mount := range []struct{ target, source string }{
+		{sandbox.ContainerWorkspaceDir, b.Mounts.WorkspaceDir},
+		{sandbox.ContainerReadOnlyRoot + "/repos", b.Mounts.ReposDir},
+		{sandbox.ContainerReadOnlyRoot + "/attachments", b.Mounts.AttachDir},
+		{sandbox.ContainerReadOnlyRoot + "/kb", b.Mounts.KBDir},
+	} {
+		if cleaned == mount.target || strings.HasPrefix(cleaned, mount.target+"/") {
+			if mount.source == "" {
+				return "", "", fmt.Errorf("path is not mounted: %s", mount.target)
+			}
+			hostPath, err := resolveMountedReadPath(mount.source, strings.TrimPrefix(cleaned, mount.target))
+			return hostPath, cleaned, err
+		}
+	}
 	switch {
-	case cleaned == sandbox.ContainerWorkspaceDir || strings.HasPrefix(cleaned, sandbox.ContainerWorkspaceDir+"/"):
-		rel := strings.TrimPrefix(cleaned, sandbox.ContainerWorkspaceDir)
-		return filepath.Join(b.Mounts.WorkspaceDir, filepath.FromSlash(rel)), cleaned, nil
-	case cleaned == sandbox.ContainerReadOnlyRoot+"/repos" || strings.HasPrefix(cleaned, sandbox.ContainerReadOnlyRoot+"/repos/"):
-		rel := strings.TrimPrefix(cleaned, sandbox.ContainerReadOnlyRoot+"/repos")
-		return filepath.Join(b.Mounts.ReposDir, filepath.FromSlash(rel)), cleaned, nil
-	case cleaned == sandbox.ContainerReadOnlyRoot+"/attachments" || strings.HasPrefix(cleaned, sandbox.ContainerReadOnlyRoot+"/attachments/"):
-		rel := strings.TrimPrefix(cleaned, sandbox.ContainerReadOnlyRoot+"/attachments")
-		return filepath.Join(b.Mounts.AttachDir, filepath.FromSlash(rel)), cleaned, nil
-	case cleaned == sandbox.ContainerReadOnlyRoot+"/kb" || strings.HasPrefix(cleaned, sandbox.ContainerReadOnlyRoot+"/kb/"):
-		rel := strings.TrimPrefix(cleaned, sandbox.ContainerReadOnlyRoot+"/kb")
-		return filepath.Join(b.Mounts.KBDir, filepath.FromSlash(rel)), cleaned, nil
 	case strings.HasPrefix(cleaned, sandbox.ContainerReadOnlyRoot+"/external/"):
 		rest := strings.TrimPrefix(cleaned, sandbox.ContainerReadOnlyRoot+"/external/")
 		for _, ex := range b.Mounts.ExtraReadOnly {
 			if rest == ex.Name || strings.HasPrefix(rest, ex.Name+"/") {
 				sub := strings.TrimPrefix(rest, ex.Name)
-				return filepath.Join(ex.HostPath, filepath.FromSlash(sub)), cleaned, nil
+				hostPath, err := resolveMountedReadPath(ex.HostPath, sub)
+				return hostPath, cleaned, err
 			}
 		}
 		return "", "", fmt.Errorf("external read-only mount not found: %s", cleaned)
 	default:
 		return "", "", fmt.Errorf("path outside allowed sandbox roots (/workspace or /readonly): %s", containerPath)
 	}
+}
+
+func resolveMountedReadPath(root, sub string) (string, error) {
+	if root == "" {
+		return "", errors.New("path is not mounted")
+	}
+	hostPath := filepath.Join(root, filepath.FromSlash(sub))
+	resolved, err := filepath.EvalSymlinks(hostPath)
+	if err != nil {
+		return "", err
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", err
+	}
+	rel, err := filepath.Rel(resolvedRoot, resolved)
+	if err != nil || !filepath.IsLocal(rel) {
+		return "", errors.New("path resolves outside the mounted directory")
+	}
+	return resolved, nil
 }
 
 // ResolveWritePath enforces sandbox.ValidateWorkspaceWritePath so writes can ONLY target /workspace.
@@ -101,6 +124,46 @@ func (b *FSBridge) ResolveWritePath(containerPath string) (hostPath string, norm
 	}
 	rel := strings.TrimPrefix(norm, sandbox.ContainerWorkspaceDir)
 	return filepath.Join(b.Mounts.WorkspaceDir, filepath.FromSlash(rel)), norm, nil
+}
+
+func makeWorkspaceDirs(root *os.Root, dir string) error {
+	if info, err := root.Stat(dir); err == nil && info.IsDir() {
+		return nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		if err != nil {
+			return err
+		}
+		return fmt.Errorf("workspace path is not a directory: %s", dir)
+	}
+	if err := makeWorkspaceDirs(root, filepath.Dir(dir)); err != nil {
+		return err
+	}
+	if err := root.Mkdir(dir, 0o770); err != nil {
+		return err
+	}
+	file, err := root.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	return file.Chmod(os.ModeSetgid | 0o770)
+}
+
+func writeWorkspaceFile(root *os.Root, name string, value []byte) error {
+	f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o660)
+	if err == nil {
+		if err := f.Chmod(0o660); err != nil {
+			_ = f.Close()
+			return err
+		}
+	} else if errors.Is(err, os.ErrExist) {
+		f, err = root.OpenFile(name, os.O_WRONLY|os.O_TRUNC, 0)
+	}
+	if err != nil {
+		return err
+	}
+	_, writeErr := f.Write(value)
+	return errors.Join(writeErr, f.Close())
 }
 
 // StandardToolset returns the 5 pi-inspired core sandbox tools: read, write, edit, grep, bash.
@@ -225,10 +288,16 @@ func (t *WriteTool) Run(_ context.Context, args json.RawMessage, _ *tool.Env) (t
 	}
 	unlock := t.bridge.lockFile(hostPath)
 	defer unlock()
-	if err := os.MkdirAll(filepath.Dir(hostPath), 0o755); err != nil {
+	root, err := os.OpenRoot(t.bridge.Mounts.WorkspaceDir)
+	if err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
 	}
-	if err := os.WriteFile(hostPath, []byte(in.Content), 0o644); err != nil {
+	defer root.Close()
+	relative := strings.TrimPrefix(norm, sandbox.ContainerWorkspaceDir+"/")
+	if err := makeWorkspaceDirs(root, filepath.Dir(relative)); err != nil {
+		return tool.Result{Output: err.Error(), IsError: true}, nil
+	}
+	if err := writeWorkspaceFile(root, relative, []byte(in.Content)); err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
 	}
 	return tool.Result{Output: fmt.Sprintf("Wrote %d bytes to %s", len(in.Content), norm)}, nil
@@ -314,7 +383,13 @@ func (t *EditTool) Run(_ context.Context, args json.RawMessage, _ *tool.Env) (to
 	unlock := t.bridge.lockFile(hostPath)
 	defer unlock()
 
-	raw, err := os.ReadFile(hostPath)
+	root, err := os.OpenRoot(t.bridge.Mounts.WorkspaceDir)
+	if err != nil {
+		return tool.Result{Output: err.Error(), IsError: true}, nil
+	}
+	defer root.Close()
+	relative := strings.TrimPrefix(norm, sandbox.ContainerWorkspaceDir+"/")
+	raw, err := root.ReadFile(relative)
 	if err != nil {
 		return tool.Result{Output: fmt.Sprintf("could not read %s: %v", norm, err), IsError: true}, nil
 	}
@@ -373,7 +448,7 @@ func (t *EditTool) Run(_ context.Context, args json.RawMessage, _ *tool.Env) (to
 		final = strings.ReplaceAll(final, "\n", "\r\n")
 	}
 	final = bom + final
-	if err := os.WriteFile(hostPath, []byte(final), 0o644); err != nil {
+	if err := writeWorkspaceFile(root, relative, []byte(final)); err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
 	}
 	return tool.Result{Output: fmt.Sprintf("Successfully applied %d edit(s) to %s", len(edits), norm)}, nil
@@ -420,8 +495,15 @@ func (t *GrepTool) Run(ctx context.Context, args json.RawMessage, _ *tool.Env) (
 	defer cancel()
 	cmd := exec.CommandContext(cctx, "rg", rgArgs...)
 	out, err := cmd.CombinedOutput()
-	if err != nil && len(out) == 0 {
-		return tool.Result{Output: "no matches"}, nil
+	if err != nil {
+		var exit *exec.ExitError
+		if cctx.Err() == nil && errors.As(err, &exit) && exit.ExitCode() == 1 {
+			return tool.Result{Output: "no matches"}, nil
+		}
+		if len(out) == 0 {
+			out = []byte(err.Error())
+		}
+		return tool.Result{Output: sandbox.TruncateOrSpill(string(out), t.bridge.Mounts.WorkspaceDir), IsError: true}, nil
 	}
 	return tool.Result{Output: sandbox.TruncateOrSpill(string(out), t.bridge.Mounts.WorkspaceDir)}, nil
 }
@@ -481,7 +563,12 @@ func (t *BashTool) Run(ctx context.Context, args json.RawMessage, _ *tool.Env) (
 	if t.bridge.Sandbox != nil && t.bridge.ContainerName != "" {
 		out, runErr = t.bridge.Sandbox.Exec(ctx, t.bridge.ContainerName, t.bridge.Mounts.WorkspaceDir, in.Command, timeout)
 		if runErr != nil {
+			var exit *exec.ExitError
 			exitCode = 1
+			if errors.As(runErr, &exit) {
+				exitCode = exit.ExitCode()
+			}
+			out = strings.TrimSpace(out + "\n" + runErr.Error())
 		}
 	} else {
 		cctx, cancel := context.WithTimeout(ctx, timeout)
@@ -520,13 +607,9 @@ func truncateTailUTF8(output string, maxLines, maxBytes int, hostWorkspaceDir st
 		return output
 	}
 	spillNote := ""
-	if hostWorkspaceDir != "" {
-		outDir := filepath.Join(hostWorkspaceDir, ".out")
-		if os.MkdirAll(outDir, 0o755) == nil {
-			name := fmt.Sprintf("bash_%d.txt", time.Now().UnixNano())
-			_ = os.WriteFile(filepath.Join(outDir, name), []byte(output), 0o644)
-			spillNote = fmt.Sprintf(" Full output saved to /workspace/.out/%s.", name)
-		}
+	name := fmt.Sprintf("bash_%d.txt", time.Now().UnixNano())
+	if sandbox.SaveWorkspaceOutput(hostWorkspaceDir, name, output) {
+		spillNote = fmt.Sprintf(" Full output saved to /workspace/.out/%s.", name)
 	}
 	var rev []string
 	used := 0

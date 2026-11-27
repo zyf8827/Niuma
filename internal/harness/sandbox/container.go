@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -126,6 +128,7 @@ func BuildRunArgs(s ContainerSpec) ([]string, error) {
 		"--read-only",
 		"--tmpfs", "/tmp:rw,noexec,nosuid,size=512m",
 		"--user", runAs,
+		"--group-add", strconv.Itoa(SharedGroupID()),
 		"--cpus", fmt.Sprintf("%d", cpus),
 		"--memory", fmt.Sprintf("%dm", mem),
 		"--pids-limit", fmt.Sprintf("%d", pids),
@@ -155,6 +158,58 @@ func BuildRunArgs(s ContainerSpec) ([]string, error) {
 	return args, nil
 }
 
+// SharedGroupID is the group shared by the server and its sandbox processes.
+func SharedGroupID() int {
+	if gid := os.Getegid(); gid != 0 {
+		return gid
+	}
+	return 10001
+}
+
+func prepareWorkspace(dir string) error {
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return err
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("workspace is not a directory: %s", dir)
+	}
+	if info.Mode()&os.ModeSetgid != 0 && info.Mode().Perm() == 0o770 {
+		return nil
+	}
+	// Existing workspaces used host-only write permissions; upgrade them once without following links.
+	err = filepath.WalkDir(dir, func(name string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if name == dir || (!entry.IsDir() && !entry.Type().IsRegular()) {
+			return nil
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		if err := os.Chown(name, -1, SharedGroupID()); err != nil {
+			return err
+		}
+		mode := info.Mode().Perm() | 0o060
+		if entry.IsDir() {
+			mode |= os.ModeSetgid | 0o070
+		}
+		return os.Chmod(name, mode)
+	})
+	if err != nil {
+		return err
+	}
+	if err := os.Chown(dir, -1, SharedGroupID()); err != nil {
+		return err
+	}
+	return os.Chmod(dir, os.ModeSetgid|0o770)
+}
+
 func (m *Manager) StartContainer(ctx context.Context, spec ContainerSpec) error {
 	if spec.Image == "" {
 		spec.Image = m.cfg.DefaultImage
@@ -163,7 +218,7 @@ func (m *Manager) StartContainer(ctx context.Context, spec ContainerSpec) error 
 		spec.RunAs = m.cfg.RunAs
 	}
 	if spec.Mounts.WorkspaceDir != "" {
-		if err := os.MkdirAll(spec.Mounts.WorkspaceDir, 0o755); err != nil {
+		if err := prepareWorkspace(spec.Mounts.WorkspaceDir); err != nil {
 			return err
 		}
 	}
@@ -201,9 +256,12 @@ func (m *Manager) Exec(ctx context.Context, containerName, hostWorkspaceDir, com
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	out, err := runCmd(cctx, "docker", "exec", containerName, "bash", "-lc", command)
-	truncated := TruncateOrSpill(out, hostWorkspaceDir)
-	return truncated, err
+	cmd := exec.CommandContext(cctx, "docker", "exec", containerName, "bash", "-lc", "umask 0002\n"+command)
+	out, err := cmd.CombinedOutput()
+	if cctx.Err() != nil {
+		err = cctx.Err()
+	}
+	return TruncateOrSpill(string(out), hostWorkspaceDir), err
 }
 
 // TruncateOrSpill follows pi's truncate.ts discipline:
@@ -219,18 +277,36 @@ func TruncateOrSpill(output, hostWorkspaceDir string) string {
 	}
 
 	id := domain.NewID("out") + ".txt"
-	containerPath := ContainerWorkspaceDir + "/.out/" + id
-	if hostWorkspaceDir != "" {
-		outDir := filepath.Join(hostWorkspaceDir, ".out")
-		if os.MkdirAll(outDir, 0o755) == nil {
-			_ = os.WriteFile(filepath.Join(outDir, id), []byte(output), 0o644)
-		}
+	spillNote := "full output unavailable"
+	if SaveWorkspaceOutput(hostWorkspaceDir, id, output) {
+		spillNote = "full output saved to " + ContainerWorkspaceDir + "/.out/" + id
 	}
 
 	head := takeHeadLinesUTF8(lines, SpillHeadBytes)
 	tail := takeTailLinesUTF8(lines, SpillTailBytes)
-	return fmt.Sprintf("%s\n\n... [output truncated: %d bytes / %d lines; full output saved to %s] ...\n\n%s",
-		head, totalBytes, totalLines, containerPath, tail)
+	return fmt.Sprintf("%s\n\n... [output truncated: %d bytes / %d lines; %s] ...\n\n%s",
+		head, totalBytes, totalLines, spillNote, tail)
+}
+
+// SaveWorkspaceOutput confines spill files to the shared workspace.
+func SaveWorkspaceOutput(workspace, name, output string) bool {
+	if workspace == "" {
+		return false
+	}
+	root, err := os.OpenRoot(workspace)
+	if err != nil {
+		return false
+	}
+	defer root.Close()
+	if err := root.Mkdir(".out", 0o750); err != nil && !errors.Is(err, os.ErrExist) {
+		return false
+	}
+	file, err := root.OpenFile(filepath.Join(".out", name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o640)
+	if err != nil {
+		return false
+	}
+	_, writeErr := file.WriteString(output)
+	return errors.Join(writeErr, file.Close()) == nil
 }
 
 func takeHeadLinesUTF8(lines []string, maxBytes int) string {

@@ -37,11 +37,11 @@ func (s *Server) snapshotProjectRepos(ctx context.Context, prj *domain.Project) 
 	}
 	snapshots := make([]domain.RepoSnapshot, 0, len(repos))
 	for _, r := range repos {
-		syncCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		sha, err := s.repos.SyncMirror(syncCtx, prj.Key, toRepoConfig(r))
+		syncCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		sha, err := s.repos.Snapshot(syncCtx, prj.Key, toRepoConfig(r))
 		cancel()
 		if err != nil {
-			s.logger.Warn("sync repo mirror for ticket snapshot failed",
+			s.logger.Warn("read local repo mirror for ticket snapshot failed",
 				"project_id", prj.ID, "repo", r.Name, "error", err)
 			continue
 		}
@@ -75,16 +75,31 @@ func (s *Server) SyncAllProjectRepos(ctx context.Context) error {
 			continue
 		}
 		for _, r := range repos {
-			syncCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-			_, err := s.repos.SyncMirror(syncCtx, prj.Key, toRepoConfig(r))
-			cancel()
-			if err != nil {
-				s.logger.Warn("periodic repo sync failed",
-					"project_id", prj.ID, "repo", r.Name, "error", err)
-			}
+			s.syncConfiguredRepo(ctx, prj.Key, prj.ID, r.ID)
 		}
 	}
 	return nil
+}
+
+// Refresh the configuration after acquiring the sync slot so queued work uses the latest settings.
+func (s *Server) syncConfiguredRepo(ctx context.Context, projectKey, projectID, repoID string) {
+	if s.repos == nil {
+		return
+	}
+	s.repoSyncMu.Lock()
+	defer s.repoSyncMu.Unlock()
+	if ctx.Err() != nil {
+		return
+	}
+	r, err := s.store.GetProjectRepo(ctx, projectID, repoID)
+	if err != nil {
+		return
+	}
+	syncCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	if _, err := s.repos.SyncMirror(syncCtx, projectKey, toRepoConfig(r)); err != nil {
+		s.logger.Warn("repo mirror sync failed", "project_id", projectID, "repo", r.Name, "error", err)
+	}
 }
 
 // CleanupClosedWorktrees removes detached worktrees for tickets closed longer than the configured retention days.

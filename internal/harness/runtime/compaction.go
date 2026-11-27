@@ -218,7 +218,7 @@ func CompactIfNeeded(ctx context.Context, provider llm.Provider, profileName str
 		cut = i
 	}
 	// Never start kept suffix on a tool result (must keep its preceding assistant toolCall message).
-	for cut > 1 && msgs[cut].Role == "tool" {
+	for cut > 1 && cut < len(msgs) && msgs[cut].Role == "tool" {
 		cut--
 	}
 	if cut <= 1 || cut >= len(msgs) {

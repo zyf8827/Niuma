@@ -66,10 +66,11 @@ type RuntimeNode struct {
 	Priority      string        `json:"priority,omitempty"`
 	RunID         string        `json:"run_id,omitempty"`
 	RunStatus     string        `json:"run_status,omitempty"`
-	Model         string        `json:"model,omitempty"`
-	TokensIn      int           `json:"tokens_in,omitempty"`
-	TokensOut     int           `json:"tokens_out,omitempty"`
-	Calls         int           `json:"calls,omitempty"`
+	Model          string        `json:"model,omitempty"`
+	TokensIn       int           `json:"tokens_in,omitempty"`
+	CachedTokensIn int           `json:"cached_tokens_in,omitempty"`
+	TokensOut      int           `json:"tokens_out,omitempty"`
+	Calls          int           `json:"calls,omitempty"`
 	StartedAt     *time.Time    `json:"started_at,omitempty"`
 	EndedAt       *time.Time    `json:"ended_at,omitempty"`
 }
@@ -405,6 +406,8 @@ func describeToolAction(name string) string {
 		return "检索项目知识库"
 	case "read_kb", "kb_read":
 		return "阅读知识库条目"
+	case "ticket_search":
+		return "检索相似历史工单"
 	case "list_source_files":
 		return "扫描迁移压缩包文件清单"
 	case "read_source_file":
@@ -564,6 +567,7 @@ func buildAgentRuntime(projects []*domain.Project, tickets []*domain.Ticket, run
 			node := ticketNode(tk, latestTicketRun(runs, tk.ID))
 			if usage, ok := usageByTicket[tk.ID]; ok {
 				node.TokensIn = usage.TokensIn
+				node.CachedTokensIn = usage.CachedTokensIn
 				node.TokensOut = usage.TokensOut
 				node.Calls = usage.Calls
 			}

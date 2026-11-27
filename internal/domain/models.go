@@ -608,16 +608,17 @@ type AgentRun struct {
 
 // LLMCall is one successful chat completion. Ticket attribution is only set for the ticket agent.
 type LLMCall struct {
-	ID        string    `json:"id"`
-	ProjectID string    `json:"project_id,omitempty"`
-	TicketID  string    `json:"ticket_id,omitempty"`
-	RunID     string    `json:"run_id,omitempty"`
-	Role      AgentRole `json:"role,omitempty"`
-	Profile   string    `json:"profile,omitempty"`
-	Model     string    `json:"model"`
-	TokensIn  int       `json:"tokens_in"`
-	TokensOut int       `json:"tokens_out"`
-	CreatedAt time.Time `json:"created_at"`
+	ID             string    `json:"id"`
+	ProjectID      string    `json:"project_id,omitempty"`
+	TicketID       string    `json:"ticket_id,omitempty"`
+	RunID          string    `json:"run_id,omitempty"`
+	Role           AgentRole `json:"role,omitempty"`
+	Profile        string    `json:"profile,omitempty"`
+	Model          string    `json:"model"`
+	TokensIn       int       `json:"tokens_in"`
+	CachedTokensIn int       `json:"cached_tokens_in,omitempty"`
+	TokensOut      int       `json:"tokens_out"`
+	CreatedAt      time.Time `json:"created_at"`
 }
 
 type AgentEvent struct {

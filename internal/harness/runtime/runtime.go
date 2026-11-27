@@ -39,26 +39,30 @@ type BeforeToolCallHook func(ctx context.Context, call llm.ToolCall, env *tool.E
 type EventSink func(ev *domain.AgentEvent)
 
 type RunRequest struct {
-	RunID          string
-	ProfileName    string
-	System         string
-	InitialUser    string
-	Limits         Limits
-	Compaction     CompactionConfig
-	Tools          *tool.Registry
-	Env            *tool.Env
-	Inbox          <-chan InboxMessage // Optional dual-mode inbox (steer / follow_up)
-	BeforeToolCall BeforeToolCallHook  // Optional pre-execution hook
-	OnEvent        EventSink
+	RequireYieldPrompt string // Optional one-time retry after a model response without a workflow outcome.
+	RunID              string
+	ProfileName        string
+	System             string
+	InitialUser        string
+	History            []llm.Message             // Completed transcript, excluding the system message.
+	SaveHistory        func([]llm.Message) error // Receives a complete prefix without outstanding tool calls.
+	Limits             Limits
+	Compaction         CompactionConfig
+	Tools              *tool.Registry
+	Env                *tool.Env
+	Inbox              <-chan InboxMessage // Optional dual-mode inbox (steer / follow_up)
+	BeforeToolCall     BeforeToolCallHook  // Optional pre-execution hook
+	OnEvent            EventSink
 }
 
 type RunResult struct {
-	StopReason  string // yield | end_turn | budget_steps | budget_tokens | budget_time | cancelled | error
-	FinalText   string
-	Steps       int
-	Compactions int
-	TokensIn    int
-	TokensOut   int
+	StopReason     string // yield | end_turn | missing_outcome | budget_steps | budget_tokens | budget_time | cancelled | error
+	FinalText      string
+	Steps          int
+	Compactions    int
+	TokensIn       int
+	CachedTokensIn int
+	TokensOut      int
 }
 
 type Runner struct {
@@ -106,18 +110,34 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (*RunResult, error) {
 		})
 	}
 
-	messages := []llm.Message{
-		{Role: "system", Content: req.System},
-		{Role: "user", Content: req.InitialUser},
+	messages := make([]llm.Message, 1, len(req.History)+2)
+	messages[0] = llm.Message{Role: "system", Content: req.System}
+	messages = append(messages, req.History...)
+	if req.InitialUser != "" || len(req.History) == 0 {
+		messages = append(messages, llm.Message{Role: "user", Content: req.InitialUser})
 	}
 
 	res := &RunResult{}
+	saveHistory := func() error {
+		if req.SaveHistory == nil {
+			return nil
+		}
+		if err := req.SaveHistory(messages[1:]); err != nil {
+			res.StopReason = "error"
+			emit("error", map[string]string{"error": "could not save the session checkpoint"})
+			return fmt.Errorf("save session checkpoint: %w", err)
+		}
+		return nil
+	}
+	dirty := req.InitialUser != "" || len(req.History) == 0
+
 	var toolDefs []llm.ToolDefinition
 	if req.Tools != nil {
 		toolDefs = req.Tools.Definitions()
 	}
 
 	var queuedFollowUps []string
+	remindedToYield := false
 	lastUsageTokens := 0
 	lastUsageMsgIdx := -1
 	drainInbox := func(acceptFollowUp bool) int {
@@ -167,7 +187,9 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (*RunResult, error) {
 			return res, nil
 		}
 
-		drainInbox(false)
+		if drainInbox(false) > 0 {
+			dirty = true
+		}
 
 		if compacted, didCompact, cerr := CompactIfNeeded(ctx, r.provider, req.ProfileName, messages, lastUsageTokens, lastUsageMsgIdx, req.Compaction); cerr == nil && didCompact {
 			oldCount := len(messages)
@@ -175,7 +197,15 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (*RunResult, error) {
 			lastUsageTokens = 0
 			lastUsageMsgIdx = -1
 			res.Compactions++
+			dirty = true
 			emit("compaction", map[string]any{"before_messages": oldCount, "after_messages": len(messages)})
+		}
+
+		if dirty {
+			if err := saveHistory(); err != nil {
+				return res, err
+			}
+			dirty = false
 		}
 
 		res.Steps = step
@@ -193,15 +223,17 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (*RunResult, error) {
 		}
 
 		res.TokensIn += resp.TokensIn
+		res.CachedTokensIn += resp.CachedTokensIn
 		res.TokensOut += resp.TokensOut
 		emit("llm_response", map[string]any{
-			"step":          step,
-			"model":         resp.Model,
-			"finish_reason": resp.FinishReason,
-			"tokens_in":     resp.TokensIn,
-			"tokens_out":    resp.TokensOut,
-			"content":       resp.Message.Content,
-			"tool_calls":    len(resp.Message.ToolCalls),
+			"step":             step,
+			"model":            resp.Model,
+			"finish_reason":    resp.FinishReason,
+			"tokens_in":        resp.TokensIn,
+			"cached_tokens_in": resp.CachedTokensIn,
+			"tokens_out":       resp.TokensOut,
+			"content":          resp.Message.Content,
+			"tool_calls":       len(resp.Message.ToolCalls),
 		})
 
 		messages = append(messages, resp.Message)
@@ -210,11 +242,23 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (*RunResult, error) {
 			lastUsageMsgIdx = len(messages) - 1
 		}
 		if len(resp.Message.ToolCalls) == 0 {
-			if drainInbox(true) > 0 {
+			followUps := drainInbox(true)
+			if followUps == 0 && req.RequireYieldPrompt != "" && !remindedToYield {
+				remindedToYield = true
+				messages = append(messages, llm.Message{Role: "user", Content: req.RequireYieldPrompt})
+				followUps++
+			}
+			if err := saveHistory(); err != nil {
+				return res, err
+			}
+			if followUps > 0 {
 				continue
 			}
 			res.FinalText = resp.Message.Content
 			res.StopReason = "end_turn"
+			if req.RequireYieldPrompt != "" {
+				res.StopReason = "missing_outcome"
+			}
 			return res, nil
 		}
 
@@ -223,6 +267,9 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (*RunResult, error) {
 				errMsg := fmt.Sprintf("Tool call %q was not executed: response hit output token limit (finish_reason=length), so arguments may be truncated. Re-issue with complete arguments.", tc.Function.Name)
 				emit("tool_result", map[string]any{"id": tc.ID, "name": tc.Function.Name, "is_error": true, "output": errMsg})
 				messages = append(messages, llm.Message{Role: "tool", ToolCallID: tc.ID, Content: errMsg})
+			}
+			if err := saveHistory(); err != nil {
+				return res, err
 			}
 			continue
 		}
@@ -239,6 +286,9 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (*RunResult, error) {
 			if tr.Yields {
 				shouldYield = true
 			}
+		}
+		if err := saveHistory(); err != nil {
+			return res, err
 		}
 		if shouldYield {
 			res.StopReason = "yield"

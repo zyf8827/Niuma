@@ -11,6 +11,7 @@ import (
 	"mendora/internal/channel"
 	"mendora/internal/domain"
 	"mendora/internal/harness/llm"
+	"mendora/internal/knowledge/builtin"
 	"mendora/internal/store"
 )
 
@@ -572,5 +573,375 @@ func TestOrchestrator_HumanModeTicketRemainsSilentEvenOnExplicitMention(t *testi
 	}
 	if sender.text != "" {
 		t.Fatalf("expected human mode ticket to remain completely silent, got %q", sender.text)
+	}
+}
+
+func TestOrchestrator_CreateTicketRepliesImmediatelyWithoutExtraTurn(t *testing.T) {
+	ctx := context.Background()
+	st := store.NewMemoryStore()
+	prj := &domain.Project{ID: "prj_fast", Key: "FST", Name: "FastAck", AgentConfig: domain.DefaultProjectAgentConfig()}
+	if err := st.CreateProject(ctx, prj); err != nil {
+		t.Fatal(err)
+	}
+	llmCalls := 0
+	sender := &captureMentionsSender{}
+	orch := NewOrchestrator(st, nil, sender, channel.NewOutboundGuard(), &funcProvider{
+		fn: func(_ context.Context, _ llm.ChatRequest) (*llm.ChatResponse, error) {
+			llmCalls++
+			return &llm.ChatResponse{
+				FinishReason: "tool_calls",
+				Message: llm.Message{
+					Role: "assistant",
+					ToolCalls: []llm.ToolCall{{
+						ID: "c_fast", Type: "function",
+						Function: llm.ToolCallFunction{
+							Name:      "create_ticket",
+							Arguments: `{"title":"听鉴麦克风连接不上","summary":"用户反馈麦克风连接不上"}`,
+						},
+					}},
+				},
+			}, nil
+		},
+	})
+	inbound := channel.InboundMessage{
+		Channel: "dingtalk", ConvPlatformID: "cid_fast", ConvType: channel.ConvGroup,
+		PlatformMsgID: "m_fast_1", SenderID: "u_1", SenderName: "张云飞", Text: "听鉴麦克风连接不上", MentionsBot: true,
+	}
+	_, res, err := orch.RunOnce(ctx, prj, "cid_fast", "strong", "dingtalk.mention", nil, []channel.InboundMessage{inbound}, inbound, RunOptions{})
+	if err != nil {
+		t.Fatalf("RunOnce failed: %v", err)
+	}
+	if llmCalls != 1 {
+		t.Fatalf("expected create_ticket to reply immediately and yield in 1 LLM step, got %d calls", llmCalls)
+	}
+	if res.StopReason != "yield" {
+		t.Fatalf("expected stop_reason=yield, got %q", res.StopReason)
+	}
+	if !strings.Contains(sender.text, "FST-1") || !strings.Contains(sender.text, "排查处理中") {
+		t.Fatalf("expected immediate ticket ack reply, got %q", sender.text)
+	}
+}
+
+func TestOrchestrator_ContextAppendNeverSendsFinalText(t *testing.T) {
+	ctx := context.Background()
+	st := store.NewMemoryStore()
+	prj := &domain.Project{ID: "prj_ctx_sil", Key: "CS", Name: "CtxSilence", AgentConfig: domain.DefaultProjectAgentConfig()}
+	if err := st.CreateProject(ctx, prj); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	tk := &domain.Ticket{
+		ID: "tkt_cs_1", ProjectID: prj.ID, Number: "CS-1", Title: "麦克风异常",
+		Status: domain.TicketStatusInvestigating, HandlingMode: domain.HandlingModeAI, Priority: "P3",
+		ReporterID: "u_1", ReporterName: "张云飞", ConversationID: "cid_cs",
+		SourceChannel: "dingtalk", ConversationType: string(channel.ConvGroup),
+		LastActivityAt: now, CreatedAt: now, UpdatedAt: now,
+	}
+	if err := st.CreateTicket(ctx, tk); err != nil {
+		t.Fatal(err)
+	}
+	llmCalls := 0
+	sender := &captureMentionsSender{}
+	orch := NewOrchestrator(st, nil, sender, channel.NewOutboundGuard(), &funcProvider{
+		fn: func(_ context.Context, _ llm.ChatRequest) (*llm.ChatResponse, error) {
+			llmCalls++
+			if llmCalls == 1 {
+				return &llm.ChatResponse{
+					FinishReason: "tool_calls",
+					Message: llm.Message{
+						Role: "assistant",
+						ToolCalls: []llm.ToolCall{{
+							ID: "a_ctx", Type: "function",
+							Function: llm.ToolCallFunction{
+								Name:      "append_to_ticket",
+								Arguments: `{"ticket_id":"tkt_cs_1","text":"补充日志文件 Desktop.zip"}`,
+							},
+						}},
+					},
+				}, nil
+			}
+			// Even if a model ever produced FinalText, it must never leak to the group.
+			return &llm.ChatResponse{
+				FinishReason: "stop",
+				Message:      llm.Message{Role: "assistant", Content: "已将该文件静默归并到进行中的工单 CS-1，未在群内刷屏回复。"},
+			}, nil
+		},
+	})
+	inbound := channel.InboundMessage{
+		Channel: "dingtalk", ConvPlatformID: "cid_cs", ConvType: channel.ConvGroup,
+		PlatformMsgID: "m_cs_file", SenderID: "u_1", SenderName: "张云飞", Kind: "file", Text: "Desktop.zip", MentionsBot: false,
+	}
+	if _, _, err := orch.RunOnce(ctx, prj, "cid_cs", "strong", "dingtalk.context", []*domain.Ticket{tk}, []channel.InboundMessage{inbound}, inbound, RunOptions{}); err != nil {
+		t.Fatalf("RunOnce failed: %v", err)
+	}
+	if llmCalls != 1 {
+		t.Fatalf("expected unmentioned context append_to_ticket to yield silently in 1 step, got %d calls", llmCalls)
+	}
+	if sender.text != "" {
+		t.Fatalf("expected silent context merge to send zero group messages, got %q", sender.text)
+	}
+}
+
+func TestOrchestrator_QuickAnswerFromKBAndSimilarTicket(t *testing.T) {
+	ctx := context.Background()
+	st := store.NewMemoryStore()
+	prj := &domain.Project{
+		ID: "prj_qa", Key: "QA", Name: "QuickAnswer",
+		AgentConfig: domain.DefaultProjectAgentConfig(),
+	}
+	if err := st.CreateProject(ctx, prj); err != nil {
+		t.Fatal(err)
+	}
+
+	kb := builtin.NewService(t.TempDir())
+	if _, err := kb.Write(prj.Key, "faq/mic.md", "---\ntitle: 麦克风连接不上排查指南\ntype: faq\nconfidence: high\nstatus: active\n---\n\n请在系统设置中重新插拔 USB 麦克风并重启听鉴客户端。", "test", "seed"); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC()
+	histTk := &domain.Ticket{
+		ID:               "tkt_hist_1",
+		ProjectID:        prj.ID,
+		Number:           "QA-1",
+		Title:            "麦克风连接不上",
+		Summary:          "USB 麦克风初始化失败导致无声",
+		Status:           domain.TicketStatusClosed,
+		HandlingMode:     domain.HandlingModeAI,
+		Priority:         "P3",
+		IssueKind:        domain.IssueKindBug,
+		FixedVersion:     "v2.3.1",
+		ReporterID:       "u_old_user",
+		ReporterName:     "老用户",
+		Participants:     []domain.TicketParticipant{{ID: "u_old_user", Name: "老用户"}},
+		ConversationID:   "cid_qa",
+		SourceChannel:    "dingtalk",
+		ConversationType: string(channel.ConvGroup),
+		AIConclusion: &domain.Conclusion{
+			Summary:      "USB 音频驱动冲突导致麦克风连接不上",
+			RootCause:    "internal/audio/usb.go:42 panic",
+			SolutionTech: "SELECT * FROM devices",
+			UserAdvice:   "重新插拔 USB 麦克风并升级客户端至 v2.3.1 即可解决。",
+		},
+		LastActivityAt: now,
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}
+	if err := st.CreateTicket(ctx, histTk); err != nil {
+		t.Fatal(err)
+	}
+
+	var sawKBResult, sawTicketResult string
+	step := 0
+	sender := &captureMentionsSender{}
+	orch := NewOrchestrator(st, nil, sender, channel.NewOutboundGuard(), &funcProvider{
+		fn: func(_ context.Context, req llm.ChatRequest) (*llm.ChatResponse, error) {
+			step++
+			if step == 1 {
+				return &llm.ChatResponse{
+					FinishReason: "tool_calls",
+					Message: llm.Message{
+						Role: "assistant",
+						ToolCalls: []llm.ToolCall{
+							{
+								ID: "kb_1", Type: "function",
+								Function: llm.ToolCallFunction{Name: "kb_search", Arguments: `{"query":"麦克风 连接不上"}`},
+							},
+							{
+								ID: "tk_1", Type: "function",
+								Function: llm.ToolCallFunction{Name: "ticket_search", Arguments: `{"query":"麦克风 连接不上"}`},
+							},
+						},
+					},
+				}, nil
+			}
+			for _, m := range req.Messages {
+				if m.Role == "tool" && m.ToolCallID == "kb_1" {
+					sawKBResult = m.Content
+				}
+				if m.Role == "tool" && m.ToolCallID == "tk_1" {
+					sawTicketResult = m.Content
+				}
+			}
+			args, _ := json.Marshal(map[string]any{
+				"text": "该问题已有确定解决方案：请重新插拔 USB 麦克风并升级客户端至 v2.3.1。\n参考相似工单：QA-1（https://mendora.example.com/tickets/tkt_hist_1）",
+			})
+			return &llm.ChatResponse{
+				FinishReason: "tool_calls",
+				Message: llm.Message{
+					Role: "assistant",
+					ToolCalls: []llm.ToolCall{{
+						ID: "rep_qa", Type: "function",
+						Function: llm.ToolCallFunction{Name: "reply", Arguments: string(args)},
+					}},
+				},
+			}, nil
+		},
+	})
+	orch.KB = kb
+	orch.PublicBaseURL = "https://mendora.example.com"
+
+	inbound := channel.InboundMessage{
+		Channel: "dingtalk", ConvPlatformID: "cid_qa", ConvType: channel.ConvGroup,
+		PlatformMsgID: "m_qa_1", SenderID: "u_new_user", SenderName: "新用户",
+		Text: "麦克风连接不上怎么办", MentionsBot: true,
+	}
+	if _, _, err := orch.RunOnce(ctx, prj, "cid_qa", "strong", "dingtalk.mention", nil, []channel.InboundMessage{inbound}, inbound, RunOptions{}); err != nil {
+		t.Fatalf("RunOnce failed: %v", err)
+	}
+	if !strings.Contains(sawKBResult, "faq/mic.md") {
+		t.Fatalf("expected kb_search to find faq/mic.md, got %s", sawKBResult)
+	}
+	if !strings.Contains(sawTicketResult, "QA-1") || !strings.Contains(sawTicketResult, "https://mendora.example.com/tickets/tkt_hist_1") {
+		t.Fatalf("expected ticket_search to return QA-1 with link, got %s", sawTicketResult)
+	}
+	if strings.Contains(sawTicketResult, "internal/audio/usb.go") || strings.Contains(sawTicketResult, "SELECT * FROM") {
+		t.Fatalf("ticket_search must not expose technical root_cause or solution_tech: %s", sawTicketResult)
+	}
+	if !strings.Contains(sender.text, "v2.3.1") || !strings.Contains(sender.text, "QA-1") {
+		t.Fatalf("expected quick answer reply with solution and similar ticket, got %q", sender.text)
+	}
+	// Quick answer without ticket_id must mention only the current asker, not the historical ticket's reporter.
+	if !reflect.DeepEqual(sender.mentions, []string{"u_new_user"}) {
+		t.Fatalf("expected mentions [u_new_user], got %v", sender.mentions)
+	}
+	if tks, _ := st.ListTickets(ctx, store.TicketFilter{ProjectID: prj.ID}); len(tks) != 1 {
+		t.Fatalf("expected no new ticket created on quick answer, got %d", len(tks))
+	}
+
+	// When AllowQuickAnswer is disabled, kb_search / kb_read / ticket_search must not be exposed.
+	prjNoQA := *prj
+	prjNoQA.AgentConfig.Dispatcher.AllowQuickAnswer = false
+	var exposedTools []string
+	orchNoQA := NewOrchestrator(st, nil, &captureMentionsSender{}, channel.NewOutboundGuard(), &funcProvider{
+		fn: func(_ context.Context, req llm.ChatRequest) (*llm.ChatResponse, error) {
+			for _, td := range req.Tools {
+				exposedTools = append(exposedTools, td.Function.Name)
+			}
+			return &llm.ChatResponse{FinishReason: "stop", Message: llm.Message{Role: "assistant", Content: "已收到"}}, nil
+		},
+	})
+	orchNoQA.KB = kb
+	if _, _, err := orchNoQA.RunOnce(ctx, &prjNoQA, "cid_qa", "strong", "dingtalk.mention", nil, []channel.InboundMessage{inbound}, inbound, RunOptions{}); err != nil {
+		t.Fatalf("RunOnce with AllowQuickAnswer=false failed: %v", err)
+	}
+	for _, name := range exposedTools {
+		if name == "kb_search" || name == "kb_read" || name == "ticket_search" {
+			t.Fatalf("expected %s to be omitted when AllowQuickAnswer=false, got tools=%v", name, exposedTools)
+		}
+	}
+}
+
+func TestOrchestrator_StableSystemAndToolsAcrossTriggersAndSilentFollowUp(t *testing.T) {
+	ctx := context.Background()
+	st := store.NewMemoryStore()
+	prj := &domain.Project{
+		ID:          "prj_cache",
+		Key:         "CCH",
+		Name:        "CacheProject",
+		ProfileMD:   "ERP 系统档案",
+		AgentConfig: domain.DefaultProjectAgentConfig(),
+	}
+	if err := st.CreateProject(ctx, prj); err != nil {
+		t.Fatal(err)
+	}
+	kb := builtin.NewService(t.TempDir())
+
+	type capturedReq struct {
+		system    string
+		toolNames []string
+		user      string
+	}
+	var captured []capturedReq
+	var blockedSilentTool bool
+	silentStep := 0
+
+	runCase := func(convType channel.ConvType, trigger string, silent bool) {
+		t.Helper()
+		silentStep = 0
+		orch := NewOrchestrator(st, nil, &captureMentionsSender{}, channel.NewOutboundGuard(), &funcProvider{
+			fn: func(_ context.Context, req llm.ChatRequest) (*llm.ChatResponse, error) {
+				if silent && silentStep == 0 {
+					silentStep++
+					names := make([]string, 0, len(req.Tools))
+					for _, td := range req.Tools {
+						names = append(names, td.Function.Name)
+					}
+					captured = append(captured, capturedReq{
+						system:    req.Messages[0].Content,
+						toolNames: names,
+						user:      req.Messages[1].Content,
+					})
+					return &llm.ChatResponse{
+						FinishReason: "tool_calls",
+						Message: llm.Message{
+							Role: "assistant",
+							ToolCalls: []llm.ToolCall{{
+								ID: "s_kb", Type: "function",
+								Function: llm.ToolCallFunction{Name: "kb_search", Arguments: `{"query":"test"}`},
+							}},
+						},
+					}, nil
+				}
+				if silent {
+					last := req.Messages[len(req.Messages)-1]
+					if last.Role == "tool" && strings.Contains(last.Content, "静默核对轮次") {
+						blockedSilentTool = true
+					}
+					return &llm.ChatResponse{FinishReason: "stop", Message: llm.Message{Role: "assistant", Content: ""}}, nil
+				}
+				names := make([]string, 0, len(req.Tools))
+				for _, td := range req.Tools {
+					names = append(names, td.Function.Name)
+				}
+				captured = append(captured, capturedReq{
+					system:    req.Messages[0].Content,
+					toolNames: names,
+					user:      req.Messages[1].Content,
+				})
+				return &llm.ChatResponse{FinishReason: "stop", Message: llm.Message{Role: "assistant", Content: "ok"}}, nil
+			},
+		})
+		orch.KB = kb
+		in := channel.InboundMessage{
+			Channel: "dingtalk", ConvPlatformID: "cid_c", ConvType: convType,
+			PlatformMsgID: "m_" + trigger, SenderID: "u_1", SenderName: "张三", Text: "hello", MentionsBot: trigger == "dingtalk.mention",
+		}
+		if _, _, err := orch.RunOnce(ctx, prj, "cid_c", "fast", trigger, nil, []channel.InboundMessage{in}, in, RunOptions{SilentFollowUp: silent}); err != nil {
+			t.Fatalf("RunOnce(%s,%s,%v) failed: %v", convType, trigger, silent, err)
+		}
+	}
+
+	runCase(channel.ConvGroup, "dingtalk.mention", false)
+	runCase(channel.ConvGroup, "dingtalk.context", false)
+	runCase(channel.ConvDirect, "dingtalk.direct", false)
+	runCase(channel.ConvGroup, "dingtalk.context", true)
+
+	for i := 1; i < len(captured); i++ {
+		if captured[i].system != captured[0].system {
+			t.Fatalf("case %d system prompt drifted from case 0:\ncase0=%s\ncase%d=%s", i, captured[0].system, i, captured[i].system)
+		}
+		if !reflect.DeepEqual(captured[i].toolNames, captured[0].toolNames) {
+			t.Fatalf("case %d tools drifted from case 0: got %v want %v", i, captured[i].toolNames, captured[0].toolNames)
+		}
+	}
+	if !blockedSilentTool {
+		t.Fatal("expected kb_search to be blocked by BeforeToolCall during SilentFollowUp")
+	}
+	if !strings.Contains(captured[0].user, "当前进行中的工单看板") || strings.Contains(captured[0].system, "当前进行中的工单看板") {
+		t.Fatal("expected active ticket board in user message, not system prompt")
+	}
+
+	// BuildWorkbenchInput must sort active tickets stably by CreatedAt ASC, ID ASC regardless of input order.
+	t1 := time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)
+	t2 := time.Date(2026, 11, 27, 10, 0, 0, 0, time.UTC)
+	tkOld := &domain.Ticket{ID: "tkt_a", Number: "CCH-1", Title: "旧工单", CreatedAt: t1, UpdatedAt: t2}
+	tkNew := &domain.Ticket{ID: "tkt_b", Number: "CCH-2", Title: "新工单", CreatedAt: t2, UpdatedAt: t1}
+	out1 := BuildWorkbenchInput([]*domain.Ticket{tkNew, tkOld}, nil, "", channel.ConvGroup, "dingtalk.mention")
+	out2 := BuildWorkbenchInput([]*domain.Ticket{tkOld, tkNew}, nil, "", channel.ConvGroup, "dingtalk.mention")
+	if out1 != out2 {
+		t.Fatalf("expected stable ticket ordering in workbench input:\nout1=%s\nout2=%s", out1, out2)
+	}
+	if strings.Index(out1, "CCH-1") > strings.Index(out1, "CCH-2") {
+		t.Fatalf("expected older ticket CCH-1 before newer CCH-2: %s", out1)
 	}
 }

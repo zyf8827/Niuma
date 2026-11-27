@@ -13,6 +13,7 @@ var (
 	ErrNoEvidence          = errors.New("conclusion rejected: at least one verifiable objective evidence item is required (guessing is forbidden)")
 	ErrHighConfWithGaps    = errors.New("conclusion rejected: confidence cannot be 'high' while unverified_gaps is non-empty")
 	ErrLowConfDirectAnswer = errors.New("conclusion rejected: low-confidence conclusions must not be sent as answers; use request_info, request_tech_assist, or request_escalation")
+	ErrMissingSummary      = errors.New("conclusion rejected: summary describing the outcome is required")
 	ErrMissingUserAdvice   = errors.New("conclusion rejected: user_advice (non-technical actionable advice) is required")
 )
 
@@ -32,6 +33,10 @@ func ValidateConclusion(c *domain.Conclusion, env *tool.Env) error {
 	}
 	if c.Confidence == "low" {
 		return ErrLowConfDirectAnswer
+	}
+
+	if strings.TrimSpace(c.Summary) == "" {
+		return ErrMissingSummary
 	}
 
 	for i, ev := range c.Evidence {

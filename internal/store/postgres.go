@@ -819,9 +819,9 @@ func (p *PostgresStore) scanKBImportJob(row pgx.Row) (*domain.KBImportJob, error
 
 func (p *PostgresStore) AppendLLMCall(ctx context.Context, c *domain.LLMCall) error {
 	_, err := p.pool.Exec(ctx, `
-		INSERT INTO llm_calls (id, project_id, ticket_id, run_id, role, profile, model, tokens_in, tokens_out, created_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-		c.ID, c.ProjectID, c.TicketID, c.RunID, string(c.Role), c.Profile, c.Model, c.TokensIn, c.TokensOut, c.CreatedAt)
+		INSERT INTO llm_calls (id, project_id, ticket_id, run_id, role, profile, model, tokens_in, cached_tokens_in, tokens_out, created_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+		c.ID, c.ProjectID, c.TicketID, c.RunID, string(c.Role), c.Profile, c.Model, c.TokensIn, c.CachedTokensIn, c.TokensOut, c.CreatedAt)
 	if err != nil {
 		return err
 	}
@@ -832,7 +832,7 @@ func (p *PostgresStore) AppendLLMCall(ctx context.Context, c *domain.LLMCall) er
 // shortcut: every call is loaded to aggregate; switch to grouped queries when this table gets large.
 func (p *PostgresStore) ListLLMCalls(ctx context.Context) ([]*domain.LLMCall, error) {
 	rows, err := p.pool.Query(ctx, `
-		SELECT id, project_id, ticket_id, run_id, role, profile, model, tokens_in, tokens_out, created_at
+		SELECT id, project_id, ticket_id, run_id, role, profile, model, tokens_in, cached_tokens_in, tokens_out, created_at
 		FROM llm_calls ORDER BY created_at ASC`)
 	if err != nil {
 		return nil, err
@@ -842,7 +842,7 @@ func (p *PostgresStore) ListLLMCalls(ctx context.Context) ([]*domain.LLMCall, er
 	for rows.Next() {
 		var c domain.LLMCall
 		var role string
-		if err := rows.Scan(&c.ID, &c.ProjectID, &c.TicketID, &c.RunID, &role, &c.Profile, &c.Model, &c.TokensIn, &c.TokensOut, &c.CreatedAt); err != nil {
+		if err := rows.Scan(&c.ID, &c.ProjectID, &c.TicketID, &c.RunID, &role, &c.Profile, &c.Model, &c.TokensIn, &c.CachedTokensIn, &c.TokensOut, &c.CreatedAt); err != nil {
 			return nil, err
 		}
 		c.Role = domain.AgentRole(role)

@@ -43,6 +43,7 @@ type ScheduleLookup interface {
 }
 
 type Server struct {
+	repoSyncMu     sync.Mutex
 	cfgMu          sync.RWMutex
 	cfg            *config.Config
 	store          store.Store
@@ -858,8 +859,10 @@ func (s *Server) handleTicketAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Action string `json:"action"` // takeover | claim | close | reopen | return_to_ai
-		Reason string `json:"reason"`
+		Action            string `json:"action"` // takeover | claim | close | reopen | return_to_ai
+		Reason            string `json:"reason"`
+		Resolution        string `json:"resolution"`
+		HumanConclusionMD string `json:"human_conclusion_md"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid body")
@@ -868,6 +871,7 @@ func (s *Server) handleTicketAction(w http.ResponseWriter, r *http.Request) {
 	u := auth.CurrentUser(r.Context())
 	now := time.Now().UTC()
 	from := tk.Status
+	var materials *humanCollaborationSummary
 
 	switch body.Action {
 	case "takeover", "claim":
@@ -878,19 +882,49 @@ func (s *Server) handleTicketAction(w http.ResponseWriter, r *http.Request) {
 		tk.AssigneeUserID = u.ID
 		tk.AssigneeName = u.DisplayName
 	case "close":
+		switch body.Resolution {
+		case "":
+			if tk.Resolution == "" {
+				tk.Resolution = "manual"
+			}
+		case "resolved", "unresolved", "duplicate", "invalid":
+			tk.Resolution = body.Resolution
+		default:
+			writeErr(w, http.StatusBadRequest, "请选择有效的处理结果")
+			return
+		}
+		if note := strings.TrimSpace(body.HumanConclusionMD); note != "" {
+			tk.HumanConclusionMD = note
+		}
+		if !ticket.HasConclusion(tk) || ((body.Resolution == "unresolved" || body.Resolution == "duplicate" || body.Resolution == "invalid") && strings.TrimSpace(tk.HumanConclusionMD) == "") {
+			writeErr(w, http.StatusBadRequest, "请填写处理结论，说明结果和原因")
+			return
+		}
 		if err := ticket.Transition(tk, domain.TicketStatusClosed, now); err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		if tk.Resolution == "" {
-			tk.Resolution = "manual"
-		}
 	case "reopen":
+		if tk.HandlingMode == domain.HandlingModeHuman && tk.Status != domain.TicketStatusClosed {
+			writeErr(w, http.StatusBadRequest, "请使用智能体继续处理")
+			return
+		}
 		if err := ticket.Transition(tk, domain.TicketStatusInvestigating, now); err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
 	case "return_to_ai":
+		if tk.HandlingMode != domain.HandlingModeHuman || (from != domain.TicketStatusHumanHandling && from != domain.TicketStatusEscalated) {
+			writeErr(w, http.StatusBadRequest, "只有人工处理中的工单可以交回智能体")
+			return
+		}
+		timeline, err := s.store.ListTicketEvents(r.Context(), tk.ID)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "无法读取人工处理期间的补充材料")
+			return
+		}
+		summary := summarizeHumanCollaboration(timeline)
+		materials = &summary
 		if err := ticket.Transition(tk, domain.TicketStatusInvestigating, now); err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
@@ -900,13 +934,21 @@ func (s *Server) handleTicketAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ev := newTicketEvent(tk.ID, "status_changed", "human:"+u.Username, map[string]any{
+	payload := map[string]any{
 		"action":        body.Action,
 		"from":          from,
 		"to":            tk.Status,
 		"handling_mode": tk.HandlingMode,
 		"reason":        body.Reason,
-	})
+	}
+	if body.Action == "close" {
+		payload["resolution"] = tk.Resolution
+		payload["human_conclusion_md"] = tk.HumanConclusionMD
+	}
+	if materials != nil {
+		payload["human_collaboration"] = materials
+	}
+	ev := newTicketEvent(tk.ID, "status_changed", "human:"+u.Username, payload)
 	if tk.Status == domain.TicketStatusInvestigating {
 		ev.AgentTrigger = "ticket." + body.Action
 	}
@@ -925,7 +967,7 @@ func (s *Server) handleTicketAction(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, tk)
 }
 
-// handleTechAssistReply handles Human-in-the-Loop tech assist (text + optional uploaded files) and resumes AI.
+// handleTechAssistReply stores collaboration materials and queues AI when it is in charge.
 func (s *Server) handleTechAssistReply(w http.ResponseWriter, r *http.Request) {
 	tk, err := s.store.GetTicket(r.Context(), chi.URLParam(r, "id"))
 	if err != nil {
@@ -933,11 +975,15 @@ func (s *Server) handleTechAssistReply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().UTC()
-	if err := ticket.ApplyTechAssistReply(tk, now); err != nil {
+	if err := ticket.ApplyCollaboration(tk, now); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	u := auth.CurrentUser(r.Context())
+	resumesAgent := tk.HandlingMode == domain.HandlingModeAI
+	s.cfgMu.RLock()
+	dataDir := s.cfg.Storage.DataDir
+	s.cfgMu.RUnlock()
 
 	var contentMD string
 	var uploadedFiles []string
@@ -964,13 +1010,14 @@ func (s *Server) handleTechAssistReply(w http.ResponseWriter, r *http.Request) {
 		}
 		defer r.MultipartForm.RemoveAll()
 		contentMD = r.FormValue("content_md")
-		s.cfgMu.RLock()
-		dataDir := s.cfg.Storage.DataDir
-		s.cfgMu.RUnlock()
 		assistDir := filepath.Join(dataDir, "attachments", tk.ID, "tech_assist")
 		for _, fh := range r.MultipartForm.File["files"] {
 			if err := os.MkdirAll(assistDir, 0o755); err != nil {
 				writeErr(w, http.StatusInternalServerError, "无法创建协助附件目录")
+				return
+			}
+			if !validSinglePathName(fh.Filename) {
+				writeErr(w, http.StatusBadRequest, "无效的附件名称")
 				return
 			}
 			src, err := fh.Open()
@@ -988,9 +1035,13 @@ func (s *Server) handleTechAssistReply(w http.ResponseWriter, r *http.Request) {
 			}
 			savedPaths = append(savedPaths, path)
 			_, copyErr := io.Copy(dst, src)
+			permissionErr := dst.Chown(-1, sandbox.SharedGroupID())
+			if permissionErr == nil {
+				permissionErr = dst.Chmod(0o640)
+			}
 			closeErr := dst.Close()
 			_ = src.Close()
-			if copyErr != nil || closeErr != nil {
+			if copyErr != nil || permissionErr != nil || closeErr != nil {
 				writeErr(w, http.StatusInternalServerError, "无法写入协助附件")
 				return
 			}
@@ -1006,7 +1057,15 @@ func (s *Server) handleTechAssistReply(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		contentMD = body.ContentMD
-		uploadedFiles = body.Files
+		for _, name := range body.Files {
+			file, _, err := openTechAssistFile(dataDir, tk.ID, name)
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, "附件不存在或不属于此工单")
+				return
+			}
+			_ = file.Close()
+			uploadedFiles = append(uploadedFiles, name)
+		}
 	}
 
 	if strings.TrimSpace(contentMD) == "" && len(uploadedFiles) == 0 {
@@ -1014,14 +1073,18 @@ func (s *Server) handleTechAssistReply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tk.TechAssistPrompt = ""
+	if resumesAgent {
+		tk.TechAssistPrompt = ""
+	}
 	ev := newTicketEvent(tk.ID, "tech_assist_replied", "human:"+u.Username, map[string]any{
 		"user_name":     u.DisplayName,
 		"content_md":    contentMD,
 		"files":         uploadedFiles,
-		"resumes_agent": true,
+		"resumes_agent": resumesAgent,
 	})
-	ev.AgentTrigger = "ticket.tech_assist_replied"
+	if resumesAgent {
+		ev.AgentTrigger = "ticket.tech_assist_replied"
+	}
 	if err := s.store.UpdateTicket(r.Context(), tk, ev); err != nil {
 		if errors.Is(err, store.ErrConflict) {
 			writeErr(w, http.StatusConflict, "工单已更新，请刷新后重试")
@@ -1032,10 +1095,14 @@ func (s *Server) handleTechAssistReply(w http.ResponseWriter, r *http.Request) {
 	}
 
 	committed = true
+	confirmation := "已提交补充，恢复智能体处理时将一并交给智能体"
+	if resumesAgent {
+		confirmation = "已提交补充并安排智能体继续排查"
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ticket":         tk,
 		"uploaded_files": uploadedFiles,
-		"message":        "技术协助内容已提交",
+		"message":        confirmation,
 	})
 }
 
@@ -1061,8 +1128,8 @@ func (s *Server) handleMarkFixed(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if body.NoteMD != "" {
-		tk.HumanConclusionMD = body.NoteMD
+	if note := strings.TrimSpace(body.NoteMD); note != "" {
+		tk.HumanConclusionMD = note
 	}
 	ev := newTicketEvent(tk.ID, "issue_fixed", "human:"+u.Username, map[string]any{
 		"fixed_version":   tk.FixedVersion,
@@ -1103,10 +1170,15 @@ func (s *Server) handlePutHumanConclusion(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusBadRequest, "invalid body")
 		return
 	}
+	conclusion := strings.TrimSpace(body.ConclusionMD)
+	if conclusion == "" {
+		writeErr(w, http.StatusBadRequest, "请填写人工结论")
+		return
+	}
 	u := auth.CurrentUser(r.Context())
-	tk.HumanConclusionMD = body.ConclusionMD
+	tk.HumanConclusionMD = conclusion
 	tk.UpdatedAt = time.Now().UTC()
-	ev := newTicketEvent(tk.ID, "conclusion_set", "human:"+u.Username, map[string]any{"kind": "human"})
+	ev := newTicketEvent(tk.ID, "conclusion_set", "human:"+u.Username, map[string]any{"kind": "human", "human_conclusion_md": conclusion})
 	if err := s.store.UpdateTicket(r.Context(), tk, ev); err != nil {
 		if errors.Is(err, store.ErrConflict) {
 			writeErr(w, http.StatusConflict, "工单已更新，请刷新后重试")

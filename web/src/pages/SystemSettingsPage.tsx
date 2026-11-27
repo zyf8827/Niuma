@@ -848,6 +848,7 @@ export function SystemSettingsPage() {
                 children: (
                   <ModelUsagePanel
                     showRoles
+                    periods
                     footnote="总量包含调度、工单、知识整理、记忆反思和知识库迁移。工单页只统计工单 Agent。向量嵌入、语音转写和 OCR 未计入。更早的运行只补记 Token，没有调用次数。"
                   />
                 ),

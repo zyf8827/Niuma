@@ -73,11 +73,11 @@ func ApplyWaitingTimeoutsWithNotify(ctx context.Context, st store.Store, now tim
 			if tk.LastActivityAt.IsZero() || now.Sub(tk.LastActivityAt) < age {
 				continue
 			}
-			if err := ticket.Transition(tk, target, now); err != nil {
-				return count, err
-			}
 			if target == domain.TicketStatusClosed {
 				tk.Resolution = reason
+			}
+			if err := ticket.Transition(tk, target, now); err != nil {
+				return count, err
 			}
 			event := &domain.TicketEvent{
 				ID: domain.NewID("tevt"), TicketID: tk.ID, Type: "status_changed", Actor: "system", CreatedAt: now,

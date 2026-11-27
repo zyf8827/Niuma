@@ -25,20 +25,63 @@ func TestService_MirrorSnapshotAndWorktree(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	svc := NewService(t.TempDir())
-	sha, err := svc.SyncMirror(ctx, "ERP", Config{Name: "backend", URL: srcRepo, ProdBranch: "prod"})
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	relativeData, err := filepath.Rel(cwd, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(relativeData)
+	cfg := Config{Name: "backend", URL: srcRepo, ProdBranch: "prod"}
+	sha, err := svc.SyncMirror(ctx, "ERP", cfg)
 	if err != nil || len(sha) < 7 {
 		t.Fatalf("SyncMirror failed: sha=%q err=%v", sha, err)
+	}
+
+	if snap, err := svc.Snapshot(ctx, "ERP", cfg); err != nil || snap != sha {
+		t.Fatalf("snapshot = %q, want %q: %v", snap, sha, err)
+	}
+	rewritten, err := runGit(ctx, srcRepo, "commit-tree", "HEAD^{tree}", "-m", "rewritten history")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rewritten = strings.TrimSpace(rewritten)
+	if _, err := runGit(ctx, srcRepo, "update-ref", "refs/heads/prod", rewritten); err != nil {
+		t.Fatal(err)
+	}
+	if fetched, err := svc.SyncMirror(ctx, "ERP", cfg); err != nil || fetched != rewritten {
+		t.Fatalf("sync after force update = %q, want %q: %v", fetched, rewritten, err)
+	}
+	if _, err := runGit(ctx, svc.mirrorPath("ERP", "backend"), "gc", "--prune=now"); err != nil {
+		t.Fatal(err)
 	}
 
 	wt, err := svc.CreateWorktree(ctx, "ERP", "ERP-1", "backend", sha)
 	if err != nil {
 		t.Fatalf("CreateWorktree failed: %v", err)
 	}
+	if got := filepath.Dir(wt); got != svc.WorktreeRoot("ERP-1") || !filepath.IsAbs(wt) {
+		t.Fatalf("worktree is outside the mount root: %s", wt)
+	}
+	if _, err := svc.CreateWorktree(ctx, "ERP", "ERP-1", "backend", rewritten); err == nil {
+		t.Fatal("existing worktree with a different commit should be rejected")
+	}
 	guide := svc.ReadGuideFile(wt, "")
 	if !strings.Contains(guide, "Backend Guide") {
 		t.Fatalf("expected AGENTS.md content, got %q", guide)
 	}
+	if _, err := runGit(ctx, srcRepo, "update-ref", "-d", "refs/heads/prod"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SyncMirror(ctx, "ERP", cfg); err == nil {
+		t.Fatal("deleted production branch must not fall back to HEAD")
+	}
+	if _, err := svc.Snapshot(ctx, "ERP", cfg); err == nil {
+		t.Fatal("deleted production branch must not produce a snapshot")
+	}
+
 	if err := svc.RemoveWorktree(ctx, "ERP", "ERP-1", "backend"); err != nil {
 		t.Fatalf("RemoveWorktree failed: %v", err)
 	}

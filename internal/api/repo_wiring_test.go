@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"log/slog"
@@ -66,14 +67,6 @@ func TestRepoWiring_SnapshotWorktreeGuideAndCodeEvidence(t *testing.T) {
 	}
 
 	repoDir := initTestGitRepo(t)
-	now := time.Now().UTC()
-	if err := st.CreateProjectRepo(ctx, &domain.ProjectRepo{
-		ID: "repo_1", ProjectID: prj.ID, Name: "backend", URL: repoDir, ProdBranch: "main",
-		AuthType: domain.RepoAuthNone, CreatedAt: now, UpdatedAt: now,
-	}); err != nil {
-		t.Fatal(err)
-	}
-
 	step := 0
 	modelSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -150,6 +143,26 @@ func TestRepoWiring_SnapshotWorktreeGuideAndCodeEvidence(t *testing.T) {
 	kb := builtin.NewService(sysCfg.Storage.DataDir)
 	s := NewServer(sysCfg, st, authSvc, nil, kb, nil, slog.Default())
 	router := s.Router()
+
+	payload, err := json.Marshal(map[string]string{"name": "backend", "url": repoDir, "prod_branch": "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	repoReq := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+prj.ID+"/repos", bytes.NewReader(payload))
+	repoReq.Header.Set("Content-Type", "application/json")
+	repoReq.AddCookie(&http.Cookie{Name: auth.CookieName, Value: token})
+	repoResponse := httptest.NewRecorder()
+	router.ServeHTTP(repoResponse, repoReq)
+	if repoResponse.Code != http.StatusCreated {
+		t.Fatalf("create repo failed: %d %s", repoResponse.Code, repoResponse.Body)
+	}
+	until := time.Now().Add(5 * time.Second)
+	for len(s.snapshotProjectRepos(ctx, prj)) == 0 {
+		if time.Now().After(until) {
+			t.Fatal("configured repository was not automatically synchronized")
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+prj.ID+"/tickets", strings.NewReader(`{"title":"导出报错"}`))
 	req.Header.Set("Content-Type", "application/json")

@@ -236,11 +236,11 @@ updated_at: 2026-11-26
 	_ = st.AppendLLMCall(ctx, &domain.LLMCall{
 		ID: domain.NewID("lcall"), ProjectID: prj.ID, TicketID: t2.ID, RunID: runID,
 		Role: domain.AgentRoleTicket, Profile: "strong", Model: "deepseek-chat",
-		TokensIn: 14200, TokensOut: 1850, CreatedAt: ended,
+		TokensIn: 14200, CachedTokensIn: 9600, TokensOut: 1850, CreatedAt: ended,
 	})
 	_ = st.AppendLLMCall(ctx, &domain.LLMCall{
 		ID: domain.NewID("lcall"), ProjectID: prj.ID, Role: domain.AgentRoleDispatcher,
-		Profile: "fast", Model: "qwen-plus", TokensIn: 800, TokensOut: 120,
+		Profile: "fast", Model: "qwen-plus", TokensIn: 800, CachedTokensIn: 512, TokensOut: 120,
 		CreatedAt: now.Add(-time.Hour),
 	})
 

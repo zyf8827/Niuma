@@ -67,6 +67,116 @@ body,
   max-width: 100%;
 }
 
+.mendora-run-card {
+  padding: 10px 12px;
+  background: var(--mendora-surface-subtle);
+  border: 1px solid var(--mendora-border);
+  border-radius: 8px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.mendora-run-card:hover {
+  border-color: #a5b4fc;
+}
+
+.mendora-run-card--selected {
+  background: var(--mendora-primary-soft);
+  border-color: var(--mendora-primary);
+}
+
+.mendora-run-event-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mendora-run-event-item {
+  border: 1px solid var(--mendora-border);
+  border-left: 3px solid #6366f1;
+  border-radius: 8px;
+  background: var(--mendora-surface);
+  overflow: hidden;
+}
+
+.mendora-run-event-item--error {
+  border-left-color: #ef4444;
+}
+
+.mendora-run-event-item--expanded {
+  border-color: #c7d2fe;
+}
+
+.mendora-run-event-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 0.12s ease;
+}
+
+.mendora-run-event-header:hover {
+  background: var(--mendora-surface-subtle);
+}
+
+.mendora-run-event-chevron {
+  display: inline-flex;
+  align-items: center;
+  color: var(--mendora-muted);
+  flex-shrink: 0;
+}
+
+.mendora-run-event-seq {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+  min-width: 24px;
+}
+
+.mendora-run-event-summary {
+  flex: 1 1 0%;
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--mendora-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mendora-run-event-time {
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.mendora-run-detail-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px 10px;
+  border-top: 1px solid var(--mendora-border);
+  background: var(--mendora-surface-subtle);
+}
+
+.mendora-run-detail-pre {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  background: var(--mendora-surface);
+  border: 1px solid var(--mendora-border);
+  border-radius: 6px;
+  padding: 8px 10px;
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  max-height: 340px;
+  overflow: auto;
+}
+
 .mendora-tag-wrap {
   white-space: normal !important;
   height: auto !important;

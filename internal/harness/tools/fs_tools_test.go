@@ -58,3 +58,23 @@ func TestStandardToolset_ReadWriteEditBoundaryAndRepair(t *testing.T) {
 		t.Fatalf("expected bash non-zero exit error, got %+v", res)
 	}
 }
+
+func TestWriteRejectsWorkspaceSymlinkEscape(t *testing.T) {
+	workspace := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "outside.txt")
+	if err := os.WriteFile(outside, []byte("unchanged"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(workspace, "link")); err != nil {
+		t.Fatal(err)
+	}
+	bridge := NewFSBridge(sandbox.MountSpec{WorkspaceDir: workspace}, "", nil)
+	result, err := (&WriteTool{bridge: bridge}).Run(t.Context(), json.RawMessage(`{"path":"link","content":"changed"}`), nil)
+	if err != nil || !result.IsError {
+		t.Fatalf("expected symlink to be blocked: %+v %v", result, err)
+	}
+	got, err := os.ReadFile(outside)
+	if err != nil || string(got) != "unchanged" {
+		t.Fatalf("outside file changed: %q %v", got, err)
+	}
+}

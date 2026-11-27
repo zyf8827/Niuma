@@ -39,7 +39,7 @@ func (o *Orchestrator) BuildSystemPrompt(prj *domain.Project) string {
 	roleMem := ""
 	if o.mem != nil {
 		if m, err := o.mem.Read(prj.Key, domain.AgentRoleTicket); err == nil {
-			roleMem = m
+			roleMem = memory.PromptBody(m)
 		}
 	}
 	var b strings.Builder
@@ -48,9 +48,9 @@ func (o *Orchestrator) BuildSystemPrompt(prj *domain.Project) string {
 	b.WriteString("1. 无证据不下结论：严禁凭猜测、常识推断或未验证的假设提交结论。每条结论必须提供可核验的客观证据（知识库路径+原文摘录、代码路径@commit+原文摘录、日志/附件摘录或技术协助回复）。历史工单检索只提供线索，不能当作证据。\n")
 	b.WriteString("2. 合理分流：缺少提问人现场信息（版本、操作系统、操作步骤、报错截图）→ 调用 request_info（一次合并问清最关键的 1–3 个问题）；缺少内部环境/配置/服务端日志/数据库状态 → 优先调用 request_tech_assist（技术协助 HITL，不转人工）；确实超出排查边界或需人工紧急介入 → 调用 request_escalation。\n")
 	b.WriteString("3. 内外口径隔离：submit_conclusion 时严格区分 root_cause（技术根因，仅供内部研发看）与 user_advice（非技术视角操作建议，给不懂技术的现场/客户人员看，严禁出现代码路径、表名、SQL、堆栈或内部服务名）。\n")
-	b.WriteString("\n## 标准排查工作流\n")
-	b.WriteString("1. 先查知识库与历史线索：优先调用 kb_search / kb_read 检查是否命中已知缺陷、FAQ 或排障手册；必要时用 ticket_search 参考相似历史工单。\n")
-	b.WriteString("2. 核查现场附件与代码：若存在 /readonly/attachments/ 附件，先提取关键报错信息；需要核实逻辑或定位异常时，在 /readonly/repos/ 中按现象先锁定对应端（客户端/前端/服务端）再用 grep 与 read 精准查证，避免盲目全库扫描。\n")
+	b.WriteString("\n## 排查与工作区\n")
+	b.WriteString("1. 按当前线索自主选择入口。可用 kb_search / kb_read 查已知问题、FAQ 或排障手册，也可用 ticket_search 参考相似工单。\n")
+	b.WriteString("2. 可在 /workspace 保留笔记、脚本和中间结果供后续运行继续使用。若存在 /readonly/attachments/ 附件，先提取关键报错信息；需要核实逻辑或定位异常时，在 /readonly/repos/ 中按现象先锁定对应端（客户端/前端/服务端）再用 grep 与 read 精准查证，避免盲目全库扫描。\n")
 	b.WriteString("3. 记录关键发现：排查过程有多轮进展时，用 ticket_note 写明已排除项与关键证据，便于技术人员接手或协助。\n")
 	b.WriteString("4. 提交准确结论：确认属于产品代码缺陷或需求缺口时，issue_kind 设为 bug 或 enhancement（迁往 confirmed_issue）；属于操作、配置或环境使用问题时设为 none（迁往 answered）。若存在未验证缺口，不得标 high 置信度。\n\n")
 	if prj.ProfileMD != "" {
@@ -92,6 +92,9 @@ type RunOptions struct {
 	BeforeToolCall runtime.BeforeToolCallHook
 	Publish        runtime.EventSink
 	ExtraTools     []tool.Tool
+	SystemPrompt   string // Optional frozen system prompt reused across multi-run resumes to preserve KV cache.
+	History        []llm.Message
+	SaveHistory    func([]llm.Message) error
 }
 
 func (o *Orchestrator) RunOnce(ctx context.Context, prj *domain.Project, tk *domain.Ticket, profileName, trigger, userPrompt string, env *tool.Env, opts RunOptions) (*domain.AgentRun, *runtime.RunResult, error) {
@@ -145,11 +148,18 @@ func (o *Orchestrator) RunOnce(ctx context.Context, prj *domain.Project, tk *dom
 	if comp.MaxContextTokens <= 0 {
 		comp.MaxContextTokens = opts.MaxContext
 	}
+	sysPrompt := opts.SystemPrompt
+	if sysPrompt == "" {
+		sysPrompt = o.BuildSystemPrompt(prj)
+	}
 	res, err := o.runner.Run(ctx, runtime.RunRequest{
-		RunID:       run.ID,
-		ProfileName: profileName,
-		System:      o.BuildSystemPrompt(prj),
-		InitialUser: userPrompt,
+		RequireYieldPrompt: "请使用工具记录本轮处理结果。已核对证据时调用 submit_conclusion；缺少现场信息时调用 request_info，需要内部协助时调用 request_tech_assist，无法继续时调用 request_escalation。",
+		RunID:              run.ID,
+		ProfileName:        profileName,
+		System:             sysPrompt,
+		InitialUser:        userPrompt,
+		History:            opts.History,
+		SaveHistory:        opts.SaveHistory,
 		Limits: runtime.Limits{
 			MaxSteps:   limits.MaxStepsPerRun,
 			MaxTokens:  maxTokens,
@@ -160,7 +170,13 @@ func (o *Orchestrator) RunOnce(ctx context.Context, prj *domain.Project, tk *dom
 		Compaction:     comp,
 		BeforeToolCall: opts.BeforeToolCall,
 		OnEvent: func(ev *domain.AgentEvent) {
-			if err := o.store.AppendAgentEvent(ctx, ev); err != nil {
+			eventCtx := ctx
+			if ev.Type == "error" {
+				var cancel context.CancelFunc
+				eventCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+				defer cancel()
+			}
+			if err := o.store.AppendAgentEvent(eventCtx, ev); err != nil {
 				eventErr = err
 			} else if opts.Publish != nil {
 				opts.Publish(ev)
@@ -177,7 +193,7 @@ func (o *Orchestrator) RunOnce(ctx context.Context, prj *domain.Project, tk *dom
 	}
 	if ctx.Err() != nil {
 		run.Status = "cancelled"
-	} else if err != nil || eventErr != nil {
+	} else if err != nil || eventErr != nil || run.StopReason == "missing_outcome" {
 		run.Status = "failed"
 	} else {
 		run.Status = "completed"

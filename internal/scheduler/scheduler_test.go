@@ -16,7 +16,7 @@ func TestAutoCloseAnswered(t *testing.T) {
 	old := now.Add(-4 * 24 * time.Hour)
 
 	_ = st.CreateTicket(ctx, &domain.Ticket{
-		ID: "t1", ProjectID: "p1", Number: "ERP-1", Status: domain.TicketStatusAnswered,
+		ID: "t1", ProjectID: "p1", Number: "ERP-1", Status: domain.TicketStatusAnswered, HumanConclusionMD: "已核对并解决",
 		HandlingMode: domain.HandlingModeAI, AnsweredAt: &old, CreatedAt: old, UpdatedAt: old,
 	})
 	_ = st.CreateTicket(ctx, &domain.Ticket{
@@ -48,7 +48,7 @@ func TestAutoCloseAnswered_UsesProjectWindowAndRecordsEvent(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := st.CreateTicket(ctx, &domain.Ticket{
-			ID: id, ProjectID: id, Number: id + "-1", Status: domain.TicketStatusAnswered,
+			ID: id, ProjectID: id, Number: id + "-1", Status: domain.TicketStatusAnswered, HumanConclusionMD: "已核对并解决",
 			HandlingMode: domain.HandlingModeAI, AnsweredAt: &answered,
 		}); err != nil {
 			t.Fatal(err)
