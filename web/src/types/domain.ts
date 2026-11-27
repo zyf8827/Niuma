@@ -358,6 +358,11 @@ export interface RepoSnapshot {
   taken_at: string;
 }
 
+export interface TicketParticipant {
+  id: string;
+  name?: string;
+}
+
 export interface Ticket {
   id: string;
   project_id: string;
@@ -379,6 +384,7 @@ export interface Ticket {
   source_channel?: 'web' | 'dingtalk' | string;
   conversation_type?: 'group' | 'direct' | '' | string;
   reporter_name: string;
+  participants?: TicketParticipant[];
   assignee_name?: string;
   ai_conclusion?: Conclusion;
   human_conclusion_md?: string;
@@ -585,9 +591,11 @@ export interface DingTalkStreamStatus {
   state: 'stopped' | 'connecting' | 'connected' | 'error' | string;
   endpoint?: string;
   connected_at?: string;
+  last_heartbeat_at?: string;
   last_message_at?: string;
   last_error?: string;
   messages_received: number;
+  reconnect_count?: number;
 }
 
 export interface DingTalkBotStatusResponse {

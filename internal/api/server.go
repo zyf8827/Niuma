@@ -503,6 +503,19 @@ func (s *Server) handleUpdateAgentConfig(w http.ResponseWriter, r *http.Request)
 			bot.AppSecret = p.AgentConfig.DingTalkBot.AppSecret
 		}
 		bot.HasAppSecret = strings.TrimSpace(bot.AppSecret) != ""
+		if bot.Enabled && bot.AppKey != "" {
+			if allProjects, listErr := s.store.ListProjects(r.Context()); listErr == nil {
+				for _, other := range allProjects {
+					if other == nil || other.ID == p.ID || other.AgentConfig.DingTalkBot == nil || !other.AgentConfig.DingTalkBot.Enabled {
+						continue
+					}
+					if strings.EqualFold(strings.TrimSpace(other.AgentConfig.DingTalkBot.AppKey), bot.AppKey) {
+						writeErr(w, http.StatusBadRequest, "该钉钉机器人 AppKey 已绑定到项目「"+other.Name+"」，每个项目需绑定独立机器人")
+						return
+					}
+				}
+			}
+		}
 		cfg.DingTalkBot = &bot
 	}
 	if len(cfg.DingTalkGroups) > 0 {

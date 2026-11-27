@@ -3,6 +3,7 @@ package domain
 import (
 	"crypto/rand"
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/oklog/ulid/v2"
@@ -474,42 +475,94 @@ type RepoSnapshot struct {
 	TakenAt   time.Time `json:"taken_at"`
 }
 
+type TicketParticipant struct {
+	ID   string `json:"id"`
+	Name string `json:"name,omitempty"`
+}
+
 type Ticket struct {
-	Revision          int64          `json:"-"`
-	ID                string         `json:"id"`
-	ProjectID         string         `json:"project_id"`
-	Number            string         `json:"number"`
-	Title             string         `json:"title"`
-	Summary           string         `json:"summary"`
-	Status            TicketStatus   `json:"status"`
-	HandlingMode      HandlingMode   `json:"handling_mode"`
-	Kind              string         `json:"kind"` // normal | quick
-	Priority          string         `json:"priority"`
-	Category          string         `json:"category"`
-	IssueKind         IssueKind      `json:"issue_kind"`
-	AffectedVersion   string         `json:"affected_version,omitempty"`
-	FixedVersion      string         `json:"fixed_version,omitempty"`
-	FixRef            string         `json:"fix_ref,omitempty"`
-	FixedAt           *time.Time     `json:"fixed_at,omitempty"`
-	FixedBy           string         `json:"fixed_by,omitempty"`
-	ReporterID        string         `json:"reporter_id"`
-	ReporterName      string         `json:"reporter_name"`
-	ConversationID    string         `json:"conversation_id"`
-	SourceChannel     string         `json:"source_channel,omitempty"`    // web | dingtalk
-	ConversationType  string         `json:"conversation_type,omitempty"` // "" | group | direct
-	AssigneeUserID    string         `json:"assignee_user_id,omitempty"`
-	AssigneeName      string         `json:"assignee_name,omitempty"`
-	AIConclusion      *Conclusion    `json:"ai_conclusion,omitempty"`
-	HumanConclusionMD string         `json:"human_conclusion_md,omitempty"`
-	Resolution        string         `json:"resolution,omitempty"`
-	RepoSnapshots     []RepoSnapshot `json:"repo_snapshots,omitempty"`
-	TechAssistPrompt  string         `json:"tech_assist_prompt,omitempty"`
-	AnsweredAt        *time.Time     `json:"answered_at,omitempty"`
-	ClosedAt          *time.Time     `json:"closed_at,omitempty"`
-	ReopenedCount     int            `json:"reopened_count"`
-	LastActivityAt    time.Time      `json:"last_activity_at"`
-	CreatedAt         time.Time      `json:"created_at"`
-	UpdatedAt         time.Time      `json:"updated_at"`
+	Revision          int64               `json:"-"`
+	ID                string              `json:"id"`
+	ProjectID         string              `json:"project_id"`
+	Number            string              `json:"number"`
+	Title             string              `json:"title"`
+	Summary           string              `json:"summary"`
+	Status            TicketStatus        `json:"status"`
+	HandlingMode      HandlingMode        `json:"handling_mode"`
+	Kind              string              `json:"kind"` // normal | quick
+	Priority          string              `json:"priority"`
+	Category          string              `json:"category"`
+	IssueKind         IssueKind           `json:"issue_kind"`
+	AffectedVersion   string              `json:"affected_version,omitempty"`
+	FixedVersion      string              `json:"fixed_version,omitempty"`
+	FixRef            string              `json:"fix_ref,omitempty"`
+	FixedAt           *time.Time          `json:"fixed_at,omitempty"`
+	FixedBy           string              `json:"fixed_by,omitempty"`
+	ReporterID        string              `json:"reporter_id"`
+	ReporterName      string              `json:"reporter_name"`
+	Participants      []TicketParticipant `json:"participants,omitempty"`
+	ConversationID    string              `json:"conversation_id"`
+	SourceChannel     string              `json:"source_channel,omitempty"`    // web | dingtalk
+	ConversationType  string              `json:"conversation_type,omitempty"` // "" | group | direct
+	AssigneeUserID    string              `json:"assignee_user_id,omitempty"`
+	AssigneeName      string              `json:"assignee_name,omitempty"`
+	AIConclusion      *Conclusion         `json:"ai_conclusion,omitempty"`
+	HumanConclusionMD string              `json:"human_conclusion_md,omitempty"`
+	Resolution        string              `json:"resolution,omitempty"`
+	RepoSnapshots     []RepoSnapshot      `json:"repo_snapshots,omitempty"`
+	TechAssistPrompt  string              `json:"tech_assist_prompt,omitempty"`
+	AnsweredAt        *time.Time          `json:"answered_at,omitempty"`
+	ClosedAt          *time.Time          `json:"closed_at,omitempty"`
+	ReopenedCount     int                 `json:"reopened_count"`
+	LastActivityAt    time.Time           `json:"last_activity_at"`
+	CreatedAt         time.Time           `json:"created_at"`
+	UpdatedAt         time.Time           `json:"updated_at"`
+}
+
+// AddParticipant records a discussant on the ticket, deduplicated by platform ID.
+// Returns true when the participants slice was modified.
+func (t *Ticket) AddParticipant(id, name string) bool {
+	if t == nil {
+		return false
+	}
+	id = strings.TrimSpace(id)
+	name = strings.TrimSpace(name)
+	if id == "" {
+		return false
+	}
+	for i := range t.Participants {
+		if t.Participants[i].ID == id {
+			if t.Participants[i].Name == "" && name != "" {
+				t.Participants[i].Name = name
+				return true
+			}
+			return false
+		}
+	}
+	t.Participants = append(t.Participants, TicketParticipant{ID: id, Name: name})
+	return true
+}
+
+// ParticipantIDs returns ordered, deduplicated platform IDs of the reporter and all participants.
+func (t *Ticket) ParticipantIDs() []string {
+	if t == nil {
+		return nil
+	}
+	seen := make(map[string]bool, len(t.Participants)+1)
+	var out []string
+	add := func(id string) {
+		id = strings.TrimSpace(id)
+		if id == "" || seen[id] {
+			return
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	add(t.ReporterID)
+	for _, p := range t.Participants {
+		add(p.ID)
+	}
+	return out
 }
 
 type TicketEvent struct {

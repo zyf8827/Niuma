@@ -16,18 +16,25 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
-const wsGUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+const (
+	wsGUID         = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+	wsWriteTimeout = 10 * time.Second
+)
 
 // wsConn is a minimal stdlib RFC6455 WebSocket client for DingTalk Stream mode.
 type wsConn struct {
-	conn    net.Conn
-	br      *bufio.Reader
-	writeMu sync.Mutex
-	closeMu sync.Mutex
-	closed  bool
+	conn         net.Conn
+	br           *bufio.Reader
+	writeMu      sync.Mutex
+	closeMu      sync.Mutex
+	closed       bool
+	readTimeout  time.Duration
+	lastActivity atomic.Int64
+	onHeartbeat  func()
 }
 
 func dialWebSocket(ctx context.Context, rawURL string) (*wsConn, error) {
@@ -56,7 +63,10 @@ func dialWebSocket(ctx context.Context, rawURL string) (*wsConn, error) {
 		return nil, fmt.Errorf("unsupported websocket scheme %q", u.Scheme)
 	}
 
-	dialer := &net.Dialer{Timeout: 15 * time.Second}
+	dialer := &net.Dialer{
+		Timeout:   15 * time.Second,
+		KeepAlive: 15 * time.Second,
+	}
 	rawConn, err := dialer.DialContext(ctx, "tcp", host)
 	if err != nil {
 		return nil, err
@@ -117,7 +127,21 @@ func dialWebSocket(ctx context.Context, rawURL string) (*wsConn, error) {
 		return nil, errors.New("invalid Sec-WebSocket-Accept header")
 	}
 	_ = conn.SetDeadline(time.Time{})
-	return &wsConn{conn: conn, br: br}, nil
+	w := &wsConn{conn: conn, br: br}
+	w.lastActivity.Store(time.Now().UTC().UnixNano())
+	return w, nil
+}
+
+func (c *wsConn) SetReadTimeout(d time.Duration) {
+	c.readTimeout = d
+}
+
+func (c *wsConn) SetOnHeartbeat(fn func()) {
+	c.onHeartbeat = fn
+}
+
+func (c *wsConn) WritePing(payload []byte) error {
+	return c.writeFrame(0x9, payload)
 }
 
 func computeAcceptKey(secKey string) string {
@@ -138,19 +162,29 @@ func (c *wsConn) ReadText(ctx context.Context) ([]byte, error) {
 
 	var frag []byte
 	for {
+		if c.readTimeout > 0 {
+			_ = c.conn.SetReadDeadline(time.Now().Add(c.readTimeout))
+		}
 		fin, opcode, payload, err := c.readFrame()
 		if err != nil {
 			return nil, err
 		}
+		c.lastActivity.Store(time.Now().UTC().UnixNano())
 		switch opcode {
 		case 0x8: // Close
 			_ = c.writeFrame(0x8, nil)
 			return nil, io.EOF
 		case 0x9: // Ping
+			if c.onHeartbeat != nil {
+				c.onHeartbeat()
+			}
 			if err := c.writeFrame(0xA, payload); err != nil {
 				return nil, err
 			}
 		case 0xA: // Pong
+			if c.onHeartbeat != nil {
+				c.onHeartbeat()
+			}
 			continue
 		case 0x1, 0x2: // Text / Binary
 			if fin && len(frag) == 0 {
@@ -264,6 +298,7 @@ func (c *wsConn) writeFrame(opcode byte, payload []byte) error {
 	for i := 0; i < n; i++ {
 		frame[idx+i] = payload[i] ^ maskKey[i%4]
 	}
+	_ = c.conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
 	_, err := c.conn.Write(frame)
 	return err
 }

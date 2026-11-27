@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -18,30 +19,41 @@ import (
 	"mendora/internal/domain"
 )
 
+type richSegment struct {
+	Type                string `json:"type,omitempty"`
+	Text                string `json:"text,omitempty"`
+	DownloadCode        string `json:"downloadCode,omitempty"`
+	PictureDownloadCode string `json:"pictureDownloadCode,omitempty"`
+	AudioDownloadCode   string `json:"audioDownloadCode,omitempty"`
+	FileName            string `json:"fileName,omitempty"`
+}
+
 type BotCallback struct {
-	ConversationID            string `json:"conversationId"`
-	ConversationType          string `json:"conversationType"` // 1=direct, 2=group
-	ConversationTitle         string `json:"conversationTitle"`
-	RobotCode                 string `json:"robotCode"`
-	MsgID                     string `json:"msgId"`
-	MsgType                   string `json:"msgtype"`
-	SenderID                  string `json:"senderId"`
-	SenderStaffID             string `json:"senderStaffId"`
-	SenderNick                string `json:"senderNick"`
-	CreateAt                  int64  `json:"createAt"`
-	IsInAtList                bool   `json:"isInAtList"`
+	ConversationID    string `json:"conversationId"`
+	ConversationType  string `json:"conversationType"` // 1=direct, 2=group
+	ConversationTitle string `json:"conversationTitle"`
+	RobotCode         string `json:"robotCode"`
+	ChatbotUserID     string `json:"chatbotUserId"`
+	MsgID             string `json:"msgId"`
+	MsgType           string `json:"msgtype"`
+	SenderID          string `json:"senderId"`
+	SenderStaffID     string `json:"senderStaffId"`
+	SenderNick        string `json:"senderNick"`
+	CreateAt          int64  `json:"createAt"`
+	IsInAtList        bool   `json:"isInAtList"`
+	AtUsers           []struct {
+		DingtalkID string `json:"dingtalkId"`
+		StaffID    string `json:"staffId,omitempty"`
+	} `json:"atUsers,omitempty"`
 	SessionWebhook            string `json:"sessionWebhook"`
 	SessionWebhookExpiredTime int64  `json:"sessionWebhookExpiredTime"`
 	Text                      *struct {
 		Content string `json:"content"`
 	} `json:"text,omitempty"`
 	Content *struct {
-		RichText []struct {
-			Text         string `json:"text,omitempty"`
-			DownloadCode string `json:"downloadCode,omitempty"`
-		} `json:"richText,omitempty"`
-		DownloadCode string `json:"downloadCode,omitempty"`
-		FileName     string `json:"fileName,omitempty"`
+		RichText     json.RawMessage `json:"richText,omitempty"`
+		DownloadCode string          `json:"downloadCode,omitempty"`
+		FileName     string          `json:"fileName,omitempty"`
 	} `json:"content,omitempty"`
 	IsReplyMsg bool `json:"isReplyMsg"`
 	RepliedMsg *struct {
@@ -84,9 +96,65 @@ func VerifyCallbackSignature(appSecret, timestampHeader, signHeader string, now 
 	mac.Write([]byte(tsRaw + "\n" + secret))
 	expected := base64.StdEncoding.EncodeToString(mac.Sum(nil))
 	if !hmac.Equal([]byte(expected), []byte(signRaw)) {
-		return fmt.Errorf("invalid dingtalk callback signature")
+		// DingTalk may deliver "+" / "/" / "=" URL-encoded in HTTP headers.
+		decoded, decErr := url.QueryUnescape(signRaw)
+		if decErr != nil || !hmac.Equal([]byte(expected), []byte(decoded)) {
+			return fmt.Errorf("invalid dingtalk callback signature")
+		}
 	}
 	return nil
+}
+
+func parseRichTextSegments(raw json.RawMessage) []richSegment {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return nil
+	}
+	var flat []richSegment
+	if json.Unmarshal(raw, &flat) == nil {
+		return flat
+	}
+	var nested [][]richSegment
+	if json.Unmarshal(raw, &nested) == nil {
+		var out []richSegment
+		for _, row := range nested {
+			out = append(out, row...)
+		}
+		return out
+	}
+	return nil
+}
+
+func attachmentPlaceholder(kind, fileName string) string {
+	if strings.TrimSpace(fileName) != "" {
+		return "[文件:" + strings.TrimSpace(fileName) + "]"
+	}
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "picture", "image":
+		return "[图片]"
+	case "audio", "voice":
+		return "[语音]"
+	case "video":
+		return "[视频]"
+	default:
+		return "[文件]"
+	}
+}
+
+func chatbotInAtUsers(chatbotUserID string, atUsers []struct {
+	DingtalkID string `json:"dingtalkId"`
+	StaffID    string `json:"staffId,omitempty"`
+}) bool {
+	botID := strings.TrimSpace(chatbotUserID)
+	if botID == "" {
+		return false
+	}
+	for _, u := range atUsers {
+		if strings.TrimSpace(u.DingtalkID) == botID {
+			return true
+		}
+	}
+	return false
 }
 
 // ParseBotCallbackFull normalizes a DingTalk enterprise internal app bot callback (HTTP or Stream).
@@ -104,22 +172,27 @@ func ParseBotCallbackFull(raw []byte) (ParsedCallback, error) {
 		textParts = append(textParts, strings.TrimSpace(cb.Text.Content))
 	}
 	if cb.Content != nil {
-		for _, rt := range cb.Content.RichText {
-			if strings.TrimSpace(rt.Text) != "" {
-				textParts = append(textParts, strings.TrimSpace(rt.Text))
+		hasRichAtt := false
+		for _, seg := range parseRichTextSegments(cb.Content.RichText) {
+			if strings.TrimSpace(seg.Text) != "" {
+				textParts = append(textParts, strings.TrimSpace(seg.Text))
+			}
+			if seg.Type != "" && seg.Type != "text" {
+				hasRichAtt = true
+				textParts = append(textParts, attachmentPlaceholder(seg.Type, seg.FileName))
 			}
 		}
-		if cb.Content.FileName != "" {
-			textParts = append(textParts, "[文件:"+cb.Content.FileName+"]")
+		if !hasRichAtt && (cb.Content.DownloadCode != "" || cb.Content.FileName != "") {
+			textParts = append(textParts, attachmentPlaceholder(cb.MsgType, cb.Content.FileName))
 		}
 	}
 	replyTo := ""
 	if cb.IsReplyMsg && cb.RepliedMsg != nil {
 		replyTo = cb.RepliedMsg.MsgID
 	}
-	senderID := cb.SenderStaffID
+	senderID := strings.TrimSpace(cb.SenderStaffID)
 	if senderID == "" {
-		senderID = cb.SenderID
+		senderID = strings.TrimSpace(cb.SenderID)
 	}
 	sentAt := time.Now().UTC()
 	if cb.CreateAt > 0 {
@@ -139,7 +212,7 @@ func ParseBotCallbackFull(raw []byte) (ParsedCallback, error) {
 		SentAt:         sentAt,
 		Kind:           cb.MsgType,
 		Text:           strings.Join(textParts, "\n"),
-		MentionsBot:    cb.IsInAtList || convType == channel.ConvDirect,
+		MentionsBot:    cb.IsInAtList || convType == channel.ConvDirect || chatbotInAtUsers(cb.ChatbotUserID, cb.AtUsers),
 		ReplyToMsgID:   replyTo,
 		Source:         channel.SourcePush,
 	}
@@ -173,14 +246,40 @@ func NewBotSender() *BotSender {
 	}
 }
 
-func appendMentionTokens(text string, atUserIDs []string) string {
-	var tokens []string
-	for _, uid := range atUserIDs {
-		u := strings.TrimSpace(uid)
-		if u == "" || strings.Contains(text, "@"+u) {
+// FilterMentionUserIDs keeps valid enterprise staffIds for Webhook @ mentions and drops
+// temporary conversation IDs ($:LWCP_v1:... / openDingTalkId) that DingTalk cannot @.
+func FilterMentionUserIDs(atUserIDs []string) []string {
+	seen := make(map[string]bool, len(atUserIDs))
+	var out []string
+	for _, raw := range atUserIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" || strings.HasPrefix(id, "$:") || seen[id] {
 			continue
 		}
-		tokens = append(tokens, "@"+u)
+		seen[id] = true
+		out = append(out, id)
+	}
+	return out
+}
+
+func buildAtPayload(atUserIDs []string) map[string]any {
+	if len(atUserIDs) == 0 {
+		return nil
+	}
+	return map[string]any{
+		"atUserIds": atUserIDs,
+		"atMobiles": []string{},
+		"isAtAll":   false,
+	}
+}
+
+func appendMentionTokens(text string, atUserIDs []string) string {
+	var tokens []string
+	for _, uid := range FilterMentionUserIDs(atUserIDs) {
+		if strings.Contains(text, "@"+uid) {
+			continue
+		}
+		tokens = append(tokens, "@"+uid)
 	}
 	if len(tokens) == 0 {
 		return text
@@ -196,16 +295,20 @@ func (s *BotSender) SendMarkdown(ctx context.Context, webhookURL string, tk *dom
 	if err := s.guard.Check(tk, md, isManualRelay); err != nil {
 		return err
 	}
-	text := appendMentionTokens(md, atUserIDs)
+	if strings.TrimSpace(title) == "" {
+		title = "通知"
+	}
+	validAt := FilterMentionUserIDs(atUserIDs)
+	text := appendMentionTokens(md, validAt)
 	payload := map[string]any{
 		"msgtype": "markdown",
 		"markdown": map[string]string{
 			"title": title,
 			"text":  text,
 		},
-		"at": map[string]any{
-			"atUserIds": atUserIDs,
-		},
+	}
+	if at := buildAtPayload(validAt); at != nil {
+		payload["at"] = at
 	}
 	return s.postJSON(ctx, webhookURL, payload)
 }
@@ -234,9 +337,16 @@ func (s *BotSender) SendConclusionCard(ctx context.Context, webhookURL string, t
 			{"title": "转人工", "actionURL": page + "?card_action=request_human"},
 		}
 	}
+	var atIDs []string
+	if tk.ConversationType != string(channel.ConvDirect) {
+		atIDs = FilterMentionUserIDs(tk.ParticipantIDs())
+	}
 	payload := map[string]any{
 		"msgtype":    "actionCard",
 		"actionCard": card,
+	}
+	if at := buildAtPayload(atIDs); at != nil {
+		payload["at"] = at
 	}
 	return s.postJSON(ctx, webhookURL, payload)
 }
@@ -261,9 +371,16 @@ func (s *BotSender) postJSON(ctx context.Context, url string, payload any) error
 		var result struct {
 			ErrCode int    `json:"errcode"`
 			ErrMsg  string `json:"errmsg"`
+			Code    string `json:"code"`
+			Message string `json:"message"`
 		}
-		if json.Unmarshal(raw, &result) == nil && result.ErrCode != 0 {
-			return fmt.Errorf("dingtalk webhook error %d: %s", result.ErrCode, result.ErrMsg)
+		if json.Unmarshal(raw, &result) == nil {
+			if result.ErrCode != 0 {
+				return fmt.Errorf("dingtalk webhook error %d: %s", result.ErrCode, result.ErrMsg)
+			}
+			if result.Code != "" {
+				return fmt.Errorf("dingtalk webhook error %s: %s", result.Code, result.Message)
+			}
 		}
 	}
 	return nil
@@ -302,14 +419,15 @@ func (s *WebhookSender) SendText(ctx context.Context, convID, text string, menti
 	if err := s.bot.guard.Check(nil, text, false); err != nil {
 		return "", err
 	}
+	validAt := FilterMentionUserIDs(mentionIDs)
 	payload := map[string]any{
 		"msgtype": "text",
 		"text": map[string]string{
-			"content": text,
+			"content": appendMentionTokens(text, validAt),
 		},
-		"at": map[string]any{
-			"atUserIds": mentionIDs,
-		},
+	}
+	if at := buildAtPayload(validAt); at != nil {
+		payload["at"] = at
 	}
 	if err := s.bot.postJSON(ctx, webhookURL, payload); err != nil {
 		return "", err

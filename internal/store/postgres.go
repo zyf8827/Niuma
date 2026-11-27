@@ -299,25 +299,26 @@ func (p *PostgresStore) CreateTicket(ctx context.Context, t *domain.Ticket, even
 		concRaw, _ = json.Marshal(t.AIConclusion)
 	}
 	snapRaw, _ := json.Marshal(t.RepoSnapshots)
+	partRaw := marshalParticipants(t.Participants)
 	_, err = tx.Exec(ctx, `
 		INSERT INTO tickets (
 			id, project_id, number, title, summary, status, handling_mode, kind, priority, category,
 			issue_kind, affected_version, fixed_version, fix_ref, fixed_at, fixed_by,
-			reporter_id, reporter_name, conversation_id, assignee_user_id,
+			reporter_id, reporter_name, participants, conversation_id, assignee_user_id,
 			ai_conclusion, human_conclusion_md, resolution, repo_snapshots, tech_assist_prompt,
 			answered_at, closed_at, reopened_count, last_activity_at, created_at, updated_at,
 			source_channel, conversation_type
 		) VALUES (
 			$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,
 			$11,$12,$13,$14,$15,$16,
-			$17,$18,$19,$20,
-			$21,$22,$23,$24,$25,
-			$26,$27,$28,$29,$30,$31,
-			$32,$33
+			$17,$18,$19,$20,$21,
+			$22,$23,$24,$25,$26,
+			$27,$28,$29,$30,$31,$32,
+			$33,$34
 		)`,
 		t.ID, t.ProjectID, t.Number, t.Title, t.Summary, string(t.Status), string(t.HandlingMode), t.Kind, t.Priority, t.Category,
 		string(t.IssueKind), t.AffectedVersion, t.FixedVersion, t.FixRef, t.FixedAt, t.FixedBy,
-		t.ReporterID, t.ReporterName, t.ConversationID, t.AssigneeUserID,
+		t.ReporterID, t.ReporterName, partRaw, t.ConversationID, t.AssigneeUserID,
 		concRaw, t.HumanConclusionMD, t.Resolution, snapRaw, t.TechAssistPrompt,
 		t.AnsweredAt, t.ClosedAt, t.ReopenedCount, t.LastActivityAt, t.CreatedAt, t.UpdatedAt,
 		t.SourceChannel, t.ConversationType)
@@ -340,7 +341,7 @@ func (p *PostgresStore) GetTicket(ctx context.Context, id string) (*domain.Ticke
 	return p.scanTicket(p.pool.QueryRow(ctx, `
 		SELECT id, project_id, number, title, summary, status, handling_mode, kind, priority, category,
 			issue_kind, affected_version, fixed_version, fix_ref, fixed_at, fixed_by,
-			reporter_id, reporter_name, conversation_id, assignee_user_id,
+			reporter_id, reporter_name, participants, conversation_id, assignee_user_id,
 			ai_conclusion, human_conclusion_md, resolution, repo_snapshots, tech_assist_prompt,
 			answered_at, closed_at, reopened_count, last_activity_at, created_at, updated_at, revision,
 			source_channel, conversation_type
@@ -351,7 +352,7 @@ func (p *PostgresStore) ListTickets(ctx context.Context, f TicketFilter) ([]*dom
 	rows, err := p.pool.Query(ctx, `
 		SELECT id, project_id, number, title, summary, status, handling_mode, kind, priority, category,
 			issue_kind, affected_version, fixed_version, fix_ref, fixed_at, fixed_by,
-			reporter_id, reporter_name, conversation_id, assignee_user_id,
+			reporter_id, reporter_name, participants, conversation_id, assignee_user_id,
 			ai_conclusion, human_conclusion_md, resolution, repo_snapshots, tech_assist_prompt,
 			answered_at, closed_at, reopened_count, last_activity_at, created_at, updated_at, revision,
 			source_channel, conversation_type
@@ -389,6 +390,7 @@ func (p *PostgresStore) UpdateTicket(ctx context.Context, t *domain.Ticket, even
 		concRaw, _ = json.Marshal(t.AIConclusion)
 	}
 	snapRaw, _ := json.Marshal(t.RepoSnapshots)
+	partRaw := marshalParticipants(t.Participants)
 	var revision int64
 	err = tx.QueryRow(ctx, `
 		UPDATE tickets SET
@@ -396,13 +398,13 @@ func (p *PostgresStore) UpdateTicket(ctx context.Context, t *domain.Ticket, even
 			issue_kind=$8, affected_version=$9, fixed_version=$10, fix_ref=$11, fixed_at=$12, fixed_by=$13,
 			assignee_user_id=$14, ai_conclusion=$15, human_conclusion_md=$16, resolution=$17,
 			repo_snapshots=$18, tech_assist_prompt=$19, answered_at=$20, closed_at=$21,
-			reopened_count=$22, last_activity_at=$23, updated_at=$24, revision=revision+1
-		WHERE id=$1 AND revision=$25 RETURNING revision`,
+			reopened_count=$22, last_activity_at=$23, updated_at=$24, participants=$25, revision=revision+1
+		WHERE id=$1 AND revision=$26 RETURNING revision`,
 		t.ID, t.Title, t.Summary, string(t.Status), string(t.HandlingMode), t.Priority, t.Category,
 		string(t.IssueKind), t.AffectedVersion, t.FixedVersion, t.FixRef, t.FixedAt, t.FixedBy,
 		t.AssigneeUserID, concRaw, t.HumanConclusionMD, t.Resolution,
 		snapRaw, t.TechAssistPrompt, t.AnsweredAt, t.ClosedAt,
-		t.ReopenedCount, t.LastActivityAt, t.UpdatedAt, t.Revision).Scan(&revision)
+		t.ReopenedCount, t.LastActivityAt, t.UpdatedAt, partRaw, t.Revision).Scan(&revision)
 	if errors.Is(err, pgx.ErrNoRows) {
 		var exists bool
 		if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM tickets WHERE id=$1)`, t.ID).Scan(&exists); err != nil {
@@ -429,14 +431,25 @@ func (p *PostgresStore) UpdateTicket(ctx context.Context, t *domain.Ticket, even
 	return nil
 }
 
+func marshalParticipants(list []domain.TicketParticipant) []byte {
+	if len(list) == 0 {
+		return []byte("[]")
+	}
+	b, err := json.Marshal(list)
+	if err != nil {
+		return []byte("[]")
+	}
+	return b
+}
+
 func (p *PostgresStore) scanTicket(row pgx.Row) (*domain.Ticket, error) {
 	var t domain.Ticket
 	var status, mode, issueKind string
-	var concRaw, snapRaw []byte
+	var concRaw, snapRaw, partRaw []byte
 	if err := row.Scan(
 		&t.ID, &t.ProjectID, &t.Number, &t.Title, &t.Summary, &status, &mode, &t.Kind, &t.Priority, &t.Category,
 		&issueKind, &t.AffectedVersion, &t.FixedVersion, &t.FixRef, &t.FixedAt, &t.FixedBy,
-		&t.ReporterID, &t.ReporterName, &t.ConversationID, &t.AssigneeUserID,
+		&t.ReporterID, &t.ReporterName, &partRaw, &t.ConversationID, &t.AssigneeUserID,
 		&concRaw, &t.HumanConclusionMD, &t.Resolution, &snapRaw, &t.TechAssistPrompt,
 		&t.AnsweredAt, &t.ClosedAt, &t.ReopenedCount, &t.LastActivityAt, &t.CreatedAt, &t.UpdatedAt, &t.Revision,
 		&t.SourceChannel, &t.ConversationType,
@@ -449,6 +462,9 @@ func (p *PostgresStore) scanTicket(row pgx.Row) (*domain.Ticket, error) {
 	t.Status = domain.TicketStatus(status)
 	t.HandlingMode = domain.HandlingMode(mode)
 	t.IssueKind = domain.IssueKind(issueKind)
+	if len(partRaw) > 0 {
+		_ = json.Unmarshal(partRaw, &t.Participants)
+	}
 	if len(concRaw) > 0 {
 		var c domain.Conclusion
 		if json.Unmarshal(concRaw, &c) == nil {

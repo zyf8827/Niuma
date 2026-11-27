@@ -76,7 +76,7 @@ Web 建单、重开、交回 AI 和技术协助回复会将工单变化及时间
 
 ## 3. 调度 Agent（`agents/dispatcher`）
 
-每个项目一份配置，没有常驻长会话。`@` 或单聊进来时现拼一轮：角色约束、Project 档案、本角色私有记忆、本会话未关闭工单、回溯窗口。钉钉出站走 `dingtalkOutboundSender`，`reply` 发送前过 `OutboundGuard`。
+每个项目一份配置，没有常驻长会话。`@` 或单聊进来时现拼一轮：角色约束、会话类型（单聊隔离 / 群聊多人同问题归并）、Project 档案、本角色私有记忆、本会话未关闭工单（含相关讨论人）、回溯窗口（含发送人 ID）。钉钉出站走 `dingtalkOutboundSender`，`reply` 发送前过 `OutboundGuard`；群聊回复关联工单时自动 `@` 工单所有相关讨论人，单聊则直接回复当前用户。
 
 项目详情「Agent 设置 → 调度 Agent」写入 `agent_config.dispatcher`，缺省由 `DispatcherConfig.Resolved` 补上：
 

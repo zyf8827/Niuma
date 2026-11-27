@@ -64,6 +64,7 @@ CREATE TABLE IF NOT EXISTS tickets (
   fixed_by TEXT NOT NULL DEFAULT '',
   reporter_id TEXT NOT NULL DEFAULT '',
   reporter_name TEXT NOT NULL DEFAULT '',
+  participants JSONB NOT NULL DEFAULT '[]'::jsonb,
   conversation_id TEXT NOT NULL DEFAULT '',
   source_channel TEXT NOT NULL DEFAULT '',
   conversation_type TEXT NOT NULL DEFAULT '',
@@ -85,6 +86,7 @@ CREATE TABLE IF NOT EXISTS tickets (
 ALTER TABLE tickets ADD COLUMN IF NOT EXISTS revision BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE tickets ADD COLUMN IF NOT EXISTS source_channel TEXT NOT NULL DEFAULT '';
 ALTER TABLE tickets ADD COLUMN IF NOT EXISTS conversation_type TEXT NOT NULL DEFAULT '';
+ALTER TABLE tickets ADD COLUMN IF NOT EXISTS participants JSONB NOT NULL DEFAULT '[]'::jsonb;
 
 CREATE TABLE IF NOT EXISTS ticket_counters (
   project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,

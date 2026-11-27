@@ -62,10 +62,10 @@ func TestOpenAPIClient_TokenCacheAndSendGroupMessages(t *testing.T) {
 	if len(sendBodies) != 2 {
 		t.Fatalf("expected 2 send requests, got %d", len(sendBodies))
 	}
-	if sendBodies[0]["robotCode"] != "robot_code_1" || sendBodies[0]["msgKey"] != "sampleText" || !strings.Contains(sendBodies[0]["msgParam"], "@u_1") {
-		t.Fatalf("unexpected sampleText body: %+v", sendBodies[0])
+	if sendBodies[0]["robotCode"] != "robot_code_1" || sendBodies[0]["msgKey"] != "sampleText" || strings.Contains(sendBodies[0]["msgParam"], "@u_1") {
+		t.Fatalf("unexpected sampleText body (OpenAPI must not inject literal @userId): %+v", sendBodies[0])
 	}
-	if sendBodies[1]["msgKey"] != "sampleMarkdown" || !strings.Contains(sendBodies[1]["msgParam"], "建议重试") {
+	if sendBodies[1]["msgKey"] != "sampleMarkdown" || !strings.Contains(sendBodies[1]["msgParam"], "建议重试") || strings.Contains(sendBodies[1]["msgParam"], "@u_1") {
 		t.Fatalf("unexpected sampleMarkdown body: %+v", sendBodies[1])
 	}
 

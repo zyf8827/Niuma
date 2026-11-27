@@ -127,10 +127,12 @@ func (c *OpenAPIClient) GetAccessToken(ctx context.Context) (string, error) {
 	return parsed.AccessToken, nil
 }
 
-func (c *OpenAPIClient) SendGroupText(ctx context.Context, convID, text string, mentionIDs []string) (string, error) {
-	msgText := appendMentionTokens(text, mentionIDs)
+// SendGroupText sends a plain text message via DingTalk Robot OpenAPI.
+// DingTalk's OpenAPI sampleText template does not support @ mentions (any @userId renders as literal text),
+// so mentionIDs are intentionally omitted; real @ mentions require sessionWebhook or a custom group webhook.
+func (c *OpenAPIClient) SendGroupText(ctx context.Context, convID, text string, _ []string) (string, error) {
 	return c.sendGroupMessage(ctx, convID, "sampleText", map[string]string{
-		"content": msgText,
+		"content": text,
 	})
 }
 
@@ -140,14 +142,16 @@ func (c *OpenAPIClient) SendDirectText(ctx context.Context, userID, text string)
 	})
 }
 
-func (c *OpenAPIClient) SendGroupMarkdown(ctx context.Context, convID, title, md string, mentionIDs []string) (string, error) {
+// SendGroupMarkdown sends a Markdown message via DingTalk Robot OpenAPI.
+// DingTalk's OpenAPI sampleMarkdown template does not support @ mentions (any @userId renders as literal text),
+// so mentionIDs are intentionally omitted; real @ mentions require sessionWebhook or a custom group webhook.
+func (c *OpenAPIClient) SendGroupMarkdown(ctx context.Context, convID, title, md string, _ []string) (string, error) {
 	if strings.TrimSpace(title) == "" {
 		title = "通知"
 	}
-	msgMD := appendMentionTokens(md, mentionIDs)
 	return c.sendGroupMessage(ctx, convID, "sampleMarkdown", map[string]string{
 		"title": title,
-		"text":  msgMD,
+		"text":  md,
 	})
 }
 

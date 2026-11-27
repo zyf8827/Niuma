@@ -279,10 +279,20 @@ func (m *MemoryStore) NextTicketNumber(_ context.Context, projectID, projectKey 
 	return fmt.Sprintf("%s-%d", projectKey, m.ticketSeq[projectID]), nil
 }
 
+func cloneTicket(t *domain.Ticket) *domain.Ticket {
+	cp := *t
+	if len(t.Participants) > 0 {
+		cp.Participants = append([]domain.TicketParticipant(nil), t.Participants...)
+	}
+	if len(t.RepoSnapshots) > 0 {
+		cp.RepoSnapshots = append([]domain.RepoSnapshot(nil), t.RepoSnapshots...)
+	}
+	return &cp
+}
+
 func (m *MemoryStore) CreateTicket(_ context.Context, t *domain.Ticket, events ...*domain.TicketEvent) error {
 	m.mu.Lock()
-	cp := *t
-	m.tickets[t.ID] = &cp
+	m.tickets[t.ID] = cloneTicket(t)
 	for _, event := range events {
 		m.appendTicketEvent(event)
 	}
@@ -298,8 +308,7 @@ func (m *MemoryStore) GetTicket(_ context.Context, id string) (*domain.Ticket, e
 	if !ok {
 		return nil, ErrNotFound
 	}
-	cp := *t
-	return &cp, nil
+	return cloneTicket(t), nil
 }
 
 func (m *MemoryStore) ListTickets(_ context.Context, f TicketFilter) ([]*domain.Ticket, error) {
@@ -326,8 +335,7 @@ func (m *MemoryStore) ListTickets(_ context.Context, f TicketFilter) ([]*domain.
 				continue
 			}
 		}
-		cp := *t
-		out = append(out, &cp)
+		out = append(out, cloneTicket(t))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].UpdatedAt.After(out[j].UpdatedAt) })
 	return out, nil
@@ -345,8 +353,7 @@ func (m *MemoryStore) UpdateTicket(_ context.Context, t *domain.Ticket, events .
 		return ErrConflict
 	}
 	t.Revision++
-	cp := *t
-	m.tickets[t.ID] = &cp
+	m.tickets[t.ID] = cloneTicket(t)
 	for _, event := range events {
 		m.appendTicketEvent(event)
 	}

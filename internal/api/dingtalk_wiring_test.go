@@ -865,8 +865,8 @@ func TestDingTalkWiring_ProjectBotDirectAndGroupChannelIsolation(t *testing.T) {
 	if len(groupOut) != 2 || len(dmOut) != 2 {
 		t.Fatalf("expected 2 group + 2 DM OpenAPI deliveries without cross-talk, got group=%d dm=%d", len(groupOut), len(dmOut))
 	}
-	if groupOut[1]["openConversationId"] != "cid_iso_grp" || !strings.Contains(groupOut[1]["msgParam"].(string), "@u_grp") {
-		t.Fatalf("unexpected group relay payload: %+v", groupOut[1])
+	if groupOut[1]["openConversationId"] != "cid_iso_grp" || strings.Contains(groupOut[1]["msgParam"].(string), "@u_grp") {
+		t.Fatalf("unexpected group relay payload (OpenAPI fallback must not inject literal @userId): %+v", groupOut[1])
 	}
 	dmUsers, _ := dmOut[1]["userIds"].([]any)
 	if len(dmUsers) != 1 || dmUsers[0] != "u_dm" || strings.Contains(dmOut[1]["msgParam"].(string), "@u_dm") {
@@ -880,5 +880,146 @@ func TestDingTalkWiring_ProjectBotDirectAndGroupChannelIsolation(t *testing.T) {
 	router.ServeHTTP(pstResp, pstReq)
 	if pstResp.Code != http.StatusOK || !strings.Contains(pstResp.Body.String(), `"project_scoped":true`) {
 		t.Fatalf("unexpected project dingtalk status: %d %s", pstResp.Code, pstResp.Body)
+	}
+}
+
+func TestDingTalkBot_UniqueAppKeyPerProject(t *testing.T) {
+	ctx := context.Background()
+	st := store.NewMemoryStore()
+	pwHash, _ := auth.HashPassword("testpass")
+	user := &domain.User{
+		ID: domain.NewID("usr"), Username: "admin", DisplayName: "Admin",
+		PasswordHash: pwHash, Role: domain.RoleSuperAdmin, Active: true,
+	}
+	_ = st.CreateUser(ctx, user)
+	prjA := &domain.Project{ID: domain.NewID("prj"), Key: "PA", Name: "项目A", AgentConfig: domain.DefaultProjectAgentConfig(), Status: "active"}
+	prjB := &domain.Project{ID: domain.NewID("prj"), Key: "PB", Name: "项目B", AgentConfig: domain.DefaultProjectAgentConfig(), Status: "active"}
+	_ = st.CreateProject(ctx, prjA)
+	_ = st.CreateProject(ctx, prjB)
+
+	sysCfg := config.Default()
+	sysCfg.Storage.DataDir = t.TempDir()
+	authSvc := auth.NewService(st)
+	_, token, err := authSvc.Login(ctx, user.Username, "testpass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := NewServer(sysCfg, st, authSvc, memory.NewManager(sysCfg.Storage.DataDir), builtin.NewService(sysCfg.Storage.DataDir), nil, slog.Default())
+	router := s.Router()
+
+	payload := `{"dingtalk_bot":{"enabled":true,"mode":"http","app_key":"ding_shared_key","app_secret":"sec_1"}}`
+	reqA := httptest.NewRequest(http.MethodPut, "/api/v1/projects/"+prjA.ID+"/agent-config", strings.NewReader(payload))
+	reqA.Header.Set("Content-Type", "application/json")
+	reqA.AddCookie(&http.Cookie{Name: auth.CookieName, Value: token})
+	respA := httptest.NewRecorder()
+	router.ServeHTTP(respA, reqA)
+	if respA.Code != http.StatusOK {
+		t.Fatalf("expected project A bot bind to succeed, got %d %s", respA.Code, respA.Body)
+	}
+
+	reqB := httptest.NewRequest(http.MethodPut, "/api/v1/projects/"+prjB.ID+"/agent-config", strings.NewReader(payload))
+	reqB.Header.Set("Content-Type", "application/json")
+	reqB.AddCookie(&http.Cookie{Name: auth.CookieName, Value: token})
+	respB := httptest.NewRecorder()
+	router.ServeHTTP(respB, reqB)
+	if respB.Code != http.StatusBadRequest {
+		t.Fatalf("expected duplicate AppKey on project B to return 400, got %d %s", respB.Code, respB.Body)
+	}
+}
+
+func TestDingTalkMultiSession_DirectIsolationAndGroupParticipantsReply(t *testing.T) {
+	ctx := context.Background()
+	st := store.NewMemoryStore()
+	prj := &domain.Project{
+		ID: domain.NewID("prj"), Key: "MS", Name: "MultiSession",
+		AgentConfig: domain.DefaultProjectAgentConfig(), Status: "active",
+	}
+	prj.AgentConfig.Dispatcher.DebounceSeconds = 0
+	_ = st.CreateProject(ctx, prj)
+
+	var mu sync.Mutex
+	var webhookPayloads []map[string]any
+	whSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		webhookPayloads = append(webhookPayloads, body)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"errcode":0,"errmsg":"ok"}`))
+	}))
+	defer whSrv.Close()
+
+	sysCfg := config.Default()
+	sysCfg.Storage.DataDir = t.TempDir()
+	s := NewServer(sysCfg, st, auth.NewService(st), memory.NewManager(sysCfg.Storage.DataDir), builtin.NewService(sysCfg.Storage.DataDir), nil, slog.Default())
+
+	// 1. Two different users send 1-on-1 direct messages to the same project bot -> must create 2 separate tickets.
+	act1, dmTk1ID, err := s.ProcessDingTalkMessage(ctx, prj.ID, channel.InboundMessage{
+		Channel: "dingtalk", ConvPlatformID: "cid_dm_1", ConvType: channel.ConvDirect,
+		PlatformMsgID: "m_dm_1", SenderID: "u_dm_1", SenderName: "甲",
+		SentAt: time.Now().UTC(), Text: "登录报错 500", MentionsBot: true,
+	}, whSrv.URL)
+	if err != nil || act1 != "created" {
+		t.Fatalf("dm1 failed: act=%s err=%v", act1, err)
+	}
+	act2, dmTk2ID, err := s.ProcessDingTalkMessage(ctx, prj.ID, channel.InboundMessage{
+		Channel: "dingtalk", ConvPlatformID: "cid_dm_2", ConvType: channel.ConvDirect,
+		PlatformMsgID: "m_dm_2", SenderID: "u_dm_2", SenderName: "乙",
+		SentAt: time.Now().UTC(), Text: "登录报错 500", MentionsBot: true,
+	}, whSrv.URL)
+	if err != nil || act2 != "created" || dmTk1ID == dmTk2ID {
+		t.Fatalf("expected separate direct tickets for different users, got act2=%s id1=%s id2=%s err=%v", act2, dmTk1ID, dmTk2ID, err)
+	}
+
+	// 2. Group chat: User G1 opens a ticket, User G2 chimes in referencing the ticket number -> merged & both tracked.
+	actG1, grpTkID, err := s.ProcessDingTalkMessage(ctx, prj.ID, channel.InboundMessage{
+		Channel: "dingtalk", ConvPlatformID: "cid_grp_1", ConvType: channel.ConvGroup,
+		PlatformMsgID: "m_g_1", SenderID: "u_g1", SenderName: "张三",
+		SentAt: time.Now().UTC(), Text: "订单导出失败", MentionsBot: true,
+	}, whSrv.URL)
+	if err != nil || actG1 != "created" {
+		t.Fatalf("group create failed: act=%s err=%v", actG1, err)
+	}
+	grpTk, err := st.GetTicket(ctx, grpTkID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	actG2, attachedID, err := s.ProcessDingTalkMessage(ctx, prj.ID, channel.InboundMessage{
+		Channel: "dingtalk", ConvPlatformID: "cid_grp_1", ConvType: channel.ConvGroup,
+		PlatformMsgID: "m_g_2", SenderID: "u_g2", SenderName: "李四",
+		SentAt: time.Now().UTC(), Text: grpTk.Number + " 我这边也有同样问题，附带报错截图", MentionsBot: true,
+	}, whSrv.URL)
+	if err != nil || actG2 != "attached" || attachedID != grpTkID {
+		t.Fatalf("expected group follow-up from u_g2 to attach to %s, got act=%s id=%s err=%v", grpTkID, actG2, attachedID, err)
+	}
+
+	grpTk, err = st.GetTicket(ctx, grpTkID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotIDs := grpTk.ParticipantIDs()
+	if len(gotIDs) != 2 || gotIDs[0] != "u_g1" || gotIDs[1] != "u_g2" {
+		t.Fatalf("expected group ticket participants [u_g1 u_g2], got %v", gotIDs)
+	}
+
+	// 3. Final conclusion reply to the group ticket must mention ALL related participants (u_g1 and u_g2).
+	mu.Lock()
+	beforeCount := len(webhookPayloads)
+	mu.Unlock()
+	grpTk.Status = domain.TicketStatusAnswered
+	grpTk.AIConclusion = &domain.Conclusion{UserAdvice: "请升级到最新版本后重试。"}
+	s.dispatchTicketOutboundToDingTalk(ctx, prj, grpTk, domain.TicketStatusInvestigating)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(webhookPayloads) <= beforeCount {
+		t.Fatalf("expected outbound conclusion payload")
+	}
+	last := webhookPayloads[len(webhookPayloads)-1]
+	raw, _ := json.Marshal(last)
+	if !strings.Contains(string(raw), "u_g1") || !strings.Contains(string(raw), "u_g2") {
+		t.Fatalf("expected conclusion reply to mention both u_g1 and u_g2, got %s", string(raw))
 	}
 }

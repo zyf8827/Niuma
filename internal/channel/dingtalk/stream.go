@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"strings"
@@ -14,15 +16,25 @@ import (
 )
 
 const (
-	streamCallbackBotTopic = "/v1.0/im/bot/messages/get"
-	streamDefaultUA        = "mendora-dingtalk-stream/1.0"
+	streamCallbackBotTopic       = "/v1.0/im/bot/messages/get"
+	streamDefaultUA              = "mendora-dingtalk-stream/1.0"
+	streamDefaultPingInterval    = 20 * time.Second
+	streamDefaultReadTimeout     = 45 * time.Second
+	streamDefaultInitialBackoff  = 1 * time.Second
+	streamDefaultMaxBackoff      = 15 * time.Second
+	streamHealthyUptimeThreshold = 10 * time.Second
 )
 
 type StreamConfig struct {
-	BaseURL   string
-	AppKey    string
-	AppSecret string
-	UA        string
+	BaseURL        string
+	AppKey         string
+	AppSecret      string
+	UA             string
+	Logger         *slog.Logger
+	PingInterval   time.Duration
+	ReadTimeout    time.Duration
+	InitialBackoff time.Duration
+	MaxBackoff     time.Duration
 }
 
 type StreamStatus struct {
@@ -30,9 +42,11 @@ type StreamStatus struct {
 	State            string     `json:"state"` // stopped | connecting | connected | error
 	Endpoint         string     `json:"endpoint,omitempty"`
 	ConnectedAt      *time.Time `json:"connected_at,omitempty"`
+	LastHeartbeatAt  *time.Time `json:"last_heartbeat_at,omitempty"`
 	LastMessageAt    *time.Time `json:"last_message_at,omitempty"`
 	LastError        string     `json:"last_error,omitempty"`
 	MessagesReceived int64      `json:"messages_received"`
+	ReconnectCount   int64      `json:"reconnect_count"`
 }
 
 // StreamClient maintains a DingTalk Stream WebSocket connection for Enterprise Internal App bots
@@ -56,12 +70,36 @@ func NewStreamClient(cfg StreamConfig, onMessage func(ctx context.Context, parse
 	if ua == "" {
 		ua = streamDefaultUA
 	}
+	pingInterval := cfg.PingInterval
+	if pingInterval <= 0 {
+		pingInterval = streamDefaultPingInterval
+	}
+	readTimeout := cfg.ReadTimeout
+	if readTimeout <= 0 {
+		readTimeout = streamDefaultReadTimeout
+	}
+	initialBackoff := cfg.InitialBackoff
+	if initialBackoff <= 0 {
+		initialBackoff = streamDefaultInitialBackoff
+	}
+	maxBackoff := cfg.MaxBackoff
+	if maxBackoff <= 0 {
+		maxBackoff = streamDefaultMaxBackoff
+	}
+	if maxBackoff < initialBackoff {
+		maxBackoff = initialBackoff
+	}
 	return &StreamClient{
 		cfg: StreamConfig{
-			BaseURL:   base,
-			AppKey:    strings.TrimSpace(cfg.AppKey),
-			AppSecret: strings.TrimSpace(cfg.AppSecret),
-			UA:        ua,
+			BaseURL:        base,
+			AppKey:         strings.TrimSpace(cfg.AppKey),
+			AppSecret:      strings.TrimSpace(cfg.AppSecret),
+			UA:             ua,
+			Logger:         cfg.Logger,
+			PingInterval:   pingInterval,
+			ReadTimeout:    readTimeout,
+			InitialBackoff: initialBackoff,
+			MaxBackoff:     maxBackoff,
 		},
 		httpClient: &http.Client{Timeout: 15 * time.Second},
 		onMessage:  onMessage,
@@ -91,7 +129,8 @@ func (s *StreamClient) Run(ctx context.Context) {
 		st.State = "stopped"
 	})
 
-	backoff := time.Second
+	backoff := s.cfg.InitialBackoff
+	everConnected := false
 	for {
 		if ctx.Err() != nil {
 			return
@@ -99,12 +138,19 @@ func (s *StreamClient) Run(ctx context.Context) {
 		s.setStatus(func(st *StreamStatus) {
 			st.State = "connecting"
 		})
-		cleanDisconnect, err := s.connectAndServe(ctx)
+		connectedAt := time.Time{}
+		connected, cleanDisconnect, err := s.connectAndServe(ctx, everConnected, &connectedAt)
 		if ctx.Err() != nil {
 			return
 		}
+		if connected {
+			everConnected = true
+		}
 		if cleanDisconnect {
-			backoff = time.Second
+			backoff = s.cfg.InitialBackoff
+			if s.cfg.Logger != nil {
+				s.cfg.Logger.Info("dingtalk stream disconnected cleanly, reconnecting immediately")
+			}
 			continue
 		}
 		if err != nil {
@@ -113,20 +159,46 @@ func (s *StreamClient) Run(ctx context.Context) {
 				st.LastError = err.Error()
 			})
 		}
-		timer := time.NewTimer(backoff)
+
+		// Reset backoff if a previously healthy connection dropped so recovery stays timely.
+		wait := backoff
+		if connected {
+			backoff = s.cfg.InitialBackoff
+			if !connectedAt.IsZero() && time.Since(connectedAt) >= streamHealthyUptimeThreshold {
+				wait = min(s.cfg.InitialBackoff, 250*time.Millisecond)
+			} else {
+				wait = s.cfg.InitialBackoff
+			}
+		} else {
+			wait = jitterDuration(backoff)
+			if backoff < s.cfg.MaxBackoff {
+				backoff *= 2
+				if backoff > s.cfg.MaxBackoff {
+					backoff = s.cfg.MaxBackoff
+				}
+			}
+		}
+		if s.cfg.Logger != nil {
+			s.cfg.Logger.Warn("dingtalk stream disconnected, scheduling reconnect",
+				"connected", connected, "wait", wait.String(), "error", err)
+		}
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			return
 		case <-timer.C:
 		}
-		if backoff < 30*time.Second {
-			backoff *= 2
-			if backoff > 30*time.Second {
-				backoff = 30 * time.Second
-			}
-		}
 	}
+}
+
+func jitterDuration(d time.Duration) time.Duration {
+	if d <= 0 {
+		return 0
+	}
+	// Apply +/-20% jitter to avoid synchronized reconnect bursts across multiple project bots.
+	factor := 0.8 + rand.Float64()*0.4
+	return time.Duration(float64(d) * factor)
 }
 
 func (s *StreamClient) openGateway(ctx context.Context) (string, error) {
@@ -149,6 +221,8 @@ func (s *StreamClient) openGateway(ctx context.Context) (string, error) {
 		return "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", s.cfg.UA)
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
 		return "", err
@@ -200,18 +274,29 @@ func decodeStreamData(raw json.RawMessage) (string, []byte) {
 	return trimmed, raw
 }
 
-func (s *StreamClient) connectAndServe(ctx context.Context) (bool, error) {
+func (s *StreamClient) connectAndServe(ctx context.Context, isReconnect bool, connectedAtOut *time.Time) (bool, bool, error) {
 	wsURL, err := s.openGateway(ctx)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	ws, err := dialWebSocket(ctx, wsURL)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	defer ws.Close()
 
+	ws.SetReadTimeout(s.cfg.ReadTimeout)
+	ws.SetOnHeartbeat(func() {
+		hbNow := time.Now().UTC()
+		s.setStatus(func(st *StreamStatus) {
+			st.LastHeartbeatAt = &hbNow
+		})
+	})
+
 	now := time.Now().UTC()
+	if connectedAtOut != nil {
+		*connectedAtOut = now
+	}
 	endpointForDisplay := wsURL
 	if idx := strings.Index(endpointForDisplay, "?"); idx >= 0 {
 		endpointForDisplay = endpointForDisplay[:idx]
@@ -220,16 +305,44 @@ func (s *StreamClient) connectAndServe(ctx context.Context) (bool, error) {
 		st.State = "connected"
 		st.Endpoint = endpointForDisplay
 		st.ConnectedAt = &now
+		st.LastHeartbeatAt = &now
 		st.LastError = ""
+		if isReconnect {
+			st.ReconnectCount++
+		}
 	})
+	if s.cfg.Logger != nil {
+		s.cfg.Logger.Info("dingtalk stream connected", "endpoint", endpointForDisplay, "reconnect", isReconnect)
+	}
+
+	// Active WebSocket Ping loop detects half-open / silent network drops promptly.
+	connCtx, connCancel := context.WithCancel(ctx)
+	defer connCancel()
+	if s.cfg.PingInterval > 0 {
+		go func() {
+			ticker := time.NewTicker(s.cfg.PingInterval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-connCtx.Done():
+					return
+				case <-ticker.C:
+					if err := ws.WritePing([]byte("mendora-ping")); err != nil {
+						_ = ws.Close()
+						return
+					}
+				}
+			}
+		}()
+	}
 
 	for {
-		rawMsg, err := ws.ReadText(ctx)
+		rawMsg, err := ws.ReadText(connCtx)
 		if err != nil {
 			if ctx.Err() != nil {
-				return true, nil
+				return true, true, nil
 			}
-			return false, err
+			return true, false, err
 		}
 		var frame streamInboundFrame
 		if err := json.Unmarshal(rawMsg, &frame); err != nil {
@@ -243,6 +356,10 @@ func (s *StreamClient) connectAndServe(ctx context.Context) (bool, error) {
 		case "SYSTEM":
 			switch strings.ToLower(topic) {
 			case "ping":
+				hbNow := time.Now().UTC()
+				s.setStatus(func(st *StreamStatus) {
+					st.LastHeartbeatAt = &hbNow
+				})
 				ack, _ := json.Marshal(map[string]any{
 					"code":    200,
 					"message": "OK",
@@ -253,10 +370,10 @@ func (s *StreamClient) connectAndServe(ctx context.Context) (bool, error) {
 					"data": dataStr,
 				})
 				if err := ws.WriteText(ack); err != nil {
-					return false, err
+					return true, false, err
 				}
 			case "disconnect":
-				return true, nil
+				return true, true, nil
 			}
 		case "CALLBACK":
 			ack, _ := json.Marshal(map[string]any{
@@ -266,10 +383,10 @@ func (s *StreamClient) connectAndServe(ctx context.Context) (bool, error) {
 					"contentType": "application/json",
 					"messageId":   msgID,
 				},
-				"data": "{}",
+				"data": `{"response":null}`,
 			})
 			if err := ws.WriteText(ack); err != nil {
-				return false, err
+				return true, false, err
 			}
 			if topic == "" || topic == streamCallbackBotTopic {
 				parsed, parseErr := ParseBotCallbackFull(dataBytes)

@@ -223,4 +223,189 @@ func TestStreamClient_PingCallbackAckAndReconnect(t *testing.T) {
 	if hdr := acks[1]["headers"].(map[string]any); hdr["messageId"] != "cb_1" {
 		t.Fatalf("expected callback ACK with messageId cb_1, got %+v", acks[1])
 	}
+	if acks[1]["data"] != `{"response":null}` {
+		t.Fatalf("expected callback ACK data {\"response\":null}, got %v", acks[1]["data"])
+	}
+}
+
+func TestStreamClient_AutoReconnectOnAbruptDrop(t *testing.T) {
+	var openCount atomic.Int32
+	var received atomic.Int32
+	doneCh := make(chan struct{})
+	gotSecond := make(chan struct{}, 1)
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1.0/gateway/connections/open":
+			n := openCount.Add(1)
+			wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws"
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"endpoint": wsURL,
+				"ticket":   "drop_" + string(rune('0'+n)),
+			})
+		case "/ws":
+			conn, brw, err := acceptWebSocket(w, r)
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+
+			ticket := r.URL.Query().Get("ticket")
+			cbPayload := `{"conversationId":"cid_drop","conversationType":"2","msgId":"msg_` + ticket + `","msgtype":"text","senderStaffId":"u_1","senderNick":"张三","createAt":1700000000000,"isInAtList":true,"text":{"content":"hello ` + ticket + `"}}`
+			frameBytes, _ := json.Marshal(map[string]any{
+				"type":    "CALLBACK",
+				"headers": map[string]string{"messageId": "cb_" + ticket, "topic": streamCallbackBotTopic},
+				"data":    cbPayload,
+			})
+			_ = serverWriteWSText(conn, frameBytes)
+			_, _, _ = serverReadMaskedWSFrame(brw.Reader)
+
+			if ticket == "drop_1" {
+				// Abruptly close TCP without SYSTEM disconnect to simulate network drop.
+				return
+			}
+			<-doneCh
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	client := NewStreamClient(StreamConfig{
+		BaseURL:        srv.URL,
+		AppKey:         "ak_drop",
+		AppSecret:      "sec_drop",
+		PingInterval:   500 * time.Millisecond,
+		ReadTimeout:    2 * time.Second,
+		InitialBackoff: 20 * time.Millisecond,
+		MaxBackoff:     100 * time.Millisecond,
+	}, func(_ context.Context, _ ParsedCallback) {
+		if received.Add(1) >= 2 {
+			select {
+			case gotSecond <- struct{}{}:
+			default:
+			}
+		}
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runDone := make(chan struct{})
+	go func() {
+		defer close(runDone)
+		client.Run(ctx)
+	}()
+
+	select {
+	case <-gotSecond:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for reconnect after abrupt drop; openCount=%d received=%d status=%+v",
+			openCount.Load(), received.Load(), client.Status())
+	}
+
+	st := client.Status()
+	close(doneCh)
+	cancel()
+	<-runDone
+
+	if openCount.Load() < 2 {
+		t.Fatalf("expected >=2 gateway opens, got %d", openCount.Load())
+	}
+	if st.ReconnectCount < 1 {
+		t.Fatalf("expected ReconnectCount >= 1, got %d", st.ReconnectCount)
+	}
+}
+
+func TestStreamClient_DetectsZombieConnectionAndReconnects(t *testing.T) {
+	var openCount atomic.Int32
+	var pingReceived atomic.Int32
+	doneCh := make(chan struct{})
+	gotMsg := make(chan struct{}, 1)
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1.0/gateway/connections/open":
+			n := openCount.Add(1)
+			wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws"
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"endpoint": wsURL,
+				"ticket":   "zombie_" + string(rune('0'+n)),
+			})
+		case "/ws":
+			conn, brw, err := acceptWebSocket(w, r)
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+
+			ticket := r.URL.Query().Get("ticket")
+			if ticket == "zombie_1" {
+				// Read client's WS Ping frame but deliberately stay silent (no Pong, no close)
+				// to simulate a silent half-open TCP blackhole.
+				if op, _, err := serverReadMaskedWSFrame(brw.Reader); err == nil && op == 0x9 {
+					pingReceived.Add(1)
+				}
+				<-doneCh
+				return
+			}
+
+			// Second connection delivers a message promptly after zombie reconnect.
+			cbPayload := `{"conversationId":"cid_zombie","conversationType":"2","msgId":"msg_z_2","msgtype":"text","senderStaffId":"u_1","senderNick":"张三","createAt":1700000000000,"isInAtList":true,"text":{"content":"recovered"}}`
+			frameBytes, _ := json.Marshal(map[string]any{
+				"type":    "CALLBACK",
+				"headers": map[string]string{"messageId": "cb_z_2", "topic": streamCallbackBotTopic},
+				"data":    cbPayload,
+			})
+			_ = serverWriteWSText(conn, frameBytes)
+			_, _, _ = serverReadMaskedWSFrame(brw.Reader)
+			<-doneCh
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	client := NewStreamClient(StreamConfig{
+		BaseURL:        srv.URL,
+		AppKey:         "ak_zombie",
+		AppSecret:      "sec_zombie",
+		PingInterval:   30 * time.Millisecond,
+		ReadTimeout:    100 * time.Millisecond,
+		InitialBackoff: 20 * time.Millisecond,
+		MaxBackoff:     100 * time.Millisecond,
+	}, func(_ context.Context, _ ParsedCallback) {
+		select {
+		case gotMsg <- struct{}{}:
+		default:
+		}
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runDone := make(chan struct{})
+	go func() {
+		defer close(runDone)
+		client.Run(ctx)
+	}()
+
+	select {
+	case <-gotMsg:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for zombie connection recovery; openCount=%d pings=%d status=%+v",
+			openCount.Load(), pingReceived.Load(), client.Status())
+	}
+
+	st := client.Status()
+	close(doneCh)
+	cancel()
+	<-runDone
+
+	if pingReceived.Load() < 1 {
+		t.Fatalf("expected active WS Ping to be sent on zombie connection, got %d", pingReceived.Load())
+	}
+	if openCount.Load() < 2 || st.ReconnectCount < 1 {
+		t.Fatalf("expected reconnect after zombie timeout, openCount=%d reconnects=%d", openCount.Load(), st.ReconnectCount)
+	}
 }

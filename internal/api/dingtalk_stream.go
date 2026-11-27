@@ -77,6 +77,7 @@ func (s *Server) reconfigureDingTalk() {
 						BaseURL:   ch.DingTalkOpenAPIBase,
 						AppKey:    ak,
 						AppSecret: sec,
+						Logger:    s.logger,
 					}
 				}
 			}
@@ -173,6 +174,7 @@ func (s *Server) reconfigureDingTalk() {
 			BaseURL:   ch.DingTalkOpenAPIBase,
 			AppKey:    ch.DingTalkAppKey,
 			AppSecret: ch.DingTalkAppSecret,
+			Logger:    s.logger,
 		}, s.handleDingTalkStreamCallback)
 		runCtx, cancel := context.WithCancel(baseCtx)
 		done := make(chan struct{})

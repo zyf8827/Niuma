@@ -521,6 +521,17 @@ export function TicketDetailPage() {
             <Descriptions column={1} size="small">
               <Descriptions.Item label="来源渠道">{sourceTag}</Descriptions.Item>
               <Descriptions.Item label="上报人">{ticket.reporter_name || '-'}</Descriptions.Item>
+              {ticket.participants && ticket.participants.length > 0 && (
+                <Descriptions.Item label="相关讨论人">
+                  <Space wrap size={4}>
+                    {ticket.participants.map((p) => (
+                      <Tag key={p.id} style={{ marginInlineEnd: 0 }}>
+                        {p.name || p.id}
+                      </Tag>
+                    ))}
+                  </Space>
+                </Descriptions.Item>
+              )}
               <Descriptions.Item label="优先级">{ticket.priority}</Descriptions.Item>
               <Descriptions.Item label="分类">{ticket.category}</Descriptions.Item>
               <Descriptions.Item label="认领人">{ticket.assignee_name || '-'}</Descriptions.Item>

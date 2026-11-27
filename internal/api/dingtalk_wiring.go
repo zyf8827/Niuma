@@ -335,19 +335,22 @@ func normalizeFingerprint(text string) string {
 func (h *dingtalkHub) snapshotSessions() []struct {
 	convID    string
 	projectID string
+	convType  channel.ConvType
 } {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	out := make([]struct {
 		convID    string
 		projectID string
+		convType  channel.ConvType
 	}, 0, len(h.sessions))
 	for _, sess := range h.sessions {
 		if sess.projectID != "" && sess.convID != "" {
 			out = append(out, struct {
 				convID    string
 				projectID string
-			}{convID: sess.convID, projectID: sess.projectID})
+				convType  channel.ConvType
+			}{convID: sess.convID, projectID: sess.projectID, convType: sess.convType})
 		}
 	}
 	return out
@@ -824,9 +827,13 @@ func (s *Server) runDingTalkDispatcher(ctx context.Context, prj *domain.Project,
 			return "", "", attachErr
 		}
 		if tk, getErr := s.store.GetTicket(ctx, tkID); getErr == nil && tk.HandlingMode == domain.HandlingModeAI {
+			replyMentions := ticketMentionIDs(tk, merged.ConvType)
+			if len(replyMentions) == 0 {
+				replyMentions = atIDs
+			}
 			_, _ = s.sendToDingTalkConversation(ctx, prj, tk, merged.ConvPlatformID, tk.Number+" 已补充",
 				appendPublicTicketLink(fmt.Sprintf("已将您的补充信息归入工单 **%s**，正在继续排查。", tk.Number), s.publicBaseURL(), tk.ID),
-				atIDs, false, true, merged.ConvType, merged.SenderID)
+				replyMentions, false, true, merged.ConvType, merged.SenderID)
 		}
 		return "attached", tkID, nil
 	}
@@ -925,6 +932,11 @@ func (s *Server) buildConversationCandidates(ctx context.Context, projectID, con
 		if tk.ReporterID != "" {
 			cand.ParticipantIDs[tk.ReporterID] = true
 		}
+		for _, p := range tk.Participants {
+			if p.ID != "" {
+				cand.ParticipantIDs[p.ID] = true
+			}
+		}
 		for _, ev := range events {
 			switch ev.Type {
 			case "im_message":
@@ -962,6 +974,7 @@ func (s *Server) attachDingTalkMessageToTicket(ctx context.Context, ticketID str
 		return "", err
 	}
 	now := time.Now().UTC()
+	participantsChanged := tk.AddParticipant(msg.SenderID, msg.SenderName)
 	ev := newTicketEvent(tk.ID, "im_message", "im:"+msg.SenderID, map[string]any{
 		"platform_msg_id": msg.PlatformMsgID,
 		"sender_id":       msg.SenderID,
@@ -969,7 +982,13 @@ func (s *Server) attachDingTalkMessageToTicket(ctx context.Context, ticketID str
 		"text":            msg.Text,
 	})
 	if tk.HandlingMode == domain.HandlingModeHuman {
-		if err := s.store.AppendTicketEvent(ctx, ev); err != nil {
+		if participantsChanged {
+			tk.LastActivityAt = now
+			tk.UpdatedAt = now
+			if err := s.store.UpdateTicket(ctx, tk, ev); err != nil {
+				return "", err
+			}
+		} else if err := s.store.AppendTicketEvent(ctx, ev); err != nil {
 			return "", err
 		}
 		return tk.ID, nil
@@ -1028,6 +1047,7 @@ func (s *Server) createFallbackDingTalkTicket(ctx context.Context, prj *domain.P
 		CreatedAt:        now,
 		UpdatedAt:        now,
 	}
+	tk.AddParticipant(msg.SenderID, msg.SenderName)
 	evStatus := newTicketEvent(tk.ID, "status_changed", "agent:dispatcher", map[string]any{
 		"to":     tk.Status,
 		"reason": "dingtalk_webhook_created",
@@ -1055,10 +1075,7 @@ func (s *Server) dispatchTicketOutboundToDingTalk(ctx context.Context, prj *doma
 	if convType == "" {
 		convType = channel.ConvGroup
 	}
-	atIDs := mentionList(tk.ReporterID)
-	if convType == channel.ConvDirect {
-		atIDs = nil
-	}
+	atIDs := ticketMentionIDs(tk, convType)
 	switch tk.Status {
 	case domain.TicketStatusAnswered:
 		if wh := s.dingtalk.resolveWebhook(tk.ProjectID, tk.ConversationID); wh != "" {
@@ -1069,7 +1086,9 @@ func (s *Server) dispatchTicketOutboundToDingTalk(ctx context.Context, prj *doma
 				return
 			} else {
 				s.logger.Warn("send dingtalk conclusion card failed, trying fallback", "ticket_id", tk.ID, "error", err)
-				s.dingtalk.clearWebhook(tk.ProjectID, tk.ConversationID)
+				if !errors.Is(err, channel.ErrHumanModeSilenced) && !errors.Is(err, channel.ErrTechnicalLeakage) {
+					s.dingtalk.clearWebhook(tk.ProjectID, tk.ConversationID)
+				}
 			}
 		}
 		if tk.AIConclusion != nil {
@@ -1130,6 +1149,9 @@ func (s *Server) PollDingTalkGroups(ctx context.Context) error {
 		}
 	}
 	for _, sess := range s.dingtalk.snapshotSessions() {
+		if sess.convType == channel.ConvDirect {
+			continue
+		}
 		if _, exists := targetByConv[sess.convID]; !exists {
 			targetByConv[sess.convID] = pollTarget{convID: sess.convID, projectID: sess.projectID}
 		}
@@ -1232,10 +1254,7 @@ func (s *Server) handleTicketRelayReply(w http.ResponseWriter, r *http.Request) 
 	if convType == "" {
 		convType = channel.ConvGroup
 	}
-	atIDs := mentionList(tk.ReporterID)
-	if convType == channel.ConvDirect {
-		atIDs = nil
-	}
+	atIDs := ticketMentionIDs(tk, convType)
 	if _, err := s.sendToDingTalkConversation(r.Context(), prj, tk, tk.ConversationID, tk.Number+" 人工回复", content, atIDs, true, true, convType, tk.ReporterID); err != nil {
 		writeErr(w, http.StatusBadGateway, "发送到钉钉失败: "+err.Error())
 		return
@@ -1254,8 +1273,12 @@ func (s *Server) handleTicketRelayReply(w http.ResponseWriter, r *http.Request) 
 }
 
 func mentionList(userID string) []string {
-	if strings.TrimSpace(userID) == "" {
+	return dingtalk.FilterMentionUserIDs([]string{userID})
+}
+
+func ticketMentionIDs(tk *domain.Ticket, convType channel.ConvType) []string {
+	if tk == nil || convType == channel.ConvDirect {
 		return nil
 	}
-	return []string{strings.TrimSpace(userID)}
+	return dingtalk.FilterMentionUserIDs(tk.ParticipantIDs())
 }
