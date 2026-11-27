@@ -1,6 +1,6 @@
 # 工单与业务 Agent
 
-改 `internal/ticket`、`internal/agents/**`、`internal/conversation`、`internal/notify`、`internal/scheduler` 前必读。运行机理（工具协议、推理循环、证据守卫）见 [Agent Harness](Agent-Harness.md)。三个 Agent 目前的接线状态见[项目现状与边界](项目现状与边界.md)。
+改 `internal/ticket`、`internal/agents/**`、`internal/conversation`、`internal/notify`、`internal/scheduler` 前必读。运行机理（工具协议、推理循环、证据守卫）见 [Agent Harness](Agent-Harness.md)。Agent 目前的接线状态见[项目现状与边界](项目现状与边界.md)。
 
 ## 1. 工单状态机（`ticket/statemachine.go`）
 
@@ -90,9 +90,12 @@ Web 建单、重开、交回 AI 和技术协助回复会将工单变化及时间
 | `max_steps_per_run` / `max_tokens_per_run` / `max_seconds_per_run` | 16 步 / 20 万 token / 180 秒 | 单次运行预算 |
 | `debounce_seconds` / `debounce_max_seconds` | 8 秒 / 45 秒 | 同一会话连续发言合并成一轮。安静达到静默秒数，或从第一句起超过最长等待，才调用模型。0 表示立即跑 |
 
-工具：`create_ticket`、`append_to_ticket`、`query_ticket`、`escalate_ticket`、`close_ticket`、`ignore_message`、`reply`，开启 `allow_quick_answer` 时额外挂载 `kb_search`、`kb_read`、`ticket_search`。未配置模型档位或供应商 API Key 时静默跳过，不建单也不对外回复。其中：
+工具：`create_ticket`、`append_to_ticket`、`query_ticket`、`escalate_ticket`、`close_ticket`、`ignore_message`、`reply`、`ask_qa`。未配置模型档位或供应商 API Key 时静默跳过，不建单也不对外回复。其中：
 
-- 开启 `allow_quick_answer`（默认开启）时，调度 Agent 建新单前可先查项目公共知识库与相似历史工单（仅返回非技术处理建议、修复版本与工单链接）；若命中明确且确定的解决方案，直接通过 `reply` 回复具体解决方案（可附相似历史工单编号与链接），无需新建工单；无法确定时正常建单排查。
+- 调度先判断工单归属，再把独立的使用咨询和可能已有解法的问题交给问答 Agent。本轮已有工单动作、高置信关联工单或处于静默核对时，拒绝问答调用。明显故障和明确建单要求直接走建单流程。
+- 独立的问答 Agent（`internal/agents/qa`）使用调度已解析的模型档位，读取本项目问答角色记忆并通过 Runner 执行，最多 5 步、15 秒。输入是当前提问、相关消息文本和附件类型。工具只读本项目有效的知识条目。可答复结果从本轮已读、仍有效的正文校验原文后，由调度经出站守卫回复。知识缺口可追问或说明暂无可靠答案。
+- 问答确认需要排查后，调度复核消息归属，复用建单工具。工单创建时同事务写入 `qa_handoff` 时间线事件，供工单 Agent 参考，工单结论仍要独立核验证据。项目详情「问答记录」显示输入、结论、转单结果与问答 Token，包括未转单的普通问答。
+- 提问人明确反馈首答不正确或操作仍失败时，调度按同项目、同会话、同提问人关联原问答。优先匹配引用，无引用时仅匹配最近 30 分钟内唯一已送达的答案。匹配成功即建单，交接含原问题、相关文本、先前答复和反馈。已转单的反馈归入原工单。
 - 调用 `create_ticket` 建单成功后会立即发送受理确认回复（并附上工单链接与 `@` 相关人）同时直接结束本轮，避免多余的二次模型推理拖慢回复；随后若该会话支持 `dws` 拉取或存在并发入站消息，`dingtalk_wiring` 会在 `channel.mention_immediate_pull_timeout_sec`（默认 3 秒）超时内循环拉取最新群聊消息，将同轮补充信息/附件静默归并入该工单而不重复回复。
 - 非显式触发（`dingtalk.context`）下调用 `append_to_ticket` 会静默归并并直接结束本轮，不会将模型摘要文本误发到群内。
 
@@ -102,7 +105,7 @@ Web 建单、重开、交回 AI 和技术协助回复会将工单变化及时间
 
 同一会话用 `convMu` 串行更新窗口，模型调用不占这把锁。运行中又收到新触发时不取消本轮（取消可能把同一件事建成两张工单），本轮结束后再按静默时间合并一轮。未 `@` 的群消息仍立即做规则归属；若此时已在等待调度，这些插话会把静默计时往后推，但不超过最长等待。
 
-受理线索与重复问题自动合并仍未做。`quick_answer_min_score` 暂不参与阈值截断（知识库当前为词法 RRF 打分，由调度 Agent 结合知识库条目与历史工单自主判断是否满足确定方案直接答复）。
+受理线索与重复问题自动合并仍未做。
 
 ### 出站守卫（`channel.OutboundGuard`）
 

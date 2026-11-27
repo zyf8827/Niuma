@@ -26,6 +26,7 @@
 | --- | --- |
 | `GET /healthz` | 存活检查，不需要登录 |
 | `GET /auth/login-options` | 无需登录，只返回 LDAP 可用标志和演示账号提示标志 |
+| `GET /public/tickets/{id}/{signature}` | 凭签名链接免登录读取单张工单。返回编号、标题、状态、优先级、受理及更新时间，以及已保存的人工结论（优先）或对外处理建议，以及修复版本、待补充问题和最新已发送人工回复 |
 | `POST /auth/login`、`POST /auth/logout` | 登录、登出。登录可传 `source=local\|ldap`，默认 `local` |
 | `POST /webhooks/dingtalk/{project_id}` | 钉钉企业内部应用机器人 HTTP 回调（不需登录）；配置 `dingtalk_app_secret` 时校验 `timestamp`/`sign`，验签与解析后立即返回 200 并后台异步分发到调度 Agent 或静默归入工单 |
 | `GET /me` | 当前用户 |
@@ -39,7 +40,7 @@
 | `PUT /projects/{id}/profile` | 更新项目档案 `profile_md` |
 | `PUT /projects/{id}/agent-config` | **整体替换** `agent_config`；模型字段必须是系统已定义且类型匹配的档位名或留空，否则 400。`dingtalk_bot.app_secret`、通知 Webhook、外部源 `dsn` / `headers` 只写不回显，省略原字段时保留已有值；保存后即时热更新项目机器人与 Stream 连接 |
 | `POST /projects/{id}/external-sources/test` | 仅超管。测试项目外部知识源（MCP / 只读 SQL / 钉钉文档）连通性，返回 `ok` 与耗时 |
-| `GET /projects/{id}/repos` | 已登录可读。列出项目配置的代码仓库（含 `has_secret`，不含 `secret`） |
+| `GET /projects/{id}/repos` | 已登录可读。列出项目配置的代码仓库（含 `has_secret`、`last_synced_at` 与脱敏后的 `last_sync_error`，不含 `secret`） |
 | `POST /projects/{id}/repos`、`PUT`、`DELETE /projects/{id}/repos/{repo_id}` | 仅管理员。新增、更新、删除项目代码仓库；更新时 `secret` 留空保留原值，传 `clear_secret=true` 清除 |
 | `GET`、`PUT /projects/{id}/agent-memory/{role}` | 读取、人工编辑私有记忆（写 Git 提交与变更记录） |
 | `GET /projects/{id}/agent-memory/{role}/changes` | 记忆变更记录 |
@@ -53,6 +54,7 @@
 | `POST /projects/{id}/kb/import` | `multipart/form-data`（`file` 为 `.zip` 压缩包，可选 `instructions` 迁移说明）；安全解包后异步启动知识库迁移智能体，返回 `202` 与 `KBImportJob` |
 | `GET /projects/{id}/kb/imports` | 项目知识库迁移任务列表 |
 | `GET /projects/{id}/kb/imports/{job_id}` | 单个知识库迁移任务详情（含写入条目、跳过项、警告与关联 `run_id`） |
+| `GET /projects/{id}/qa-records?page=1` | 已登录。项目问答记录按时间倒序分页，每页 20 条。返回 `items` 与 `has_more`，记录包含脱敏问题、结论、转单结果与问答模型用量。 |
 | `GET /tickets` | 全部工单；筛选参数 `project_id`、`status`、`mode`、`issue_kind`、`q` |
 | `GET`、`POST /projects/{id}/tickets` | 项目工单列表、创建（`title` 必填；`priority` 只接受 P1–P4，空值和其他写法记为 P3；建单时同事务写入工单 Agent 事件） |
 | `GET /tickets/{id}`、`GET /tickets/{id}/timeline` | 工单详情、时间线 |
@@ -64,8 +66,8 @@
 | `POST /tickets/{id}/relay-reply` | `{content}`；人工代发回复到原钉钉群会话（豁免 `OutboundGuard`）并写时间线 |
 | `PUT /tickets/{id}/human-conclusion` | 写入非空人工结论。处理结果卡片优先显示人工结论 |
 | `GET /tickets/{id}/export` | 流式返回 zip（`ticket.json`、`README.md`、`timeline.jsonl`、`agent/`、`attachments/`） |
-| `GET /agent-runtime` | 已登录。按项目返回运行拓扑：钉钉 IM、Web 建单、调度 Agent，以及未关闭工单上的工单 Agent、知识库迁移、知识整理和记忆反思。状态来自工单、最近一次运行记录和迁移任务。工单卡片另带该工单工单 Agent 的输入、输出和调用次数 |
-| `GET /live` | 已登录。SSE。工单、Agent 运行或知识库迁移写入提交后推送 `event: status`。缓冲满时改推 `kind=refresh`。心跳 15 秒并复查会话 |
+| `GET /agent-runtime` | 已登录。按项目返回运行拓扑：钉钉 IM、Web 建单、调度 Agent、问答 Agent，以及未关闭工单上的工单 Agent、知识库迁移、知识整理和记忆反思。状态来自工单、最近一次运行记录和迁移任务。工单卡片另带该工单工单 Agent 的输入、输出和调用次数 |
+| `GET /live` | 已登录。SSE。工单、Agent 运行或知识库迁移写入提交后推送 `event: status`；模型调用写入后按运行节流推送 `kind=usage`。缓冲满时改推 `kind=refresh`。心跳 15 秒并复查会话 |
 | `GET /tickets/{id}/agent/runs` | 工单的 Agent 运行记录 |
 | `GET /tickets/{id}/model-usage` | 已登录。该工单工单 Agent 的模型用量（输入、输出、调用次数，按模型汇总）。调度 Agent 不计入。响应另含按北京时间聚合的 `days`、`weeks`、`months`，工单页不展示 |
 | `GET /system/model-usage` | 仅超管。全部 Agent 的模型用量，按模型和角色汇总，并按北京时间给出 `days`（`YYYY-MM-DD`，每天另含 `models`）、`weeks`（周一 `YYYY-MM-DD`）、`months`（`YYYY-MM`）。没有调用的时段不出现 |
@@ -97,7 +99,7 @@
 
 有两条 SSE。
 
-`GET /live` 推送状态变化，不推每一步进度。`store.SetChangeNotifier` 在工单、Agent 运行、知识库迁移写入提交后调用；事件是 `event: status`，`data` 为 `{kind, project_id, ticket_id, run_id}`。`kind` 取 `ticket`、`run`、`kb_import`。订阅缓冲 8 条，满了丢掉一条并改发 `kind=refresh`，让客户端整页重拉。连接先发 `event: ready`。每 15 秒心跳并复查会话。
+`GET /live` 推送状态变化，不推每一步进度。`store.SetChangeNotifier` 在工单、Agent 运行、知识库迁移写入提交后调用；模型调用不走它，`api` 对每个运行每 5 秒至多发一条 `kind=usage`，客户端收到后只刷新用量视图。事件是 `event: status`，`data` 为 `{kind, project_id, ticket_id, run_id}`。`kind` 取 `ticket`、`run`、`usage`、`kb_import`。订阅缓冲 8 条，满了丢掉一条并改发 `kind=refresh`，让客户端整页重拉。连接先发 `event: ready`。每 15 秒心跳并复查会话。
 
 `SSEBroker` 按 `run_id` 订阅运行步骤；事件格式是 `id: <事件ID>`、`event: <类型>`、`data: <JSON>`。每个订阅的缓冲是 32 条，满了直接丢弃。两类 Agent 落库后调用 `Publish`。SSE 支持 `Last-Event-ID`，缓冲缺口从 Store 补齐，并在心跳时重新检查会话。
 
@@ -111,7 +113,7 @@ web/src/
 ├── types/domain.ts        # 与 Go 结构体一一对应的类型（snake_case）
 ├── App.tsx                # QueryClient、路由表、AuthGate（未登录显示 LoginPage）
 ├── layouts/AppLayout.tsx  # 侧边栏加顶栏外壳
-├── components/            # CodeEditor（CodeMirror 6）、AccountsPanel、ProjectReposPanel、ProjectRuntimePanel、ProjectDingTalkGroupsCard、DingTalkMessageDebug、kb/ProjectKBPanel、TicketBadges、LDAPSettingsButton
+├── components/            # CodeEditor（CodeMirror 6）、AccountsPanel、ProjectReposPanel、ProjectRuntimePanel、ProjectDingTalkGroupsCard、DingTalkMessageDebug、AgentExecutionRecords、TicketTimeline、kb/ProjectKBPanel、TicketBadges、LDAPSettingsButton
 └── pages/                 # Dashboard、TicketDetail、Projects、ProjectDetail、SystemSettings、Login
 ```
 
@@ -123,9 +125,12 @@ web/src/
 - 服务端状态一律走 TanStack Query 的 `useQuery` / `useMutation`，`queryKey` 以资源名开头；全局配置 `retry: false`、`refetchOnWindowFocus: false`。
 - 所有请求经 `api/client.ts`，带 `credentials: 'include'`（Cookie 会话）；`FormData` 请求不设 `Content-Type`。接口报错时抛出 `Error(data.error)`。
 - **新增或修改后端字段时同步改 `types/domain.ts`**，它是手写维护的，没有代码生成。
-- 样式只用 antd 组件与内联 `style={{}}`，没有 CSS 文件、CSS Modules 或 Tailwind；沿用这种方式，不引入新的样式方案。
+- 样式以 antd 组件与内联 `style={{}}` 为主；跨组件复用的少量类放在 `styles/app.css`（`mendora-*`）。没有 CSS Modules 或 Tailwind，不引入新的样式方案。
+- 表格用固定列宽（`tableLayout="fixed"` 加数值 `scroll.x`），让一列弹性伸缩并截断；窄屏下整表横向滚动，操作列用 `fixed: 'right'` 保持可见。不要用 `scroll={{ x: 'max-content' }}`，列宽会退化成最小宽度，小屏上把操作列挤出视口。
+- 工单详情的「工单时间线」默认只显示事件类型、操作者、时间与可读摘要（`TicketTimeline`）；点击单条或「全部展开」才渲染结构化详情和原始 payload。
 - 界面文案中文，全局 `ConfigProvider locale={zhCN}`。
 - `web/` 没有 ESLint / Prettier 配置，质量门禁只有 `tsc -b`（`noUnusedLocals` 与 `noUnusedParameters` 开启，未使用的变量会让构建失败）。
+- 钉钉机器人回复和结论卡片打开 `/public/tickets/{id}/{signature}`。公开页只读，使用独立的响应式布局。持有链接即可查看，签名使用存储目录中的 `ticket-link.key`，部署时需持久化该目录，多实例需共用签名密钥。
 - 已登录页面通过 `GET /live` 在状态变化时刷新运行拓扑、工单列表和工单详情，不再定时轮询。工单详情在最近一次运行进入 `running` 时另订阅该运行的步骤 SSE。
 - 登录页的演示账号文案只在 Vite 开发服务器渲染，并且 `GET /auth/login-options` 的 `dev_seed` 为 true。生产构建会把这段文案编译掉。
 
