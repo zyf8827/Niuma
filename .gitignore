@@ -9,6 +9,8 @@ coverage.txt
 
 # Local data & secrets
 /data/
+/internal/api/data/
+/dws/
 .env
 .env.local
 mendora.yaml
