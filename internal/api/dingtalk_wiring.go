@@ -559,7 +559,7 @@ func (s *Server) sendToDingTalkConversation(
 	isManualRelay, asMarkdown bool,
 	convType channel.ConvType,
 	reporterID string,
-) (string, error) {
+) (messageID string, sendErr error) {
 	if s.dingtalk == nil {
 		return "", errors.New("dingtalk hub not initialized")
 	}
@@ -575,6 +575,12 @@ func (s *Server) sendToDingTalkConversation(
 	} else if tk != nil {
 		projectID = tk.ProjectID
 	}
+
+	defer func() {
+		if sendErr == nil && !isManualRelay {
+			s.publishFlow(projectID, "dispatcher", "dingtalk")
+		}
+	}()
 
 	effConvType := convType
 	if tk != nil && tk.ConversationType != "" {
@@ -1227,6 +1233,7 @@ func (s *Server) runDingTalkDispatcher(ctx context.Context, prj *domain.Project,
 	sender := &dingtalkOutboundSender{srv: s, prj: prj, convType: merged.ConvType, reporterID: merged.SenderID}
 	orch := dispatcher.NewOrchestrator(s.store, s.mem, sender, s.dingtalk.guard, s.llmGateway(llmCfg))
 	orch.KB = s.kb
+	orch.OnHandoff = func(from, to string) { s.publishFlow(prj.ID, from, to) }
 	orch.TicketURL = func(tk *domain.Ticket) string {
 		if tk.ProjectID != prj.ID || tk.ConversationID != merged.ConvPlatformID ||
 			(tk.ConversationType != "" && tk.ConversationType != string(merged.ConvType)) ||
@@ -1236,7 +1243,7 @@ func (s *Server) runDingTalkDispatcher(ctx context.Context, prj *domain.Project,
 		return s.publicTicketURL(tk.ID)
 	}
 	orch.OnSnapshotRepos = s.snapshotProjectRepos
-	orch.OnTicketClosed = s.TriggerCurateClosedTicket
+	orch.OnTicketClosed = func(ticketID string) { s.triggerCurateClosedTicket(ticketID, "dispatcher") }
 	orch.OnTicketEscalated = func(cbCtx context.Context, cbPrj *domain.Project, cbTk *domain.Ticket, reason string) {
 		s.NotifyTicket(cbCtx, cbPrj, cbTk, notify.KindEscalation, "initial", reason)
 	}
@@ -1248,6 +1255,7 @@ func (s *Server) runDingTalkDispatcher(ctx context.Context, prj *domain.Project,
 		linkedTicketID = decision.Best.TicketID
 	}
 	var action, affectedID string
+	s.publishFlow(prj.ID, "dingtalk", "dispatcher")
 	_, _, runErr := orch.RunOnce(ctx, prj, merged.ConvPlatformID, resolved.ProfileName, triggerReason,
 		openTickets, windowCopy, merged, dispatcher.RunOptions{
 			MaxContext:     resolved.Profile.MaxContext,
@@ -1483,6 +1491,9 @@ func (s *Server) attachDingTalkMessageToTicket(ctx context.Context, ticketID str
 		}
 		return "", err
 	}
+	if ev.AgentTrigger != "" {
+		s.publishFlow(tk.ProjectID, "dingtalk", tk.ID)
+	}
 	return tk.ID, nil
 }
 
@@ -1549,6 +1560,13 @@ func (s *Server) dispatchTicketOutboundToDingTalk(ctx context.Context, prj *doma
 		return
 	}
 
+	switch tk.Status {
+	case domain.TicketStatusAnswered, domain.TicketStatusConfirmedIssue, domain.TicketStatusWaitingInfo, domain.TicketStatusEscalated:
+		s.publishFlow(tk.ProjectID, tk.ID, "dispatcher")
+	default:
+		return
+	}
+
 	pageURL := s.publicTicketURL(tk.ID)
 	convType := channel.ConvType(tk.ConversationType)
 	if convType == "" {
@@ -1559,6 +1577,7 @@ func (s *Server) dispatchTicketOutboundToDingTalk(ctx context.Context, prj *doma
 	case domain.TicketStatusAnswered:
 		if wh := s.dingtalk.resolveWebhook(tk.ProjectID, tk.ConversationID); wh != "" {
 			if err := s.dingtalk.botSender.SendConclusionCard(ctx, wh, tk, pageURL); err == nil {
+				s.publishFlow(tk.ProjectID, "dispatcher", "dingtalk")
 				if tk.AIConclusion != nil {
 					s.dingtalk.recordSelfOutbound(tk.ConversationID, "", tk.AIConclusion.UserAdvice)
 				}

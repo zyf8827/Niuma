@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Alert,
   Button,
+  Card,
   Checkbox,
   Form,
   Input,
@@ -275,15 +276,10 @@ export function ProjectReposPanel({ projectId, readonly = false }: ProjectReposP
 
   return (
     <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 16, marginBottom: 16 }}>
-        <div>
-          <Typography.Title level={5} style={{ margin: 0 }}>
-            代码仓库
-          </Typography.Title>
-          <Typography.Text type="secondary" style={{ display: 'block', marginTop: 4 }}>
-            登记项目关联的 Git 仓库、默认分支和访问方式。
-          </Typography.Text>
-        </div>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 16, marginBottom: 12 }}>
+        <Typography.Text type="secondary">
+          登记项目关联的 Git 仓库、默认分支和访问方式。
+        </Typography.Text>
         {!readonly && (
           <Button type="primary" style={{ flex: 'none' }} onClick={openCreate}>
             添加仓库
@@ -295,17 +291,19 @@ export function ProjectReposPanel({ projectId, readonly = false }: ProjectReposP
         <Alert type="error" showIcon style={{ marginBottom: 12 }} message={repos.error.message || '无法读取代码仓库'} />
       ) : null}
 
-      <Table<ProjectRepo>
-        rowKey="id"
-        size="small"
-        tableLayout="fixed"
-        scroll={{ x: 880 }}
-        loading={repos.isLoading}
-        dataSource={repos.data?.items ?? []}
-        columns={columns}
-        locale={{ emptyText: '尚未添加代码仓库' }}
-        pagination={false}
-      />
+      <Card size="small" className="mendora-table-card" styles={{ body: { padding: 0 } }}>
+        <Table<ProjectRepo>
+          rowKey="id"
+          size="small"
+          tableLayout="fixed"
+          scroll={{ x: 880 }}
+          loading={repos.isLoading}
+          dataSource={repos.data?.items ?? []}
+          columns={columns}
+          locale={{ emptyText: '尚未添加代码仓库' }}
+          pagination={false}
+        />
+      </Card>
 
       <Modal
         title={editing ? '编辑仓库' : '添加仓库'}

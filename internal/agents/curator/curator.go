@@ -142,10 +142,6 @@ func (c *Curator) ReflectRoleMemory(ctx context.Context, prj *domain.Project, ro
 3. 只输出更新后的 Learned 区块纯 Markdown 无序列表（每条以 "- " 开头），不要输出或改动 Pinned 区块，总字数控制在 %d 字以内。`, sampleLabel, role, maxChars/2)
 	user := fmt.Sprintf("当前 Learned 区块：\n%s\n\n近期%s样本：\n%s", sec.Learned, sampleLabel, summaryBuf.String())
 
-	ctx = llm.WithCallAttr(ctx, llm.CallAttr{
-		ProjectID: prj.ID,
-		Role:      string(domain.AgentRoleMemoryReflect),
-	})
 	resp, err := c.provider.Chat(ctx, llm.ChatRequest{
 		ProfileName: profileName,
 		Messages: []llm.Message{

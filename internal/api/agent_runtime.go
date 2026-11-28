@@ -495,6 +495,16 @@ func buildAgentRuntime(projects []*domain.Project, tickets []*domain.Ticket, run
 		openByProject[tk.ProjectID] = append(openByProject[tk.ProjectID], tk)
 	}
 
+	ticketRuns := make(map[string]*domain.AgentRun)
+	for _, run := range runs {
+		if run == nil || run.Role != domain.AgentRoleTicket {
+			continue
+		}
+		if latest := ticketRuns[run.TicketID]; latest == nil || run.StartedAt.After(latest.StartedAt) {
+			ticketRuns[run.TicketID] = run
+		}
+	}
+
 	snap := AgentRuntimeSnapshot{Projects: []ProjectAgentRuntime{}}
 	usageByTicket := make(map[string]store.TicketLLMUsage, len(usage))
 	for _, u := range usage {
@@ -555,22 +565,17 @@ func buildAgentRuntime(projects []*domain.Project, tickets []*domain.Ticket, run
 			Agents:     []RuntimeNode{},
 		}
 
-		activeTickets := make([]*domain.Ticket, 0, len(openByProject[prj.ID]))
-		for _, tk := range openByProject[prj.ID] {
-			if isActiveTicketAgent(ticketAgentStatus(tk, latestTicketRun(runs, tk.ID))) {
-				activeTickets = append(activeTickets, tk)
-			}
-		}
-		sort.Slice(activeTickets, func(i, j int) bool {
-			si := ticketAgentStatus(activeTickets[i], latestTicketRun(runs, activeTickets[i].ID))
-			sj := ticketAgentStatus(activeTickets[j], latestTicketRun(runs, activeTickets[j].ID))
+		openTickets := openByProject[prj.ID]
+		sort.Slice(openTickets, func(i, j int) bool {
+			si := ticketAgentStatus(openTickets[i], ticketRuns[openTickets[i].ID])
+			sj := ticketAgentStatus(openTickets[j], ticketRuns[openTickets[j].ID])
 			if statusRank(si) != statusRank(sj) {
 				return statusRank(si) < statusRank(sj)
 			}
-			return activeTickets[i].LastActivityAt.After(activeTickets[j].LastActivityAt)
+			return openTickets[i].LastActivityAt.After(openTickets[j].LastActivityAt)
 		})
-		for _, tk := range activeTickets {
-			node := ticketNode(tk, latestTicketRun(runs, tk.ID))
+		for _, tk := range openTickets {
+			node := ticketNode(tk, ticketRuns[tk.ID])
 			if u, ok := usageByTicket[tk.ID]; ok {
 				node.TokensIn = int(u.TokensIn)
 				node.CachedTokensIn = int(u.CachedTokensIn)
@@ -745,18 +750,12 @@ func ticketNode(tk *domain.Ticket, run *domain.AgentRun) RuntimeNode {
 	return node
 }
 
-func isActiveTicketAgent(status string) bool {
-	switch status {
-	case "running", "queued", "waiting_human", "waiting_info":
-		return true
-	default:
-		return false
-	}
-}
-
 func ticketAgentStatus(tk *domain.Ticket, run *domain.AgentRun) string {
 	if tk.HandlingMode == domain.HandlingModeHuman || tk.Status == domain.TicketStatusEscalated || tk.Status == domain.TicketStatusHumanHandling {
 		return "silenced"
+	}
+	if run != nil && run.Status == "running" {
+		return "running"
 	}
 	switch tk.Status {
 	case domain.TicketStatusWaitingTechAssist:
@@ -768,8 +767,6 @@ func ticketAgentStatus(tk *domain.Ticket, run *domain.AgentRun) string {
 			return "queued"
 		}
 		switch run.Status {
-		case "running":
-			return "running"
 		case "failed":
 			return "failed"
 		default:
@@ -967,13 +964,12 @@ func kbJobRank(job *domain.KBImportJob) int {
 	return 2
 }
 
-func latestTicketRun(runs []*domain.AgentRun, ticketID string) *domain.AgentRun {
-	return latestRun(runs, func(run *domain.AgentRun) bool {
-		return run.TicketID == ticketID && run.Role == domain.AgentRoleTicket
-	})
-}
-
 func latestRoleRun(runs []*domain.AgentRun, projectID string, role domain.AgentRole) *domain.AgentRun {
+	if running := latestRun(runs, func(run *domain.AgentRun) bool {
+		return run.ProjectID == projectID && run.Role == role && run.Status == "running"
+	}); running != nil {
+		return running
+	}
 	return latestRun(runs, func(run *domain.AgentRun) bool {
 		return run.ProjectID == projectID && run.Role == role
 	})
@@ -1006,9 +1002,9 @@ func statusRank(status string) int {
 	switch status {
 	case "running":
 		return 0
-	case "failed":
-		return 1
 	case "queued":
+		return 1
+	case "failed":
 		return 2
 	case "waiting_human":
 		return 3
@@ -1094,4 +1090,31 @@ func prependFactIfMissing(facts []RuntimeFact, fact RuntimeFact) []RuntimeFact {
 		}
 	}
 	return append([]RuntimeFact{fact}, facts...)
+}
+
+func (s *Server) trackRuntimeWork(ctx context.Context, projectID, ticketID string, role domain.AgentRole, model, trigger string) (context.Context, func(error)) {
+	run := &domain.AgentRun{
+		ID: domain.NewID("arun"), ProjectID: projectID,
+		Role: role, Model: model, Trigger: trigger, Status: "running", StartedAt: time.Now().UTC(),
+	}
+	attr := llm.CallAttr{ProjectID: projectID, TicketID: ticketID, Role: string(role)}
+	if err := s.store.CreateAgentRun(ctx, run); err != nil {
+		s.logger.Warn("create runtime work record failed", "role", role, "error", err)
+		return llm.WithCallAttr(ctx, attr), func(error) {}
+	}
+	attr.RunID = run.ID
+	return llm.WithCallAttr(ctx, attr), func(workErr error) {
+		ended := time.Now().UTC()
+		run.EndedAt = &ended
+		run.Status = "completed"
+		if workErr != nil {
+			run.Status = "failed"
+			run.StopReason = "operation_failed"
+		}
+		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if err := s.store.UpdateAgentRun(saveCtx, run); err != nil {
+			s.logger.Warn("finish runtime work record failed", "run_id", run.ID, "error", err)
+		}
+	}
 }

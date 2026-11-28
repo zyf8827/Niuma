@@ -1,190 +1,164 @@
 import {
-  AppstoreOutlined,
-  DashboardOutlined,
+  CustomerServiceOutlined,
+  DownOutlined,
   LogoutOutlined,
-  MenuFoldOutlined,
-  MenuOutlined,
-  MenuUnfoldOutlined,
-  SettingOutlined,
+  SearchOutlined,
   UserOutlined,
 } from '@ant-design/icons';
-import { Avatar, Button, Drawer, Grid, Layout, Menu, Space, Tag, Typography } from 'antd';
+import { useQuery } from '@tanstack/react-query';
+import { Avatar, Button, Dropdown, Tooltip, Typography, type MenuProps } from 'antd';
 import { useEffect, useState } from 'react';
-import { Outlet, useLocation, useNavigate } from 'react-router-dom';
+import type { ReactNode } from 'react';
+import { Outlet, matchPath, NavLink, useLocation, useNavigate } from 'react-router-dom';
+import { api } from '../api/client';
+import { CommandPalette, SEARCH_SHORTCUT, isSearchShortcut } from '../components/CommandPalette';
 import { MendoraLogo } from '../components/MendoraLogo';
 import { useLiveUpdates } from '../live';
 import type { User } from '../types/domain';
-
-const { Header, Sider, Content } = Layout;
+import { NAV_DESTINATIONS } from './navigation';
+import { ProjectScopeBar } from './ProjectScopeBar';
+import { TicketScopeBar } from './TicketScopeBar';
 
 interface Props {
   user: User;
   onLogout: () => void;
 }
 
+function TopNavItem({ to, icon, label }: { to: string; icon: ReactNode; label: string }) {
+  return (
+    <NavLink
+      to={to}
+      end={to === '/'}
+      aria-label={label}
+      className={({ isActive }) => `mendora-topnav-item${isActive ? ' is-active' : ''}`}
+    >
+      <span className="mendora-topnav-icon" aria-hidden="true">
+        {icon}
+      </span>
+      <span className="mendora-topnav-label">{label}</span>
+    </NavLink>
+  );
+}
+
+// Shell without a sidebar: one top bar for global navigation, an optional scope
+// bar underneath naming the project or ticket in view, then the page itself.
 export function AppLayout({ user, onLogout }: Props) {
   const location = useLocation();
   const navigate = useNavigate();
-  const screens = Grid.useBreakpoint();
-  const isDesktop = screens.lg !== false;
-  const [collapsed, setCollapsed] = useState(false);
-  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
 
   useLiveUpdates();
 
+  // Same key as the dashboard lists, so the live stream keeps the count fresh.
+  const { data: ticketsData } = useQuery({ queryKey: ['tickets', 'all'], queryFn: () => api.listTickets() });
+  const assistCount = ticketsData?.items.filter((t) => t.status === 'waiting_tech_assist').length ?? 0;
+
   useEffect(() => {
-    setDrawerOpen(false);
-  }, [location.pathname]);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (isSearchShortcut(event)) {
+        event.preventDefault();
+        setPaletteOpen((open) => !open);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
-  const selectedKey = location.pathname.startsWith('/projects') || location.pathname.startsWith('/tickets')
-    ? '/projects'
-    : location.pathname.startsWith('/system')
-      ? '/system'
-      : '/';
-
-  const pageTitle = location.pathname.startsWith('/tickets/')
-    ? '工单'
-    : selectedKey === '/projects'
-      ? '项目空间'
-      : selectedKey === '/system'
-        ? '系统设置'
-        : '工作台';
-
-  const menuItems = [
-    { key: '/', icon: <DashboardOutlined />, label: '工作台' },
-    { key: '/projects', icon: <AppstoreOutlined />, label: '项目' },
-    ...(user.role === 'super_admin' ? [{ key: '/system', icon: <SettingOutlined />, label: '系统设置' }] : []),
-  ];
-
-  const handleSelect = (key: string) => {
-    navigate(key);
-    setDrawerOpen(false);
+  const isAdmin = user.role === 'super_admin';
+  const userMenu: MenuProps = {
+    items: [
+      {
+        key: 'who',
+        disabled: true,
+        label: (
+          <div className="mendora-user-who">
+            <Typography.Text strong>{user.display_name}</Typography.Text>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              @{user.username} · {isAdmin ? '管理员' : '研发'}
+            </Typography.Text>
+          </div>
+        ),
+      },
+      { type: 'divider' },
+      {
+        key: 'search',
+        icon: <SearchOutlined />,
+        label: '搜索工单与项目',
+        extra: <kbd className="mendora-kbd">{SEARCH_SHORTCUT}</kbd>,
+      },
+      { key: 'logout', icon: <LogoutOutlined />, label: '退出登录' },
+    ],
+    onClick: ({ key }) => {
+      if (key === 'search') setPaletteOpen(true);
+      if (key === 'logout') onLogout();
+    },
   };
 
-  const brandBlock = (isCompact: boolean) => (
-    <div
-      onClick={() => handleSelect('/')}
-      style={{
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: isCompact ? 'center' : 'flex-start',
-        gap: 10,
-        padding: isCompact ? '16px 8px' : '18px 18px 14px',
-        cursor: 'pointer',
-        borderBottom: '1px solid var(--mendora-border)',
-      }}
-    >
-      <MendoraLogo size={28} />
-      {!isCompact && (
-        <div style={{ lineHeight: 1.15 }}>
-          <div style={{ fontWeight: 700, fontSize: 16, color: 'var(--mendora-text)', letterSpacing: '-0.01em' }}>
-            Mendora
-          </div>
-          <div style={{ fontSize: 11, color: 'var(--mendora-muted)', fontWeight: 500 }}>AI Support Desk</div>
-        </div>
-      )}
-    </div>
-  );
+  const projectMatch = matchPath('/projects/:projectId/*', location.pathname);
+  const ticketMatch = matchPath('/tickets/:id', location.pathname);
 
   return (
-    <Layout style={{ minHeight: '100vh', background: 'var(--mendora-bg)' }}>
-      {isDesktop ? (
-        <Sider
-          width={228}
-          collapsedWidth={72}
-          collapsed={collapsed}
-          theme="light"
-          style={{
-            background: '#ffffff',
-            borderRight: '1px solid var(--mendora-border)',
-            position: 'sticky',
-            top: 0,
-            height: '100vh',
-            overflow: 'auto',
-          }}
-        >
-          {brandBlock(collapsed)}
-          <Menu
-            mode="inline"
-            selectedKeys={[selectedKey]}
-            onClick={({ key }) => handleSelect(key)}
-            style={{ borderInlineEnd: 'none', padding: '10px 8px' }}
-            items={menuItems}
-          />
-        </Sider>
-      ) : (
-        <Drawer
-          placement="left"
-          open={drawerOpen}
-          onClose={() => setDrawerOpen(false)}
-          width={248}
-          styles={{ body: { padding: 0 }, header: { display: 'none' } }}
-        >
-          {brandBlock(false)}
-          <Menu
-            mode="inline"
-            selectedKeys={[selectedKey]}
-            onClick={({ key }) => handleSelect(key)}
-            style={{ borderInlineEnd: 'none', padding: '10px 8px' }}
-            items={menuItems}
-          />
-        </Drawer>
-      )}
+    <div className="mendora-shell">
+      <header className="mendora-header">
+        <div className="mendora-topbar">
+          <div className="mendora-frame mendora-topbar-inner">
+            <NavLink to="/" className="mendora-brand" aria-label="Mendora 首页">
+              <MendoraLogo size={26} />
+              <span className="mendora-brand-name">Mendora</span>
+            </NavLink>
 
-      <Layout style={{ minWidth: 0, background: 'var(--mendora-bg)' }}>
-        <Header
-          style={{
-            position: 'sticky',
-            top: 0,
-            zIndex: 20,
-            height: 58,
-            lineHeight: '58px',
-            background: 'rgba(255, 255, 255, 0.88)',
-            backdropFilter: 'blur(8px)',
-            padding: isDesktop ? '0 28px' : '0 14px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 12,
-            borderBottom: '1px solid var(--mendora-border)',
-          }}
-        >
-          <Space size={10}>
-            <Button
-              type="text"
-              aria-label="切换导航"
-              icon={isDesktop ? (collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />) : <MenuOutlined />}
-              onClick={() => (isDesktop ? setCollapsed((c) => !c) : setDrawerOpen(true))}
-            />
-            <Typography.Text strong style={{ fontSize: 15, color: 'var(--mendora-text)' }}>
-              {pageTitle}
-            </Typography.Text>
-          </Space>
+            <nav className="mendora-topnav" aria-label="主导航">
+              {NAV_DESTINATIONS.filter((item) => isAdmin || !item.adminOnly).map((item) => (
+                <TopNavItem key={item.to} to={item.to} icon={item.icon} label={item.label} />
+              ))}
+            </nav>
 
-          <Space size={isDesktop ? 10 : 6}>
-            <Avatar size="small" style={{ backgroundColor: '#eef2ff', color: '#4338ca' }} icon={<UserOutlined />} />
-            {screens.sm !== false && (
-              <Typography.Text strong style={{ fontSize: 13 }}>
-                {user.display_name}
-              </Typography.Text>
-            )}
-            {isDesktop && (
-              <Tag color={user.role === 'super_admin' ? 'geekblue' : 'default'} style={{ marginInlineEnd: 0 }}>
-                {user.role === 'super_admin' ? '管理员' : '研发'}
-              </Tag>
-            )}
-            <Button size="small" icon={<LogoutOutlined />} onClick={onLogout}>
-              {screens.sm !== false ? '退出' : ''}
-            </Button>
-          </Space>
-        </Header>
-
-        <Content style={{ padding: isDesktop ? '22px 28px 32px' : '14px 12px 24px', minWidth: 0 }}>
-          <div className="mendora-page-container">
-            <Outlet />
+            <div className="mendora-topbar-actions">
+              <Button
+                type="text"
+                className="mendora-search-trigger"
+                icon={<SearchOutlined />}
+                onClick={() => setPaletteOpen(true)}
+              >
+                搜索
+                <kbd className="mendora-kbd">{SEARCH_SHORTCUT}</kbd>
+              </Button>
+              <Tooltip title={assistCount > 0 ? `${assistCount} 张工单等待技术协助` : '暂无等待技术协助的工单'}>
+                <Button
+                  type="text"
+                  className={`mendora-assist${assistCount > 0 ? ' mendora-assist--active' : ''}`}
+                  icon={<CustomerServiceOutlined />}
+                  aria-label={assistCount > 0 ? `${assistCount} 张工单等待技术协助` : '待协助'}
+                  onClick={() => navigate('/')}
+                >
+                  <span className="mendora-assist-label">待协助</span>
+                  {assistCount > 0 && <span className="mendora-assist-count">{assistCount}</span>}
+                </Button>
+              </Tooltip>
+              <Dropdown menu={userMenu} trigger={['click']} placement="bottomRight">
+                <button type="button" className="mendora-user" aria-label="账号菜单">
+                  <Avatar size="small" style={{ backgroundColor: '#eef2ff', color: '#4338ca' }} icon={<UserOutlined />} />
+                  <span className="mendora-user-name">{user.display_name}</span>
+                  <DownOutlined className="mendora-scope-caret" />
+                </button>
+              </Dropdown>
+            </div>
           </div>
-        </Content>
-      </Layout>
-    </Layout>
+        </div>
+
+        {projectMatch?.params.projectId && (
+          <ProjectScopeBar projectId={projectMatch.params.projectId} rest={projectMatch.params['*']} />
+        )}
+        {ticketMatch?.params.id && <TicketScopeBar ticketId={ticketMatch.params.id} />}
+      </header>
+
+      <main className="mendora-main">
+        <div className="mendora-frame">
+          <Outlet />
+        </div>
+      </main>
+
+      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} user={user} />
+    </div>
   );
 }

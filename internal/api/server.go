@@ -732,8 +732,8 @@ func (s *Server) handleTriggerMemoryReflect(w http.ResponseWriter, r *http.Reque
 		}
 	}
 	const maxSamples = 20
-	commit, err := curator.New(s.store, s.kb, s.mem, s.llmGateway(llmCfg)).
-		ReflectRoleMemory(r.Context(), p, role, samples[:min(len(samples), maxSamples)], resolved.ProfileName)
+	c := curator.New(s.store, s.kb, s.mem, s.llmGateway(llmCfg))
+	commit, err := s.reflectRoleMemory(r.Context(), c, p, role, samples[:min(len(samples), maxSamples)], resolved.ProfileName)
 	if errors.Is(err, store.ErrNotFound) && role == domain.AgentRoleQA {
 		writeErr(w, http.StatusConflict, "当前项目没有可供反思的问答记录")
 		return
@@ -880,6 +880,7 @@ func (s *Server) handleCreateTicket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.publishFlow(tk.ProjectID, "web", tk.ID)
 	writeJSON(w, http.StatusCreated, s.presentTicket(r.Context(), tk))
 }
 

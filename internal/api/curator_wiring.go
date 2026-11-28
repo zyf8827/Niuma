@@ -14,6 +14,10 @@ import (
 
 // CurateClosedTicket extracts reusable public knowledge from a closed ticket when Curator is configured.
 func (s *Server) CurateClosedTicket(ctx context.Context, ticketID string) error {
+	return s.curateClosedTicket(ctx, ticketID, "")
+}
+
+func (s *Server) curateClosedTicket(ctx context.Context, ticketID, source string) error {
 	if s.kb == nil {
 		return nil
 	}
@@ -77,6 +81,9 @@ func (s *Server) CurateClosedTicket(ctx context.Context, ticketID string) error 
 		return err
 	}
 
+	if source != "" {
+		s.publishFlow(prj.ID, source, "curator")
+	}
 	ctx = llm.WithCallAttr(ctx, llm.CallAttr{
 		ProjectID: prj.ID,
 		TicketID:  tk.ID,
@@ -114,13 +121,17 @@ func (s *Server) CurateClosedTicket(ctx context.Context, ticketID string) error 
 
 // TriggerCurateClosedTicket runs knowledge curation asynchronously after ticket closure.
 func (s *Server) TriggerCurateClosedTicket(ticketID string) {
+	s.triggerCurateClosedTicket(ticketID, "")
+}
+
+func (s *Server) triggerCurateClosedTicket(ticketID, source string) {
 	if s.kb == nil || ticketID == "" {
 		return
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		defer cancel()
-		if err := s.CurateClosedTicket(ctx, ticketID); err != nil {
+		if err := s.curateClosedTicket(ctx, ticketID, source); err != nil {
 			s.logger.Warn("curate closed ticket failed", "ticket_id", ticketID, "error", err)
 		}
 	}()
@@ -150,7 +161,7 @@ func (s *Server) ReflectAllProjectMemories(ctx context.Context) error {
 		}
 		c := curator.New(s.store, s.kb, s.mem, s.llmGateway(llmCfg))
 		qaCtx, cancelQA := context.WithTimeout(ctx, 2*time.Minute)
-		if _, err := c.ReflectRoleMemory(qaCtx, prj, domain.AgentRoleQA, nil, resolved.ProfileName); err != nil && !errors.Is(err, store.ErrNotFound) {
+		if _, err := s.reflectRoleMemory(qaCtx, c, prj, domain.AgentRoleQA, nil, resolved.ProfileName); err != nil && !errors.Is(err, store.ErrNotFound) {
 			s.logger.Warn("scheduled QA memory reflection failed", "project_id", prj.ID, "error", err)
 		}
 		cancelQA()
@@ -163,11 +174,22 @@ func (s *Server) ReflectAllProjectMemories(ctx context.Context) error {
 		}
 		for _, role := range []domain.AgentRole{domain.AgentRoleDispatcher, domain.AgentRoleTicket, domain.AgentRoleCurator} {
 			rCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-			if _, err := c.ReflectRoleMemory(rCtx, prj, role, samples, resolved.ProfileName); err != nil {
+			if _, err := s.reflectRoleMemory(rCtx, c, prj, role, samples, resolved.ProfileName); err != nil {
 				s.logger.Warn("scheduled memory reflection failed", "project_id", prj.ID, "role", role, "error", err)
 			}
 			cancel()
 		}
 	}
 	return nil
+}
+
+func (s *Server) reflectRoleMemory(ctx context.Context, c *curator.Curator, prj *domain.Project, role domain.AgentRole, samples []*domain.Ticket, profile string) (string, error) {
+	ctx, finish := s.trackRuntimeWork(ctx, prj.ID, "", domain.AgentRoleMemoryReflect, profile, "memory.reflect")
+	commit, err := c.ReflectRoleMemory(ctx, prj, role, samples, profile)
+	if errors.Is(err, store.ErrNotFound) {
+		finish(nil)
+	} else {
+		finish(err)
+	}
+	return commit, err
 }

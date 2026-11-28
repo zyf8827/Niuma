@@ -492,6 +492,12 @@ export interface AgentRuntimeFact {
   tone?: AgentRuntimeFactTone;
 }
 
+export interface RuntimeFlow {
+  project_id: string;
+  from: string;
+  to: string;
+}
+
 export interface AgentRuntimeNode {
   id: string;
   kind: AgentRuntimeKind;

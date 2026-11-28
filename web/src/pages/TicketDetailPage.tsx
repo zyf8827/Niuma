@@ -1,5 +1,4 @@
 import {
-  ArrowLeftOutlined,
   CheckCircleOutlined,
   DownloadOutlined,
   RobotOutlined,
@@ -30,7 +29,7 @@ import {
 } from 'antd';
 import type { UploadFile } from 'antd/es/upload/interface';
 import { useEffect, useState } from 'react';
-import { useLocation, useNavigate, useParams } from 'react-router-dom';
+import { useParams } from 'react-router-dom';
 import { api } from '../api/client';
 import { AgentExecutionRecords } from '../components/AgentExecutionRecords';
 import { CodeEditor } from '../components/CodeEditor';
@@ -55,8 +54,6 @@ const closeOutcomes = [
 
 export function TicketDetailPage() {
   const { id = '' } = useParams();
-  const location = useLocation();
-  const navigate = useNavigate();
   const qc = useQueryClient();
   const [assistText, setAssistText] = useState('');
   const [assistFiles, setAssistFiles] = useState<UploadFile[]>([]);
@@ -268,19 +265,6 @@ export function TicketDetailPage() {
       <Card styles={{ body: { padding: '14px 20px' } }}>
         <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}>
           <div style={{ minWidth: 0 }}>
-            <Button
-              type="text"
-              size="small"
-              icon={<ArrowLeftOutlined />}
-              onClick={() =>
-                location.key !== 'default'
-                  ? navigate(-1)
-                  : navigate(`/projects/${ticket.project_id}?tab=tickets`)
-              }
-              style={{ paddingInline: 4, marginInlineStart: -4, marginBottom: 4 }}
-            >
-              返回
-            </Button>
             <Typography.Title level={4} style={{ margin: 0 }}>
               {ticket.title}
             </Typography.Title>

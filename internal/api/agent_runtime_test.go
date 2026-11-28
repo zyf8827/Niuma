@@ -41,7 +41,7 @@ func TestBuildAgentRuntime_Statuses(t *testing.T) {
 	}
 
 	snap := buildAgentRuntime([]*domain.Project{prj, other, nil}, tickets, runs, jobs, nil)
-	if snap.Summary.Projects != 2 || snap.Summary.Running != 2 || snap.Summary.Queued != 1 || snap.Summary.WaitingHuman != 1 || snap.Summary.WaitingInfo != 1 || snap.Summary.Silenced != 0 || snap.Summary.Failed != 0 {
+	if snap.Summary.Projects != 2 || snap.Summary.Running != 2 || snap.Summary.Queued != 1 || snap.Summary.WaitingHuman != 1 || snap.Summary.WaitingInfo != 1 || snap.Summary.Silenced != 1 || snap.Summary.Failed != 1 {
 		t.Fatalf("summary %+v", snap.Summary)
 	}
 	if snap.Projects[0].ProjectKey != "AAA" || snap.Projects[0].ProjectName != "AAA" || snap.Projects[0].Dispatcher.Status != "idle" {
@@ -58,10 +58,11 @@ func TestBuildAgentRuntime_Statuses(t *testing.T) {
 	for _, node := range erp.Agents {
 		byID[node.ID] = node
 	}
-	for _, omitted := range []string{"closed", "stale", "human", "broken"} {
-		if _, ok := byID[omitted]; ok {
-			t.Fatalf("ended ticket agent %q should not be on the board", omitted)
-		}
+	if _, ok := byID["closed"]; ok {
+		t.Fatal("closed ticket should be omitted")
+	}
+	if byID["stale"].Status != "idle" || byID["human"].Status != "silenced" || byID["broken"].Status != "failed" {
+		t.Fatalf("inactive ticket agents: %+v", byID)
 	}
 	if byID["live"].Status != "running" || byID["live"].RunID != "live-run" || byID["live"].Model != "deepseek-chat" {
 		t.Fatalf("live agent: %+v", byID["live"])
@@ -312,4 +313,30 @@ func indexOf(s, sub string) int {
 		}
 	}
 	return -1
+}
+
+func TestRuntimeWork_OverlappingMemoryReflection(t *testing.T) {
+	st := store.NewMemoryStore()
+	s := &Server{store: st, logger: slog.Default()}
+	ctx := t.Context()
+	prj := &domain.Project{ID: "p", Key: "TEST"}
+	_, finishFirst := s.trackRuntimeWork(ctx, prj.ID, "", domain.AgentRoleMemoryReflect, "model", "memory.reflect")
+	_, finishSecond := s.trackRuntimeWork(ctx, prj.ID, "", domain.AgentRoleMemoryReflect, "model", "memory.reflect")
+	finishSecond(nil)
+
+	runs, err := st.ListAgentRuns(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if node := buildMemoryReflectNode(prj, runs); node.Status != "running" {
+		t.Fatalf("reflection still running, got %+v", node)
+	}
+	finishFirst(nil)
+	runs, err = st.ListAgentRuns(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if node := buildMemoryReflectNode(prj, runs); node.Status != "idle" {
+		t.Fatalf("reflection finished, got %+v", node)
+	}
 }

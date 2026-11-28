@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -468,6 +469,9 @@ esac
 		t.Fatalf("expected 0 tickets on cold-start poll, got %d err=%v", len(tks), err)
 	}
 
+	flows, unsubscribe := s.live.Subscribe()
+	defer unsubscribe()
+
 	// 4. Second poll (Phase 2): new message matching trigger_keywords creates ticket & sends via Tier-2 Enterprise OpenAPI.
 	if err := os.WriteFile(phaseFile, []byte("2"), 0o600); err != nil {
 		t.Fatal(err)
@@ -485,6 +489,10 @@ esac
 	if outCountAfterPhase2 != 1 {
 		t.Fatalf("expected 1 outbound reply via OpenAPI groupMessages/send, got %d", outCountAfterPhase2)
 	}
+
+	assertFlowDirections(t, flows, prj.ID, [][2]string{
+		{"dingtalk", "dispatcher"}, {"dispatcher", tks[0].ID}, {"dispatcher", "dingtalk"},
+	})
 
 	// 5. Third poll (Phase 3): bot's own sender_id & self outbound fingerprint messages are ignored cleanly.
 	if err := os.WriteFile(phaseFile, []byte("3"), 0o600); err != nil {
@@ -1074,9 +1082,14 @@ func TestDingTalkMultiSession_DirectIsolationAndGroupParticipantsReply(t *testin
 	mu.Lock()
 	beforeCount := len(webhookPayloads)
 	mu.Unlock()
+	flows, unsubscribe := s.live.Subscribe()
+	defer unsubscribe()
 	grpTk.Status = domain.TicketStatusAnswered
 	grpTk.AIConclusion = &domain.Conclusion{UserAdvice: "请升级到最新版本后重试。"}
 	s.dispatchTicketOutboundToDingTalk(ctx, prj, grpTk, domain.TicketStatusInvestigating)
+	assertFlowDirections(t, flows, prj.ID, [][2]string{
+		{grpTk.ID, "dispatcher"}, {"dispatcher", "dingtalk"},
+	})
 
 	mu.Lock()
 	defer mu.Unlock()
@@ -1851,5 +1864,23 @@ func TestClaimDispatcher_QAFeedbackBypassesDebounce(t *testing.T) {
 	}
 	if sess.burst.timer != nil {
 		t.Fatal("confirmed QA feedback should not arm a debounce timer")
+	}
+}
+
+func assertFlowDirections(t *testing.T, events <-chan store.Change, projectID string, want [][2]string) {
+	t.Helper()
+	var got [][2]string
+	for len(events) > 0 {
+		event := <-events
+		if event.Kind != "flow" {
+			continue
+		}
+		if event.ProjectID != projectID {
+			t.Fatalf("flow project = %q, want %q", event.ProjectID, projectID)
+		}
+		got = append(got, [2]string{event.From, event.To})
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("flow directions = %v, want %v", got, want)
 	}
 }

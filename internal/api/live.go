@@ -43,6 +43,9 @@ func (b *LiveBroker) Publish(c store.Change) {
 		select {
 		case ch <- c:
 		default:
+			if c.Kind == "flow" {
+				continue
+			}
 			select {
 			case <-ch:
 			default:
@@ -52,6 +55,12 @@ func (b *LiveBroker) Publish(c store.Change) {
 			default:
 			}
 		}
+	}
+}
+
+func (s *Server) publishFlow(projectID, from, to string) {
+	if s.live != nil && projectID != "" {
+		s.live.Publish(store.Change{Kind: "flow", ProjectID: projectID, From: from, To: to})
 	}
 }
 
@@ -96,7 +105,11 @@ func (s *Server) handleLive(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				continue
 			}
-			if _, err := fmt.Fprintf(w, "event: status\ndata: %s\n\n", data); err != nil {
+			kind := "status"
+			if change.Kind == "flow" {
+				kind = "flow"
+			}
+			if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", kind, data); err != nil {
 				return
 			}
 			flusher.Flush()

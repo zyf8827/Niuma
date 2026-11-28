@@ -87,6 +87,9 @@ func (o *Orchestrator) handleQA(ctx context.Context, create *createTicketTool, p
 	if err := o.store.SaveQARecord(ctx, record); err != nil {
 		return tool.Result{}, err
 	}
+	if o.OnHandoff != nil {
+		o.OnHandoff("dispatcher", "qa")
+	}
 	handoff, runErr := qa.New(o.store, o.KB, o.mem, o.guard, o.provider).Run(ctx, &record, create.prj.Key, profile, input.String(), deadline)
 	save := func() error {
 		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -101,6 +104,9 @@ func (o *Orchestrator) handleQA(ctx context.Context, create *createTicketTool, p
 	}
 	if ctx.Err() != nil {
 		return tool.Result{}, ctx.Err()
+	}
+	if o.OnHandoff != nil {
+		o.OnHandoff("qa", "dispatcher")
 	}
 	if check != nil {
 		blocked, err := check(ctx)

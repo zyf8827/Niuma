@@ -42,10 +42,11 @@ func (w *lockedResponse) String() string {
 	return w.body.String()
 }
 
-func TestLive_PushesTicketChange(t *testing.T) {
+func TestLive_PushesTicketChangeAndFlow(t *testing.T) {
 	st := store.NewMemoryStore()
 	s := NewServer(config.Default(), st, auth.NewService(st), nil, nil, nil, slog.Default())
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/live", nil).WithContext(ctx)
 	rec := &lockedResponse{}
 	done := make(chan struct{})
@@ -72,6 +73,8 @@ func TestLive_PushesTicketChange(t *testing.T) {
 	if !strings.Contains(rec.String(), "event: status") {
 		t.Fatalf("body %s", rec.String())
 	}
+	s.publishFlow("prj_1", "dispatcher", "tkt_1")
+	waitFor(`event: flow` + "\n" + `data: {"kind":"flow","project_id":"prj_1","from":"dispatcher","to":"tkt_1"}`)
 	cancel()
 	select {
 	case <-done:

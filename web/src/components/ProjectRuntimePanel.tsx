@@ -14,9 +14,10 @@ import {
 import { useQuery } from '@tanstack/react-query';
 import { Alert, Card, Empty, Space, Spin, Tooltip, Typography } from 'antd';
 import type { KeyboardEvent, ReactNode } from 'react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../api/client';
+import { runtimeFlows } from '../live';
 import { cacheHitPercent, formatTokens } from '../format';
 import { PriorityTag, TicketStatusTag } from './TicketBadges';
 import type {
@@ -26,6 +27,7 @@ import type {
   AgentRuntimeNode,
   AgentRuntimeSnapshot,
   AgentRuntimeStatus,
+  RuntimeFlow,
 } from '../types/domain';
 
 const statusTone: Record<
@@ -163,21 +165,49 @@ function StatusBeacon({ status, color }: { status: AgentRuntimeStatus; color: st
   );
 }
 
-function FlowConnector({ label, active }: { label: string; active: boolean }) {
+function FlowConnector({ label }: { label: string }) {
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 0, margin: '2px 0' }}>
-      <div className={`mendora-flow-track ${active ? 'mendora-flow-track--active' : ''}`}>
-        <span className="mendora-flow-particle" />
-      </div>
-      <span className={`mendora-flow-pill ${active ? 'mendora-flow-pill--active' : ''}`}>
+    <div className="mendora-flow-connector">
+      <div className="mendora-flow-track" aria-hidden="true" />
+      <span className="mendora-flow-pill">
         <ArrowDownOutlined style={{ fontSize: 10 }} />
         {label}
       </span>
-      <div className={`mendora-flow-track ${active ? 'mendora-flow-track--active' : ''}`}>
-        <span className="mendora-flow-particle" style={{ animationDelay: active ? '0.55s' : '1.1s' }} />
-      </div>
     </div>
   );
+}
+
+function playRuntimeFlow(canvas: HTMLDivElement, from: HTMLElement, to: HTMLElement) {
+  const canvasRect = canvas.getBoundingClientRect();
+  const source = from.getBoundingClientRect();
+  const target = to.getBoundingClientRect();
+  const dx = target.left + target.width / 2 - (source.left + source.width / 2);
+  const dy = target.top + target.height / 2 - (source.top + source.height / 2);
+  const edge = (rect: DOMRect, direction: number) => {
+    const scale = Math.min(rect.width / (2 * Math.abs(dx)), rect.height / (2 * Math.abs(dy)));
+    return {
+      x: rect.left + rect.width / 2 + direction * dx * scale - canvasRect.left - canvas.clientLeft,
+      y: rect.top + rect.height / 2 + direction * dy * scale - canvasRect.top - canvas.clientTop,
+    };
+  };
+  const distance = Math.hypot(dx, dy);
+  if (distance === 0) return;
+  const start = edge(source, 1);
+  const end = edge(target, -1);
+  const travel = Math.hypot(end.x - start.x, end.y - start.y);
+  const bend = Math.min(32, travel / 4);
+  const particle = document.createElement('span');
+  particle.className = 'mendora-flow-particle';
+  particle.setAttribute('aria-hidden', 'true');
+  canvas.append(particle);
+  const frames = [0, 0.15, 0.35, 0.5, 0.65, 0.85, 1].map((offset) => {
+    const arc = Math.sin(offset * Math.PI) * bend;
+    const x = start.x + (end.x - start.x) * offset - dy / distance * arc;
+    const y = start.y + (end.y - start.y) * offset + dx / distance * arc;
+    return { offset, transform: `translate(${x}px, ${y}px)`, opacity: offset === 0 || offset === 1 ? 0 : 1 };
+  });
+  const animation = particle.animate(frames, { duration: Math.min(1500, 650 + travel), easing: 'ease-in-out' });
+  animation.onfinish = () => particle.remove();
 }
 
 function FactChips({ facts }: { facts?: AgentRuntimeFact[] }) {
@@ -265,6 +295,7 @@ function RuntimeCard({
 
   return (
     <div
+      data-runtime-node={node.ticket_id ?? node.kind}
       role={open ? 'button' : undefined}
       tabIndex={open ? 0 : undefined}
       onClick={open ? activate : undefined}
@@ -470,6 +501,7 @@ function countStatus(project: AgentRuntimeSnapshot['projects'][number], status: 
 
 export function ProjectRuntimePanel({ projectId }: { projectId: string }) {
   const navigate = useNavigate();
+  const canvasRef = useRef<HTMLDivElement>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
@@ -491,6 +523,42 @@ export function ProjectRuntimePanel({ projectId }: { projectId: string }) {
     },
   });
 
+  const project = data?.projects.find((item) => item.project_id === projectId);
+  const showCanvas = !!project && !isError;
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!showCanvas || !canvas) return;
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const timers = new Set<number>();
+    const receive = (event: Event) => {
+      const { project_id, from, to } = (event as CustomEvent<RuntimeFlow>).detail;
+      if (project_id !== projectId || from === to || timers.size >= 32 || reducedMotion.matches) return;
+      const deadline = performance.now() + 2000;
+      const play = () => {
+        if (reducedMotion.matches) return;
+        const source = canvas.querySelector<HTMLElement>(`[data-runtime-node="${CSS.escape(from)}"]`);
+        const target = canvas.querySelector<HTMLElement>(`[data-runtime-node="${CSS.escape(to)}"]`);
+        if (source && target) {
+          if (canvas.querySelectorAll('.mendora-flow-particle').length < 32) playRuntimeFlow(canvas, source, target);
+        } else if (performance.now() < deadline) {
+          // A committed handoff can arrive before the topology refresh adds its ticket card.
+          const timer = window.setTimeout(() => {
+            timers.delete(timer);
+            play();
+          }, 100);
+          timers.add(timer);
+        }
+      };
+      play();
+    };
+    runtimeFlows.addEventListener('flow', receive);
+    return () => {
+      runtimeFlows.removeEventListener('flow', receive);
+      timers.forEach((timer) => window.clearTimeout(timer));
+      canvas.querySelectorAll('.mendora-flow-particle').forEach((particle) => particle.remove());
+    };
+  }, [projectId, showCanvas]);
+
   if (isLoading) {
     return (
       <div style={{ display: 'grid', placeItems: 'center', minHeight: 240 }}>
@@ -502,7 +570,6 @@ export function ProjectRuntimePanel({ projectId }: { projectId: string }) {
     return <Alert type="error" showIcon message={error instanceof Error ? error.message : '无法读取运行状态'} />;
   }
 
-  const project = data.projects.find((item) => item.project_id === projectId);
   if (!project) {
     return <Empty description="当前项目还没有运行数据" />;
   }
@@ -527,12 +594,6 @@ export function ProjectRuntimePanel({ projectId }: { projectId: string }) {
   const tickets = project.agents.filter((node) => node.kind === 'ticket');
   const others = project.agents.filter((node) => node.kind !== 'ticket');
   const openTicket = (ticketId: string) => navigate(`/tickets/${ticketId}`);
-
-  const inboundActive =
-    project.channels.some((node) => node.status === 'active') || project.dispatcher.status === 'running';
-  const downstreamActive =
-    project.dispatcher.status === 'running' ||
-    project.agents.some((node) => node.status === 'running' || node.status === 'queued');
 
   return (
     <Space direction="vertical" size={16} style={{ width: '100%' }}>
@@ -571,8 +632,8 @@ export function ProjectRuntimePanel({ projectId }: { projectId: string }) {
         ))}
       </div>
 
-      <div className="mendora-runtime-canvas">
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <div className="mendora-runtime-canvas" key={projectId} ref={canvasRef}>
+        <div style={{ display: 'flex', flexDirection: 'column' }}>
           <div style={{ display: 'flex', justifyContent: 'center', flexWrap: 'wrap', gap: 14 }}>
             {project.channels.map((node) => (
               <div key={node.id} style={{ flex: '1 1 300px', maxWidth: 440 }}>
@@ -581,7 +642,7 @@ export function ProjectRuntimePanel({ projectId }: { projectId: string }) {
             ))}
           </div>
 
-          <FlowConnector label="归属与调度" active={inboundActive} />
+          <FlowConnector label="归属与调度" />
 
           <div style={{ display: 'flex', justifyContent: 'center' }}>
             <div style={{ width: '100%', maxWidth: 460 }}>
@@ -589,19 +650,19 @@ export function ProjectRuntimePanel({ projectId }: { projectId: string }) {
             </div>
           </div>
 
-          <FlowConnector label="知识问答" active={project.qa.status === 'running'} />
+          <FlowConnector label="知识问答" />
           <div style={{ width: '100%', maxWidth: 460, alignSelf: 'center' }}>
             <RuntimeCard node={project.qa} nowMs={nowMs} />
           </div>
 
-          <FlowConnector label="工单排查与知识沉淀" active={downstreamActive} />
+          <FlowConnector label="工单排查与知识沉淀" />
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             <AgentGrid
               title="工单处理 Agent"
-              subtitle={tickets.length > 0 ? `活跃 ${tickets.length} 个（点击卡片进入工单）` : undefined}
+              subtitle={tickets.length > 0 ? `${tickets.length} 个未关闭工单（点击卡片进入工单）` : undefined}
               nodes={tickets}
-              empty="当前没有活跃的工单 Agent"
+              empty="当前没有未关闭工单"
               nowMs={nowMs}
               onOpen={openTicket}
             />

@@ -239,6 +239,7 @@ type Orchestrator struct {
 	runner                *runtime.Runner
 	provider              llm.Provider
 	OnSnapshotRepos       func(ctx context.Context, prj *domain.Project) []domain.RepoSnapshot
+	OnHandoff             func(from, to string)
 	OnTicketClosed        func(ticketID string)
 	OnTicketEscalated     func(ctx context.Context, prj *domain.Project, tk *domain.Ticket, reason string)
 	OnTicketMessageLinked func(ctx context.Context, prj *domain.Project, ticketID string, msgs []channel.InboundMessage)
@@ -645,6 +646,9 @@ func (t *createTicketTool) Run(ctx context.Context, args json.RawMessage, _ *too
 	if err := t.orch.store.CreateTicket(ctx, tk, events...); err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
 	}
+	if t.orch.OnHandoff != nil {
+		t.orch.OnHandoff("dispatcher", tk.ID)
+	}
 	if t.orch.OnTicketMessageLinked != nil {
 		t.orch.OnTicketMessageLinked(ctx, t.prj, tk.ID, linked)
 	}
@@ -772,6 +776,9 @@ func (t *appendToTicketTool) Run(ctx context.Context, args json.RawMessage, _ *t
 			return tool.Result{Output: "材料已收到"}, nil
 		}
 		return tool.Result{Output: err.Error(), IsError: true}, nil
+	}
+	if ev.AgentTrigger != "" && t.orch.OnHandoff != nil {
+		t.orch.OnHandoff("dispatcher", tk.ID)
 	}
 	t.record("appended", tk.ID)
 	if !t.explicitTrigger || t.silentFollowUp {

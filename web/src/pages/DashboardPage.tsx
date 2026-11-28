@@ -9,6 +9,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Button, Card, Col, List, Row, Space, Tag, Typography } from 'antd';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../api/client';
+import { PageHead } from '../components/PageHead';
 import { HandlingModeTag, IssueKindTag, TicketStatusTag, priorityText } from '../components/TicketBadges';
 import type { Ticket } from '../types/domain';
 
@@ -66,27 +67,15 @@ export function DashboardPage() {
 
   return (
     <Space direction="vertical" size={18} style={{ width: '100%' }}>
-      <div
-        style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          gap: 12,
-          flexWrap: 'wrap',
-        }}
-      >
-        <div>
-          <Typography.Title level={4} style={{ margin: 0, letterSpacing: '-0.01em' }}>
-            支持概览
-          </Typography.Title>
-          <Typography.Text type="secondary" style={{ fontSize: 13 }}>
-            实时关注待协助工单、缺陷进度与多通道接入动态
-          </Typography.Text>
-        </div>
-        <Button onClick={() => navigate('/projects')} icon={<RightOutlined />} iconPosition="end">
-          进入项目
-        </Button>
-      </div>
+      <PageHead
+        title="支持概览"
+        description="实时关注待协助工单、缺陷进度与多通道接入动态"
+        extra={
+          <Button onClick={() => navigate('/projects')} icon={<RightOutlined />} iconPosition="end">
+            进入项目
+          </Button>
+        }
+      />
 
       <Row gutter={[16, 16]}>
         {kpis.map((item) => (

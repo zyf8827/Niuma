@@ -5,6 +5,8 @@ import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../api/client';
 import { CodeEditor } from '../components/CodeEditor';
+import { PageHead } from '../components/PageHead';
+import { projectSectionPath } from '../layouts/projectSections';
 
 interface CreateProjectForm {
   key: string;
@@ -52,22 +54,26 @@ export function ProjectsPage() {
 
   return (
     <Space direction="vertical" size={16} style={{ width: '100%' }}>
-      <Card size="small">
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-          <Input.Search
-            allowClear
-            style={{ flex: '1 1 240px', maxWidth: 360 }}
-            placeholder="搜索项目名称、代号或描述"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
-          {isSuperAdmin && (
-            <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
-              新建项目
-            </Button>
-          )}
-        </div>
-      </Card>
+      <PageHead
+        title="项目"
+        description="每个项目有独立的工单、知识库、代码仓库与 Agent 配置"
+        extra={
+          <>
+            <Input.Search
+              allowClear
+              style={{ width: 280 }}
+              placeholder="搜索项目名称、代号或描述"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+            {isSuperAdmin && (
+              <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
+                新建项目
+              </Button>
+            )}
+          </>
+        }
+      />
 
       {isLoading ? (
         <Card loading />
@@ -127,7 +133,7 @@ export function ProjectsPage() {
                       type="text"
                       icon={<ProfileOutlined />}
                       style={{ whiteSpace: 'nowrap' }}
-                      onClick={() => navigate(`/projects/${p.id}?tab=tickets`)}
+                      onClick={() => navigate(projectSectionPath(p.id, 'tickets'))}
                     >
                       工单 {openCount}/{pTickets.length}
                     </Button>
@@ -136,7 +142,7 @@ export function ProjectsPage() {
                       type="text"
                       icon={<BookOutlined />}
                       style={{ whiteSpace: 'nowrap' }}
-                      onClick={() => navigate(`/projects/${p.id}?tab=knowledge`)}
+                      onClick={() => navigate(projectSectionPath(p.id, 'knowledge'))}
                     >
                       知识库
                     </Button>
@@ -145,7 +151,7 @@ export function ProjectsPage() {
                       type="text"
                       icon={<CodeOutlined />}
                       style={{ whiteSpace: 'nowrap' }}
-                      onClick={() => navigate(`/projects/${p.id}?tab=repos`)}
+                      onClick={() => navigate(projectSectionPath(p.id, 'repos'))}
                     >
                       代码库
                     </Button>
@@ -154,7 +160,7 @@ export function ProjectsPage() {
                       type="text"
                       icon={<ApiOutlined />}
                       style={{ whiteSpace: 'nowrap' }}
-                      onClick={() => navigate(`/projects/${p.id}?tab=dingtalk`)}
+                      onClick={() => navigate(projectSectionPath(p.id, 'dingtalk'))}
                     >
                       钉钉
                     </Button>
@@ -163,7 +169,7 @@ export function ProjectsPage() {
                       type="text"
                       icon={<SettingOutlined />}
                       style={{ whiteSpace: 'nowrap' }}
-                      onClick={() => navigate(`/projects/${p.id}?tab=config`)}
+                      onClick={() => navigate(projectSectionPath(p.id, 'config'))}
                     >
                       配置
                     </Button>

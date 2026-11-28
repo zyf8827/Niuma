@@ -1,10 +1,13 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect } from 'react';
+import type { RuntimeFlow } from './types/domain';
 
 interface LiveChange {
   kind?: string;
   ticket_id?: string;
 }
+
+export const runtimeFlows = new EventTarget();
 
 // useLiveUpdates reloads status queries when the server reports a committed change.
 // Step-by-step run progress stays on the per-run event stream.
@@ -65,6 +68,16 @@ export function useLiveUpdates() {
         change = { kind: 'refresh' };
       }
       refresh(change);
+    });
+    es.addEventListener('flow', (event: MessageEvent<string>) => {
+      try {
+        const flow = JSON.parse(event.data) as RuntimeFlow;
+        if (typeof flow?.project_id === 'string' && typeof flow.from === 'string' && typeof flow.to === 'string') {
+          runtimeFlows.dispatchEvent(new CustomEvent<RuntimeFlow>('flow', { detail: flow }));
+        }
+      } catch {
+        // A malformed transient event can be dropped.
+      }
     });
     es.onopen = () => {
       if (!closed) refresh({ kind: 'refresh' });

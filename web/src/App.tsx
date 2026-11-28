@@ -48,7 +48,7 @@ function AuthGate() {
         <Route path="/tickets" element={<Navigate to="/projects" replace />} />
         <Route path="/tickets/:id" element={<TicketDetailPage />} />
         <Route path="/projects" element={<ProjectsPage />} />
-        <Route path="/projects/:projectId" element={<ProjectDetailPage />} />
+        <Route path="/projects/:projectId/*" element={<ProjectDetailPage />} />
         <Route path="/knowledge" element={<Navigate to="/projects" replace />} />
         <Route path="/system" element={data.user.role === 'super_admin' ? <SystemSettingsPage /> : <Navigate to="/" replace />} />
         <Route path="*" element={<Navigate to="/" replace />} />
