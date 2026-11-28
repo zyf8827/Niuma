@@ -53,14 +53,15 @@
 
 Web 建单、重开、交回 AI 和技术协助回复会将工单变化及时间线任务同时持久化。调度器每秒按系统 `sandbox.max_global_concurrent_agents`（缺省 5）补位启动工单 Agent，同一项目同时不超过 `ticket_agent.max_concurrent`（缺省 3）。单轮时长、步数和 token 用 `TicketAgentConfig.Resolved`：缺省 15 分钟、40 步、80 万 token；单工单累计缺省 300 万 token，达到后写 `agent_budget_exhausted` 并不再自动排查。认领后的租约比这一轮时长多 1 分钟。同工单按顺序认领，旧租约不能确认后来重领的任务。重启后通过工单会话检查点续接，首次运行载入最近 20 条时间线。人工处理期间的协作补充只记到时间线，显式交回智能体时同事务写入新任务，并把这期间的全部补充和统计送入会话。人工接管或工单版本变化会取消旧运行，旧版本无权提交状态变更。
 
-工具集（`BuildToolset`）包含下面 9 个内置工具（Web 工单执行器还会按条件额外装入沙箱文件工具、外部知识源与多模态工具）：
+工具集（`BuildToolset`）包含下面的内置工具（Web 工单执行器还会按条件额外装入沙箱文件工具、外部知识源与多模态工具）：
 
 | 工具 | 权限 | 让出 | 行为 |
 | --- | --- | --- | --- |
 | `kb_search` | 只读 | 否 | 检索公共知识库，默认排除 `deprecated` |
 | `kb_read` | 只读 | 否 | 按路径读完整条目 |
-| `ticket_search` | 只读 | 否 | 按字面关键词检索本项目其他已关闭工单，排除当前工单。默认 5 条、最多 10 条；编号、标题、摘要、结论和解决版本按字段截断。有人工结论时返回人工结论，否则返回 AI 结论摘要。不返回上报人联系方式、完整运行和私有技术材料。结果只是排查线索，不能当作结论证据 |
+| `ticket_search` | 只读 | 否 | 按字面关键词检索本项目其他已关闭工单，排除当前工单。默认 5 条、最多 10 条；编号、标题、摘要、结论和解决版本按字段截断。有人工结论时返回人工结论，否则返回 AI 结论摘要。不返回上报人联系方式、完整运行和私有技术材料。结果只是排查线索，不能当作结论证据。similar_resolved 模式按现象和标题排序，仅查同项目已解决原单 |
 | `ticket_note` | 改工单 | 否 | 写 `agent_note` 事件到时间线 |
+| `report_finding` | 改工单 | 否 | 提交有本单证据的阶段性发现。调度角色改写后更新公开研判，接管后停止旧提案 |
 | `update_summary` | 改工单 | 否 | 更新工单摘要并写 `summary_updated` 事件到时间线 |
 | `request_info` | 改工单 | 是 | 迁往 `waiting_info`，写 `agent_report` 事件 |
 | `request_tech_assist` | 改工单 | 是 | 迁往 `waiting_tech_assist`，把问题写进 `tech_assist_prompt`，写 `tech_assist_requested` 事件 |
@@ -140,21 +141,14 @@ Web 建单、重开、交回 AI 和技术协助回复会将工单变化及时间
 
 ## 6. 通知服务（`notify/service.go`）
 
-`Service.Send(ctx, level, targets, msg)`：
+项目可为技术协助单独指定 SMTP 邮件、企业机器人私聊和群机器人。群 Webhook 可配置安全关键字及加签。项目未配置专用列表时走旧通知策略，显式空列表停用协助通知。群机器人只用配置的 Webhook，群消息没有 @ 对象。
 
-| 目标类型 | 行为 |
-| --- | --- |
-| `webhook` | POST `{title, message}` JSON；配了 `secret` 时加请求头 `X-Mendora-Signature: sha256=<HMAC-SHA256(body)>` |
-| `dingtalk_group` | 向群机器人 webhook 发 Markdown |
-| `email` | SMTP 明文邮件；没配 SMTP 或收件人则报错 |
-| `dingtalk_user` | 需要企业 access token 的私聊未实现；只有填了 `URL` 才降级为普通 webhook，否则静默跳过 |
+进入等待技术协助时，工单、协助请求和各目标初次投递同事务提交。投递按请求、通知轮次和目标去重。调度器检查请求及目标版本后发送，逐个记录平台受理、失败或结果未知。确定的临时失败退避重试，结果未知可在技术页核对后重试。凭证和外部原始错误不写入回执。
 
-- 去重键是 `工单ID::通知类型::级别`，窗口默认 10 分钟，记录在进程内存里。
-- 三类通知：`escalation`、`tech_assist`、`issue_confirmed`，标题格式见 `FormatTitle`。
-- 服务未接线，Project 的 `notify_policy` 也没有代码读取。
+转人工、缺陷确认和旧项目协助通知复用原有 `Service.Send`。工单详情的公开排查经过只显示申请协助等业务动作。
 
 ## 7. 定时任务（`scheduler`）
 
 - 进程内 ticker 调度器，每个任务一个 goroutine，panic 与错误只打日志。
 - `autoclose_answered` 每 10 分钟扫描已答复工单。按项目的 `lifecycle.answered_autoclose_days` 判断，默认 3 天。关闭时同事务写入时间线，已确认缺陷保持原状态。
-- `waiting_ticket_timeouts` 每分钟检查等待补充和等待技术协助。等待补充按 `waiting_info_autoclose_hours` 关单。技术协助配置为 `escalate` 时按 `tech_assist_timeout_minutes` 转人工并写入时间线，`remind_only` 的通知尚未接线。
+- `waiting_ticket_timeouts` 每分钟检查等待补充和等待技术协助。等待补充按 `waiting_info_autoclose_hours` 关单。技术协助配置为 `escalate` 时按 `tech_assist_timeout_minutes` 转人工并写入时间线，`remind_only` 发送提醒。

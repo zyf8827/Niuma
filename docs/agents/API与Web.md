@@ -26,7 +26,7 @@
 | --- | --- |
 | `GET /healthz` | 存活检查，不需要登录 |
 | `GET /auth/login-options` | 无需登录，只返回 LDAP 可用标志和演示账号提示标志 |
-| `GET /public/tickets/{id}/{signature}` | 凭签名链接免登录读取单张工单。返回编号、标题、状态、优先级、受理及更新时间，以及已保存的人工结论（优先）或对外处理建议，以及修复版本、待补充问题和最新已发送人工回复 |
+| `GET /public/tickets/{id}/{signature}` | 凭签名链接免登录读取单张工单。返回编号、标题、状态、优先级、受理及更新时间，以及已保存的人工结论（优先）或对外处理建议，以及修复版本、待补充问题和最新已发送人工回复。另返回现象、最新问题研判与公开排查经过，事件仅含固定投影字段 |
 | `POST /auth/login`、`POST /auth/logout` | 登录、登出。登录可传 `source=local\|ldap`，默认 `local` |
 | `POST /webhooks/dingtalk/{project_id}` | 钉钉企业内部应用机器人 HTTP 回调（不需登录）；配置 `dingtalk_app_secret` 时校验 `timestamp`/`sign`，验签与解析后立即返回 200 并后台异步分发到调度 Agent 或静默归入工单 |
 | `GET /me` | 当前用户 |
@@ -57,9 +57,17 @@
 | `GET /projects/{id}/qa-records?page=1` | 已登录。项目问答记录按时间倒序分页，每页 20 条。返回 `items` 与 `has_more`，记录包含脱敏问题、结论、转单结果与问答模型用量。 |
 | `GET /tickets` | 全部工单；筛选参数 `project_id`、`status`、`mode`、`issue_kind`、`q` |
 | `GET`、`POST /projects/{id}/tickets` | 项目工单列表、创建（`title` 必填；`priority` 只接受 P1–P4，空值和其他写法记为 P3；建单时同事务写入工单 Agent 事件） |
-| `GET /tickets/{id}`、`GET /tickets/{id}/timeline` | 工单详情、时间线 |
+| `GET /tickets/{id}`、`GET /tickets/{id}/timeline` | 工单详情与登录时间线。详情含 revision、symptom_version、现象、公开研判和当前协助请求 ID |
 | `POST /tickets/{id}/actions` | `{action, reason}`；`action` 取 `takeover`、`claim`、`close`、`reopen`、`return_to_ai`；仅人工处理中的工单可显式交回智能体，此动作写入人工期间补充条数、文字条数和附件数并唤醒；`close` 可带 `resolution`（`resolved\|unresolved\|duplicate\|invalid`）和 `human_conclusion_md`，结果与关闭同事务保存。无既有且没有新结论时拒绝关闭 |
-| `POST /tickets/{id}/tech-assist` | 工单协作补充：`multipart/form-data`（`content_md` 加多个 `files`）或 JSON（`content_md`、`files`）；上传文件以唯一文件名保存到 `<data_dir>/attachments/<工单ID>/tech_assist/`，请求上限 64 MiB。AI 处理中的工单提交后进入排查并唤醒智能体。人工处理中仅记录，交回智能体时一并传入。已关闭工单的协作区只读 |
+| `POST /tickets/{id}/tech-assist` | 工单协作补充：`multipart/form-data`（`content_md` 加多个 `files`）或 JSON（`content_md`、`files`）；上传文件以唯一文件名保存到 `<data_dir>/attachments/<工单ID>/tech_assist/`，请求上限 64 MiB。AI 处理中的工单提交后进入排查并唤醒智能体。人工处理中仅记录，交回智能体时一并传入。新页面的显式协助提交包含 assist_request_id、expected_revision、client_request_id，过期返回 409。已关闭工单的协作区只读 |
+| `POST /tickets/{id}/supplements` | 普通文字或附件补充。需要 client_request_id。等待技术协助时仅记录材料，不恢复 Agent 或改变协助起算时间 |
+| `PUT /tickets/{id}/symptom` | 人工更正现象，提交同单来源、理由、expected_symptom_version 与 client_request_id |
+| `POST /tickets/{id}/findings` | 人工发布公开研判，提交本单依据、expected_revision 和 client_request_id。可引用同单旧研判作更正 |
+| `GET /tickets/{id}/duplicates` | 双向重复工单关系、有效重复数、知识复盘状态。反向关系用 cursor 分页 |
+| `PUT /tickets/{id}/duplicate` | 更正、建立或撤销重复关联。关联目标限定同项目已解决工单，target_id 为 null 时撤销 |
+| `GET /tickets/{id}/assist-deliveries` | 逐目标技术协助通知回执，隐藏收件人、配置指纹和凭证 |
+| `POST /tickets/{id}/assist-deliveries/{delivery_id}/retry` | 重试本轮协助的指定目标，已受理的目标不可重发 |
+| `POST /tickets/{id}/knowledge-review` | 提交原单复核理由和 expected_input_version，选择重新核验或继续停用 |
 | `GET /tickets/{id}/tech-assist/files` | 已登录即可。列出该工单 `tech_assist/` 下的普通文件，兼容旧文件名与 `file_<唯一ID>_原名`。不含目录、符号链接和其他非普通文件；目录不存在时 `items` 为空 |
 | `GET /tickets/{id}/tech-assist/file?name=` | 已登录即可。按单个文件名读取上述目录中的一个普通文件。txt、text、log、md、markdown、json、yaml、yml、csv、toml、ini、conf、cfg 以 `text/plain` 内联；png、jpeg、gif、webp 以内联光栅图返回。HTML、SVG 及其他类型仅以 `application/octet-stream` 附件下载，并设置 `X-Content-Type-Options: nosniff` 与 `Content-Security-Policy: sandbox`，避免活动内容同源内联。拒绝目录外路径、目录和符号链接。详情页文本预览最多读取前 256 KiB |
 | `POST /tickets/{id}/mark-fixed` | `{fixed_version, fix_ref, note_md, notify_reporter}`；`note_md` 会覆盖人工结论 |
