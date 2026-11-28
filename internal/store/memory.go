@@ -26,42 +26,55 @@ type authSessionRecord struct {
 }
 
 type MemoryStore struct {
-	mu            sync.RWMutex
-	users         map[string]*domain.User
-	sessions      map[string]authSessionRecord
-	projects      map[string]*domain.Project
-	projectRepos  map[string]*domain.ProjectRepo
-	agentLeases   map[string]ticketAgentLease
-	tickets       map[string]*domain.Ticket
-	ticketSeq     map[string]int
-	ticketEvents  map[string][]*domain.TicketEvent
-	qaRecords     map[string]domain.QARecord
-	qaTickets     map[string]string
-	agentRuns     map[string]*domain.AgentRun
-	agentEvents   map[string][]*domain.AgentEvent
-	llmCalls      []*domain.LLMCall
-	memoryChanges []*domain.AgentMemoryChange
-	kbImportJobs  map[string]*domain.KBImportJob
-	changes       changeBus
+	assistDeliveries map[string]domain.AssistDelivery
+	kbReviews        map[string]*TicketKBReview
+	duplicates       map[string]*domain.TicketDuplicate
+	mu               sync.RWMutex
+	users            map[string]*domain.User
+	sessions         map[string]authSessionRecord
+	projects         map[string]*domain.Project
+	projectRepos     map[string]*domain.ProjectRepo
+	agentLeases      map[string]ticketAgentLease
+	tickets          map[string]*domain.Ticket
+	ticketSeq        map[string]int
+	ticketEvents     map[string][]*domain.TicketEvent
+	sourceKeys       map[string]string
+	symptoms         map[string]*domain.Symptom
+	symptomInputs    map[string]*domain.SymptomInput
+	findingPubs      map[string]*findingPub
+	requests         map[string]storedRequest
+	qaRecords        map[string]domain.QARecord
+	qaTickets        map[string]string
+	agentRuns        map[string]*domain.AgentRun
+	agentEvents      map[string][]*domain.AgentEvent
+	llmCalls         []*domain.LLMCall
+	memoryChanges    []*domain.AgentMemoryChange
+	kbImportJobs     map[string]*domain.KBImportJob
+	changes          changeBus
 }
 
 func (m *MemoryStore) SetChangeNotifier(fn Notifier) { m.changes.set(fn) }
 
 func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{
-		users:        make(map[string]*domain.User),
-		sessions:     make(map[string]authSessionRecord),
-		projects:     make(map[string]*domain.Project),
-		projectRepos: make(map[string]*domain.ProjectRepo),
-		agentLeases:  make(map[string]ticketAgentLease),
-		tickets:      make(map[string]*domain.Ticket),
-		ticketSeq:    make(map[string]int),
-		ticketEvents: make(map[string][]*domain.TicketEvent),
-		qaRecords:    make(map[string]domain.QARecord),
-		qaTickets:    make(map[string]string),
-		agentRuns:    make(map[string]*domain.AgentRun),
-		agentEvents:  make(map[string][]*domain.AgentEvent),
-		kbImportJobs: make(map[string]*domain.KBImportJob),
+		users:         make(map[string]*domain.User),
+		sessions:      make(map[string]authSessionRecord),
+		projects:      make(map[string]*domain.Project),
+		projectRepos:  make(map[string]*domain.ProjectRepo),
+		agentLeases:   make(map[string]ticketAgentLease),
+		tickets:       make(map[string]*domain.Ticket),
+		ticketSeq:     make(map[string]int),
+		ticketEvents:  make(map[string][]*domain.TicketEvent),
+		sourceKeys:    make(map[string]string),
+		symptoms:      make(map[string]*domain.Symptom),
+		symptomInputs: make(map[string]*domain.SymptomInput),
+		findingPubs:   make(map[string]*findingPub),
+		requests:      make(map[string]storedRequest),
+		qaRecords:     make(map[string]domain.QARecord),
+		qaTickets:     make(map[string]string),
+		agentRuns:     make(map[string]*domain.AgentRun),
+		agentEvents:   make(map[string][]*domain.AgentEvent),
+		kbImportJobs:  make(map[string]*domain.KBImportJob),
 	}
 }
 
@@ -314,6 +327,13 @@ func cloneTicket(t *domain.Ticket) *domain.Ticket {
 	if len(t.Participants) > 0 {
 		cp.Participants = append([]domain.TicketParticipant(nil), t.Participants...)
 	}
+	if t.AIConclusion != nil {
+		c := *t.AIConclusion
+		c.Evidence = append([]domain.Evidence(nil), c.Evidence...)
+		c.VerifiedFacts = append([]string(nil), c.VerifiedFacts...)
+		c.UnverifiedGaps = append([]string(nil), c.UnverifiedGaps...)
+		cp.AIConclusion = &c
+	}
 	if len(t.RepoSnapshots) > 0 {
 		cp.RepoSnapshots = append([]domain.RepoSnapshot(nil), t.RepoSnapshots...)
 	}
@@ -332,10 +352,15 @@ func (m *MemoryStore) CreateTicket(_ context.Context, t *domain.Ticket, events .
 			qaIDs = append(qaIDs, id)
 		}
 	}
+	if err := m.checkSourceKeysLocked(t.ID, events); err != nil {
+		m.mu.Unlock()
+		return err
+	}
 	m.tickets[t.ID] = cloneTicket(t)
 	for _, event := range events {
-		m.appendTicketEvent(event)
+		m.appendTicketEventLocked(event, true)
 	}
+	m.seedSymptomLocked(t, events)
 	for _, id := range qaIDs {
 		m.qaTickets[id] = t.ID
 	}
@@ -384,41 +409,89 @@ func (m *MemoryStore) ListTickets(_ context.Context, f TicketFilter) ([]*domain.
 	return out, nil
 }
 
-func (m *MemoryStore) UpdateTicket(_ context.Context, t *domain.Ticket, events ...*domain.TicketEvent) error {
-	m.mu.Lock()
-	existing := m.tickets[t.ID]
-	if existing == nil {
-		m.mu.Unlock()
-		return ErrNotFound
-	}
-	if existing.Revision != t.Revision {
-		m.mu.Unlock()
-		return ErrConflict
-	}
-	t.Revision++
-	m.tickets[t.ID] = cloneTicket(t)
-	for _, event := range events {
-		m.appendTicketEvent(event)
-	}
-	projectID := t.ProjectID
-	ticketID := t.ID
-	m.mu.Unlock()
-	m.changes.emit(Change{Kind: "ticket", ProjectID: projectID, TicketID: ticketID})
-	return nil
+func (m *MemoryStore) UpdateTicket(ctx context.Context, t *domain.Ticket, events ...*domain.TicketEvent) error {
+	_, err := m.CommitTicketWrite(ctx, t, nil, 0, events, nil)
+	return err
 }
 
 func (m *MemoryStore) AppendTicketEvent(_ context.Context, ev *domain.TicketEvent) error {
 	m.mu.Lock()
-	m.appendTicketEvent(ev)
+	if err := m.checkSourceKeysLocked(ev.TicketID, []*domain.TicketEvent{ev}); err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	m.appendTicketEventLocked(ev, false)
 	ticketID := ev.TicketID
 	m.mu.Unlock()
 	m.changes.emit(Change{Kind: "ticket", TicketID: ticketID})
 	return nil
 }
 
-func (m *MemoryStore) appendTicketEvent(ev *domain.TicketEvent) {
+func (m *MemoryStore) checkSourceKeysLocked(ticketID string, events []*domain.TicketEvent) error {
+	seen := map[string]bool{}
+	for _, ev := range events {
+		if ev == nil || ev.SourceKey == "" {
+			continue
+		}
+		key := ticketID + "\x00" + ev.SourceKey
+		if seen[key] || m.sourceKeys[key] != "" {
+			return ErrDuplicate
+		}
+		seen[key] = true
+	}
+	return nil
+}
+
+func (m *MemoryStore) appendTicketEventLocked(ev *domain.TicketEvent, consumed bool) {
+	if ev == nil {
+		return
+	}
 	cp := *ev
+	if cp.Payload == nil {
+		cp.Payload = []byte(`{}`)
+	}
 	m.ticketEvents[ev.TicketID] = append(m.ticketEvents[ev.TicketID], &cp)
+	if ev.SourceKey != "" {
+		m.sourceKeys[ev.TicketID+"\x00"+ev.SourceKey] = ev.ID
+	}
+	if !domain.IsSymptomSource(ev.Type) {
+		return
+	}
+	state := "pending"
+	if consumed {
+		state = "done"
+	}
+	now := ev.CreatedAt
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	m.symptomInputs[ev.TicketID+"\x00"+ev.ID] = &domain.SymptomInput{
+		TicketID: ev.TicketID, SourceEventID: ev.ID, State: state, RetryAt: now,
+	}
+}
+
+func (m *MemoryStore) seedSymptomLocked(t *domain.Ticket, events []*domain.TicketEvent) {
+	var texts []string
+	var sources int
+	for _, ev := range events {
+		if ev == nil || !domain.IsSymptomSource(ev.Type) {
+			continue
+		}
+		sources++
+		if text := domain.EventMaterialText(ev); text != "" {
+			texts = append(texts, text)
+		}
+	}
+	if strings.TrimSpace(t.InitialSymptom) == "" && sources == 0 {
+		return
+	}
+	now := t.CreatedAt
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	m.symptoms[t.ID] = &domain.Symptom{
+		TicketID: t.ID, Text: domain.FirstSymptom(t.InitialSymptom, texts), Version: 1, UpdatedAt: now,
+	}
 }
 
 func (m *MemoryStore) ListTicketEvents(_ context.Context, ticketID string) ([]*domain.TicketEvent, error) {

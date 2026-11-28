@@ -533,12 +533,14 @@ func (t *createTicketTool) Description() string {
 func (t *createTicketTool) Permission() tool.Permission { return tool.PermTicketMutate }
 func (t *createTicketTool) Yields() bool                { return false }
 func (t *createTicketTool) Schema() json.RawMessage {
-	return json.RawMessage(`{"type":"object","properties":{"title":{"type":"string"},"summary":{"type":"string"},"priority":{"type":"string","enum":["P1","P2","P3","P4"],"description":"P1 生产不可用或错误正在扩散；P2 核心功能受损但有临时绕过；P3 个别功能异常且主流程可用，拿不准用 P3；P4 体验、咨询或可排期改进"},"kind":{"type":"string"},"participant_ids":{"type":"array","items":{"type":"string"},"description":"群聊中共同讨论该问题的成员平台 ID（单聊忽略）"}},"required":["title"]}`)
+	return json.RawMessage(`{"type":"object","properties":{"title":{"type":"string"},"summary":{"type":"string"},"context_message_ids":{"type":"array","maxItems":6,"items":{"type":"string"},"description":"同一问题的必要上下文消息 ID"},"symptom_text":{"type":"string","description":"可公开的现象原话，只写已观察到的事实。来源由服务端记录，不要传事件 ID"},"priority":{"type":"string","enum":["P1","P2","P3","P4"],"description":"P1 生产不可用或错误正在扩散；P2 核心功能受损但有临时绕过；P3 个别功能异常且主流程可用，拿不准用 P3；P4 体验、咨询或可排期改进"},"kind":{"type":"string"},"participant_ids":{"type":"array","items":{"type":"string"},"description":"群聊中共同讨论该问题的成员平台 ID（单聊忽略）"}},"required":["title"]}`)
 }
 func (t *createTicketTool) Run(ctx context.Context, args json.RawMessage, _ *tool.Env) (tool.Result, error) {
 	var in struct {
 		Title          string   `json:"title"`
 		Summary        string   `json:"summary"`
+		SymptomText    string   `json:"symptom_text"`
+		ContextIDs     []string `json:"context_message_ids"`
 		Priority       string   `json:"priority"`
 		Kind           string   `json:"kind"`
 		ParticipantIDs []string `json:"participant_ids"`
@@ -587,6 +589,7 @@ func (t *createTicketTool) Run(ctx context.Context, args json.RawMessage, _ *too
 		LastActivityAt:   now,
 		CreatedAt:        now,
 		UpdatedAt:        now,
+		InitialSymptom:   strings.TrimSpace(in.SymptomText),
 	}
 	tk.AddParticipant(t.inbound.SenderID, t.inbound.SenderName)
 	if t.inbound.ConvType != channel.ConvDirect {
@@ -604,33 +607,46 @@ func (t *createTicketTool) Run(ctx context.Context, args json.RawMessage, _ *too
 		CreatedAt:    now,
 		AgentTrigger: "ticket.created",
 	}
-	msgPayload, _ := json.Marshal(map[string]any{
-		"platform_msg_id": t.inbound.PlatformMsgID,
-		"sender_id":       t.inbound.SenderID,
-		"sender_name":     t.inbound.SenderName,
-		"text":            t.inbound.Text,
-	})
-	evMsg := &domain.TicketEvent{
-		ID:        domain.NewID("tevt"),
-		TicketID:  tk.ID,
-		Type:      "im_message",
-		Actor:     "im:" + t.inbound.SenderID,
-		Payload:   msgPayload,
-		CreatedAt: now,
+	contextIDs := in.ContextIDs[:min(6, len(in.ContextIDs))]
+	if t.qa != nil {
+		contextIDs = nil
+		for _, msg := range t.window {
+			if msg.PlatformMsgID != "" {
+				contextIDs = append(contextIDs, msg.PlatformMsgID)
+			}
+		}
 	}
-	if t.orch.OnTicketMessageLinked != nil {
-		t.orch.OnTicketMessageLinked(ctx, t.prj, tk.ID, append(append([]channel.InboundMessage(nil), t.window...), t.inbound))
+	related := qaContext(t.inbound, t.window, contextIDs)
+	seen := map[string]bool{t.inbound.PlatformMsgID: true}
+	linked := []channel.InboundMessage{t.inbound}
+	events := []*domain.TicketEvent{evStatus, imMaterialEvent(tk.ID, t.convID, t.inbound, "", now)}
+	for _, msg := range related {
+		if seen[msg.PlatformMsgID] || (t.inbound.ConvType == channel.ConvDirect && msg.SenderID != t.inbound.SenderID) {
+			continue
+		}
+		seen[msg.PlatformMsgID] = true
+		events = append(events, imMaterialEvent(tk.ID, t.convID, msg, "", now))
+		linked = append(linked, msg)
 	}
-	events := []*domain.TicketEvent{evStatus, evMsg}
 	if t.qa != nil {
 		payload, _ := json.Marshal(t.qa)
 		events = append(events, &domain.TicketEvent{
 			ID: domain.NewID("tevt"), TicketID: tk.ID, Type: "qa_handoff",
 			Actor: "agent:qa", Payload: payload, CreatedAt: now,
 		})
+		if feedback := strings.TrimSpace(t.qa.Observation); feedback != "" && feedback != strings.TrimSpace(t.inbound.Text) {
+			events = append(events, imMaterialEvent(tk.ID, t.convID, channel.InboundMessage{
+				SenderID: t.inbound.SenderID, SenderName: t.inbound.SenderName, Text: feedback,
+			}, "", now))
+			events[len(events)-1].SourceKey = domain.SourceKey("qa", t.qa.RunID)
+			events[len(events)-1].Actor = "agent:qa"
+		}
 	}
 	if err := t.orch.store.CreateTicket(ctx, tk, events...); err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
+	}
+	if t.orch.OnTicketMessageLinked != nil {
+		t.orch.OnTicketMessageLinked(ctx, t.prj, tk.ID, linked)
 	}
 	t.record("created", tk.ID)
 
@@ -705,10 +721,6 @@ func (t *appendToTicketTool) Run(ctx context.Context, args json.RawMessage, _ *t
 			return tool.Result{Output: "cannot merge direct chat messages from different users into the same ticket", IsError: true}, nil
 		}
 	}
-	text := strings.TrimSpace(in.Text)
-	if text == "" {
-		text = t.inbound.Text
-	}
 	now := time.Now().UTC()
 	participantsChanged := tk.AddParticipant(t.inbound.SenderID, t.inbound.SenderName)
 	if t.inbound.ConvType != channel.ConvDirect && tk.ConversationType != string(channel.ConvDirect) {
@@ -718,46 +730,47 @@ func (t *appendToTicketTool) Run(ctx context.Context, args json.RawMessage, _ *t
 			}
 		}
 	}
-	payload, _ := json.Marshal(map[string]any{
-		"platform_msg_id": t.inbound.PlatformMsgID,
-		"sender_id":       t.inbound.SenderID,
-		"sender_name":     t.inbound.SenderName,
-		"text":            text,
-	})
-	ev := &domain.TicketEvent{
-		ID:        domain.NewID("tevt"),
-		TicketID:  tk.ID,
-		Type:      "im_message",
-		Actor:     "im:" + t.inbound.SenderID,
-		Payload:   payload,
-		CreatedAt: now,
-	}
+	ev := imMaterialEvent(tk.ID, t.convID, t.inbound, in.Text, now)
 	if tk.HandlingMode == domain.HandlingModeHuman {
 		if participantsChanged {
 			tk.LastActivityAt = now
 			tk.UpdatedAt = now
 			if err := t.orch.store.UpdateTicket(ctx, tk, ev); err != nil {
+				if errors.Is(err, store.ErrDuplicate) {
+					return tool.Result{Output: "材料已收到"}, nil
+				}
 				return tool.Result{Output: err.Error(), IsError: true}, nil
 			}
 		} else if err := t.orch.store.AppendTicketEvent(ctx, ev); err != nil {
+			if errors.Is(err, store.ErrDuplicate) {
+				return tool.Result{Output: "材料已收到"}, nil
+			}
 			return tool.Result{Output: err.Error(), IsError: true}, nil
 		}
 		t.record("appended_silent", tk.ID)
 		return tool.Result{Output: "appended silently; ticket is in human handling mode (DO NOT reply)"}, nil
 	}
-	if tk.Status == domain.TicketStatusWaitingInfo {
+	keepAssist := tk.Status == domain.TicketStatusWaitingTechAssist
+	if !keepAssist && tk.Status == domain.TicketStatusWaitingInfo {
 		if err := ticket.Transition(tk, domain.TicketStatusInvestigating, now); err != nil {
 			return tool.Result{Output: err.Error(), IsError: true}, nil
 		}
-	} else {
+	} else if !keepAssist {
 		tk.LastActivityAt = now
+		tk.UpdatedAt = now
+	} else {
 		tk.UpdatedAt = now
 	}
 	if t.orch.OnTicketMessageLinked != nil {
 		t.orch.OnTicketMessageLinked(ctx, t.prj, tk.ID, []channel.InboundMessage{t.inbound})
 	}
-	ev.AgentTrigger = "ticket.message_appended"
+	if !keepAssist {
+		ev.AgentTrigger = "ticket.message_appended"
+	}
 	if err := t.orch.store.UpdateTicket(ctx, tk, ev); err != nil {
+		if errors.Is(err, store.ErrDuplicate) {
+			return tool.Result{Output: "材料已收到"}, nil
+		}
 		return tool.Result{Output: err.Error(), IsError: true}, nil
 	}
 	t.record("appended", tk.ID)
@@ -765,6 +778,34 @@ func (t *appendToTicketTool) Run(ctx context.Context, args json.RawMessage, _ *t
 		return tool.Result{Output: "appended silently to ticket; no reply needed", Yields: true}, nil
 	}
 	return tool.Result{Output: "appended and dispatched to ticket agent"}, nil
+}
+
+func sameInbound(a, b channel.InboundMessage) bool {
+	return a.SenderID == b.SenderID && strings.TrimSpace(a.Text) == strings.TrimSpace(b.Text) && a.PlatformMsgID == b.PlatformMsgID
+}
+
+func imMaterialEvent(ticketID, convID string, msg channel.InboundMessage, summary string, now time.Time) *domain.TicketEvent {
+	text := strings.TrimSpace(msg.Text)
+	summary = strings.TrimSpace(summary)
+	if text == "" {
+		text = summary
+		summary = ""
+	}
+	payload := map[string]any{
+		"platform_msg_id": msg.PlatformMsgID,
+		"sender_id":       msg.SenderID,
+		"sender_name":     msg.SenderName,
+		"text":            text,
+	}
+	if summary != "" && summary != text {
+		payload["dispatcher_summary"] = summary
+	}
+	raw, _ := json.Marshal(payload)
+	return &domain.TicketEvent{
+		ID: domain.NewID("tevt"), TicketID: ticketID, Type: "im_message",
+		Actor: "im:" + msg.SenderID, Payload: raw, CreatedAt: now,
+		SourceKey: domain.IMSourceKey(convID, msg.PlatformMsgID),
+	}
 }
 
 func lookupSenderName(window []channel.InboundMessage, senderID string) string {
@@ -981,6 +1022,11 @@ func (t *queryTicketTool) Run(ctx context.Context, args json.RawMessage, _ *tool
 	}
 	if prog.UserAdvice != "" {
 		out["user_advice"] = prog.UserAdvice
+	}
+	if events, err := t.store.ListTicketEvents(ctx, tk.ID); err == nil {
+		if finding := ticket.LatestPublicFinding(events); finding != "" {
+			out["latest_public_finding"] = finding
+		}
 	}
 	b, _ := json.Marshal(out)
 	return tool.Result{Output: string(b)}, nil

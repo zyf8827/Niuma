@@ -37,6 +37,7 @@ import { CodeEditor } from '../components/CodeEditor';
 import { ModelUsagePanel } from '../components/ModelUsagePanel';
 import { TicketTimeline, attachmentDisplayName, formatTimelineTime, resolutionLabel } from '../components/TicketTimeline';
 import { HandlingModeTag, IssueKindTag, PriorityTag, TicketStatusTag, priorityLevel } from '../components/TicketBadges';
+import { TicketCasePanels, postExplicitAction, submitExplicitTechAssist, submitSupplement, type TicketCaseView } from '../components/TicketCasePanels';
 import type { AgentEvent } from '../types/domain';
 
 function formatFileSize(size: number): string {
@@ -132,13 +133,25 @@ export function TicketDetailPage() {
     qc.invalidateQueries({ queryKey: ['ticket-model-usage', id] });
     qc.invalidateQueries({ queryKey: ['ticket-tech-assist-files', id] });
     qc.invalidateQueries({ queryKey: ['ticket-tech-assist-text', id] });
+    qc.invalidateQueries({ queryKey: ['ticket-duplicates', id] });
+    qc.invalidateQueries({ queryKey: ['ticket-assist-deliveries', id] });
     qc.invalidateQueries({ queryKey: ['tickets'] });
   };
+
+  const caseTicket = ticket as TicketCaseView | undefined;
 
   const actionMut = useMutation({
     mutationFn: ({ action, reason, outcome }: {
       action: string; reason?: string; outcome?: { resolution: string; human_conclusion_md?: string };
-    }) => api.ticketAction(id, action, reason, outcome),
+    }) => {
+      if (action === 'takeover') {
+        return postExplicitAction(id, action, reason, {
+          assist_request_id: caseTicket?.active_assist_id,
+          expected_revision: caseTicket?.revision ?? 0,
+        });
+      }
+      return api.ticketAction(id, action, reason, outcome);
+    },
     onSuccess: (updated, variables) => {
       qc.setQueryData(['ticket', id], updated);
       if (variables.action === 'close') setOutcomeDialog(undefined);
@@ -160,13 +173,19 @@ export function TicketDetailPage() {
   });
 
   const assistMut = useMutation({
-    mutationFn: () => {
+    mutationFn: (resume: boolean) => {
       const rawFiles: File[] = assistFiles.flatMap<File>((f) => f.originFileObj ? [f.originFileObj] : f instanceof File ? [f] : []);
-      return api.submitTechAssist(id, assistText, rawFiles);
+      if (resume && caseTicket?.active_assist_id) {
+        return submitExplicitTechAssist(id, assistText, rawFiles, {
+          assist_request_id: caseTicket.active_assist_id,
+          expected_revision: caseTicket.revision ?? 0,
+        });
+      }
+      return submitSupplement(id, assistText, rawFiles);
     },
     onSuccess: (res) => {
       qc.setQueryData(['ticket', id], res.ticket);
-      message.success(res.message);
+      message.success(res.message || '已收到补充材料');
       setAssistText('');
       setAssistFiles([]);
       refreshAll();
@@ -223,7 +242,7 @@ export function TicketDetailPage() {
   const assistFilesItems = assistFileList?.items ?? [];
   const runItems = runs?.items ?? [];
   const fileCount = assistFilesItems.length;
-  const collaborationPosts = timelineItems.filter((event) => event.type === 'tech_assist_replied');
+  const collaborationPosts = timelineItems.filter((event) => ['tech_assist_replied', 'supplement_received'].includes(event.type));
   const canReturnToAgent = ticket.handling_mode === 'human' && (ticket.status === 'human_handling' || ticket.status === 'escalated');
 
   let latestWaitingInfo: { why?: string; questions: string[] } | null = null;
@@ -349,6 +368,7 @@ export function TicketDetailPage() {
                 )}
               </Space>
             </Card>
+            <TicketCasePanels ticket={ticket} timeline={timelineItems} />
             {ticket.status === 'waiting_info' && latestWaitingInfo && (
               <Card title="待补充信息">
                 <Alert
@@ -459,10 +479,19 @@ export function TicketDetailPage() {
                                 icon={<SendOutlined />}
                                 loading={assistMut.isPending}
                                 disabled={actionMut.isPending || (!assistText.trim() && assistFiles.length === 0)}
-                                onClick={() => assistMut.mutate()}
+                                onClick={() => assistMut.mutate(false)}
                               >
-                                {ticket.handling_mode === 'human' ? '提交补充' : '提交并通知智能体'}
+                                提交补充
                               </Button>
+                              {caseTicket?.active_assist_id && (
+                                <Button
+                                  loading={assistMut.isPending}
+                                  disabled={actionMut.isPending || (!assistText.trim() && assistFiles.length === 0)}
+                                  onClick={() => assistMut.mutate(true)}
+                                >
+                                  补充并继续排查
+                                </Button>
+                              )}
                             </div>
                           </div>
                         )}

@@ -38,6 +38,12 @@ import { HandlingModeTag, IssueKindTag, PriorityTag, TicketStatusTag, priorityLe
 import { ProjectKBPanel } from '../components/kb/ProjectKBPanel';
 import { ProjectDingTalkGroupsCard } from '../components/ProjectDingTalkGroupsCard';
 import { ProjectRuntimePanel } from '../components/ProjectRuntimePanel';
+import {
+  blankTechAssistTargetSecrets,
+  sanitizeTechAssistTargets,
+  TechAssistTargetsField,
+  type TechAssistTargetForm,
+} from '../components/TechAssistTargetsField';
 import type { AgentRole, ModelKind, ProjectAgentConfig, Ticket } from '../types/domain';
 
 const ROLE_LABELS: Record<AgentRole, string> = {
@@ -124,7 +130,15 @@ export function ProjectDetailPage() {
   useEffect(() => {
     if (detail?.project) {
       setProfileMD(detail.project.profile_md || '');
-      cfgForm.setFieldsValue(detail.project.agent_config);
+      const cfg = detail.project.agent_config;
+      const targets = (cfg.notify_policy as { tech_assist_targets?: TechAssistTargetForm[] }).tech_assist_targets;
+      cfgForm.setFieldsValue({
+        ...cfg,
+        notify_policy: {
+          ...cfg.notify_policy,
+          tech_assist_targets: Array.isArray(targets) ? blankTechAssistTargetSecrets(targets) : undefined,
+        },
+      });
     }
   }, [detail, cfgForm]);
 
@@ -140,9 +154,19 @@ export function ProjectDetailPage() {
   const saveCfgMut = useMutation({
     mutationFn: async () => {
       const vals = await cfgForm.validateFields();
+      const notify = {
+        ...detail?.project.agent_config.notify_policy,
+        ...vals.notify_policy,
+      } as ProjectAgentConfig['notify_policy'] & { tech_assist_targets?: TechAssistTargetForm[] };
+      if (Array.isArray(notify.tech_assist_targets)) {
+        notify.tech_assist_targets = sanitizeTechAssistTargets(notify.tech_assist_targets);
+      } else {
+        delete notify.tech_assist_targets;
+      }
       return api.updateAgentConfig(projectId, {
         ...detail?.project.agent_config,
         ...vals,
+        notify_policy: notify,
       });
     },
     onSuccess: () => {
@@ -644,6 +668,7 @@ export function ProjectDetailPage() {
                                     <Input placeholder="dev1@corp.com, lead@corp.com" />
                                   </Form.Item>
                                 </Col>
+                                <TechAssistTargetsField />
                               </Row>
                             ),
                           },

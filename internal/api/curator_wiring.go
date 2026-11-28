@@ -26,6 +26,10 @@ func (s *Server) CurateClosedTicket(ctx context.Context, ticketID string) error 
 		return nil
 	}
 
+	if scheduled, err := s.recurringReviewAlreadyScheduled(ctx, tk); scheduled || err != nil {
+		return err
+	}
+
 	runs, err := s.store.ListAgentRuns(ctx, tk.ID)
 	if err != nil {
 		return err

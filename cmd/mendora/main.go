@@ -107,6 +107,10 @@ func main() {
 	}
 	sched.Add("dingtalk_poll", pollInterval, srv.PollDingTalkGroups)
 	sched.Add("ticket_agent", time.Second, srv.DispatchTicketAgents)
+	sched.Add("recurring_ticket_review", 5*time.Second, srv.ProcessRecurringTicketReview)
+	sched.Add("assist_delivery", time.Second, srv.ProcessAssistDelivery)
+	sched.Add("ticket_symptoms", 2*time.Second, srv.ReviseSymptoms)
+	sched.Add("ticket_findings", 2*time.Second, srv.PublishFindings)
 	schedDone := sched.Start(schedCtx)
 	go func() {
 		if err := srv.SyncAllProjectRepos(schedCtx); err != nil && schedCtx.Err() == nil {

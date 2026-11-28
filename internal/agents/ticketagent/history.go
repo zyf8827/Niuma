@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"mendora/internal/domain"
@@ -16,16 +17,17 @@ type ticketSearchTool struct {
 	store     store.Store
 	projectID string
 	ticketID  string
+	seen      *sync.Map
 }
 
 func (t *ticketSearchTool) Name() string { return "ticket_search" }
 func (t *ticketSearchTool) Description() string {
-	return "按字面关键词查找本项目已关闭的历史工单，返回有限的结论摘要与解决版本。结果只是排查线索，不能作为结论证据"
+	return "按字面关键词查找本项目已关闭的历史工单，mode=similar_resolved 按现象查找已解决工单，返回有限的结论摘要与解决版本。结果只是排查线索，不能作为结论证据"
 }
 func (t *ticketSearchTool) Permission() tool.Permission { return tool.PermReadOnly }
 func (t *ticketSearchTool) Yields() bool                { return false }
 func (t *ticketSearchTool) Schema() json.RawMessage {
-	return json.RawMessage(`{"type":"object","properties":{"query":{"type":"string","minLength":1,"maxLength":200},"top_k":{"type":"integer","minimum":1,"maximum":10,"default":5}},"required":["query"],"additionalProperties":false}`)
+	return json.RawMessage(`{"type":"object","properties":{"mode":{"type":"string","enum":["similar_resolved"]},"query":{"type":"string","minLength":1,"maxLength":200},"top_k":{"type":"integer","minimum":1,"maximum":10,"default":5}},"required":["query"],"additionalProperties":false}`)
 }
 
 func (t *ticketSearchTool) Run(ctx context.Context, args json.RawMessage, _ *tool.Env) (tool.Result, error) {
@@ -34,6 +36,7 @@ func (t *ticketSearchTool) Run(ctx context.Context, args json.RawMessage, _ *too
 	}
 	var in struct {
 		Query string `json:"query"`
+		Mode  string `json:"mode"`
 		TopK  int    `json:"top_k"`
 	}
 	if err := json.Unmarshal(args, &in); err != nil {
@@ -47,6 +50,19 @@ func (t *ticketSearchTool) Run(ctx context.Context, args json.RawMessage, _ *too
 		in.TopK = 5
 	}
 	limit := min(in.TopK, 10)
+	if in.Mode == "similar_resolved" {
+		hits, err := t.similarResolved(ctx, query, limit)
+		if err != nil {
+			return tool.Result{}, err
+		}
+		for _, hit := range hits {
+			if t.seen != nil {
+				t.seen.Store(hit.ID, hit)
+			}
+		}
+		output, err := json.Marshal(hits)
+		return tool.Result{Output: string(output)}, err
+	}
 
 	// shortcut: scans project history, switch to an indexed query when needed for large histories.
 	// TicketFilter.Query stays empty: store query is not a literal match and also searches reporter names.

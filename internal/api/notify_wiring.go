@@ -64,6 +64,12 @@ func (s *Server) NotifyTicket(ctx context.Context, prj *domain.Project, tk *doma
 	if prj == nil || tk == nil {
 		return
 	}
+	if kind == notify.KindTechAssist && prj.AgentConfig.NotifyPolicy.TechAssistTargets != nil {
+		if err := s.enqueueAssistNotification(ctx, prj, tk, level); err != nil {
+			s.logger.Warn("enqueue assist notification failed", "ticket_id", tk.ID)
+		}
+		return
+	}
 	targets := buildNotifyTargets(prj.AgentConfig.NotifyPolicy, kind)
 	if len(targets) == 0 {
 		return

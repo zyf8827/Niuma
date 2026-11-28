@@ -120,7 +120,7 @@ func (o *Orchestrator) handleQA(ctx context.Context, create *createTicketTool, p
 		for _, msg := range related {
 			participants = append(participants, msg.SenderID)
 		}
-		args, _ := json.Marshal(map[string]any{"title": title, "summary": question, "participant_ids": participants})
+		args, _ := json.Marshal(map[string]any{"title": title, "summary": question, "symptom_text": question, "participant_ids": participants})
 		result, err := create.Run(ctx, args, nil)
 		if err != nil || result.IsError {
 			record.TransferFailed = true
@@ -186,12 +186,24 @@ func (o *Orchestrator) handleQAFeedback(ctx context.Context, create *createTicke
 		Observation: feedback,
 	}
 	create.window = qaContext(in, create.window, []string{previous.QuestionMessageID})
+	if question := strings.TrimSpace(previous.Question); question != "" && question != feedback {
+		seen := false
+		for _, msg := range create.window {
+			if strings.TrimSpace(msg.Text) == question {
+				seen = true
+				break
+			}
+		}
+		if !seen {
+			create.window = append(create.window, channel.InboundMessage{SenderID: in.SenderID, SenderName: in.SenderName, Text: question})
+		}
+	}
 	create.inbound.Text = feedback
 	title := qa.Text(previous.Question, 120)
 	if title == "" {
 		title = "问答未解决的问题"
 	}
-	args, _ := json.Marshal(map[string]string{"title": title, "summary": previous.Question + "\n提问人反馈：" + feedback})
+	args, _ := json.Marshal(map[string]string{"title": title, "summary": previous.Question + "\n提问人反馈：" + feedback, "symptom_text": feedback})
 	result, err := create.Run(ctx, args, nil)
 	if result.IsError && err == nil {
 		err = errors.New("failed to create ticket from QA feedback")

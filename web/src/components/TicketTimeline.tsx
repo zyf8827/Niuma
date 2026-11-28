@@ -20,6 +20,15 @@ interface Description {
 
 const eventMeta: Record<string, { label: string; color: string; dot: Description['dot'] }> = {
   im_message: { label: 'IM 消息', color: 'blue', dot: 'blue' },
+  web_question: { label: '网页提问', color: 'blue', dot: 'blue' },
+  supplement_received: { label: '收到补充材料', color: 'blue', dot: 'blue' },
+  symptom_revised: { label: '问题描述更新', color: 'blue', dot: 'blue' },
+  finding_proposed: { label: '内部研判', color: 'cyan', dot: 'blue' },
+  finding_published: { label: '发布问题研判', color: 'green', dot: 'green' },
+  duplicate_linked: { label: '关联重复工单', color: 'purple', dot: 'blue' },
+  duplicate_unlinked: { label: '撤销重复关联', color: 'purple', dot: 'blue' },
+  kb_recurrence_review_required: { label: '知识条目待复核', color: 'orange', dot: 'red' },
+  kb_recurrence_reviewed: { label: '提交知识复核', color: 'gold', dot: 'blue' },
   qa_handoff: { label: '问答转单', color: 'cyan', dot: 'blue' },
   status_changed: { label: '状态变更', color: 'geekblue', dot: 'blue' },
   agent_note: { label: 'Agent 排查笔记', color: 'cyan', dot: 'blue' },
@@ -403,6 +412,24 @@ function describeEvent(ev: TicketEvent): Description {
     case 'im_message':
       return { ...base, summary: <Quote>{textOf(p.text) || '（无文字内容）'}</Quote> };
 
+    case 'web_question':
+    case 'supplement_received':
+      return { ...base, summary: <Quote>{textOf(p.content_md) || textOf(p.text) || '已收到附件'}</Quote> };
+    case 'symptom_revised':
+      return {
+        ...base,
+        summary: <Quote>{textOf(p.after)}</Quote>,
+        details: textOf(p.before) ? <Field label="此前描述">{textOf(p.before)}</Field> : undefined,
+      };
+    case 'finding_proposed':
+      return { ...base, summary: <Quote>{textOf(p.finding)}</Quote> };
+    case 'finding_published':
+      return { ...base, summary: <Quote>{textOf(p.public_text)}</Quote> };
+    case 'duplicate_linked':
+    case 'duplicate_unlinked':
+    case 'kb_recurrence_reviewed':
+      return { ...base, summary: <Quote>{textOf(p.reason)}</Quote> };
+
     case 'status_changed':
       return { ...base, ...describeStatusChange(p) };
 
@@ -602,6 +629,13 @@ function describeEvent(ev: TicketEvent): Description {
     }
 
     case 'kb_curated': {
+      if (textOf(p.path)) {
+        return {
+          ...base,
+          summary: <Headline>{p.changed === true ? '已补充复发知识' : '已复盘，正文无新增事实'}</Headline>,
+          details: <Field label="知识条目">{textOf(p.path)}</Field>,
+        };
+      }
       const actions = (Array.isArray(p.actions) ? p.actions : [])
         .filter(isRecord)
         .map((action) => ({ op: textOf(action.op).toUpperCase(), path: textOf(action.path), reason: textOf(action.reason) }));

@@ -437,28 +437,31 @@ func (p *PostgresStore) CreateTicket(ctx context.Context, t *domain.Ticket, even
 			reporter_id, reporter_name, participants, conversation_id, assignee_user_id,
 			ai_conclusion, human_conclusion_md, resolution, repo_snapshots, tech_assist_prompt,
 			answered_at, closed_at, reopened_count, last_activity_at, created_at, updated_at,
-			source_channel, conversation_type
+			source_channel, conversation_type, active_assist_id
 		) VALUES (
 			$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,
 			$11,$12,$13,$14,$15,$16,
 			$17,$18,$19,$20,$21,
 			$22,$23,$24,$25,$26,
 			$27,$28,$29,$30,$31,$32,
-			$33,$34
+			$33,$34,$35
 		)`,
 		t.ID, t.ProjectID, t.Number, t.Title, t.Summary, string(t.Status), string(t.HandlingMode), t.Kind, t.Priority, t.Category,
 		string(t.IssueKind), t.AffectedVersion, t.FixedVersion, t.FixRef, t.FixedAt, t.FixedBy,
 		t.ReporterID, t.ReporterName, partRaw, t.ConversationID, t.AssigneeUserID,
 		concRaw, t.HumanConclusionMD, t.Resolution, snapRaw, t.TechAssistPrompt,
 		t.AnsweredAt, t.ClosedAt, t.ReopenedCount, t.LastActivityAt, t.CreatedAt, t.UpdatedAt,
-		t.SourceChannel, t.ConversationType)
+		t.SourceChannel, t.ConversationType, nullIfEmpty(t.ActiveAssistID))
 	if err != nil {
-		return err
+		return mapWriteErr(err)
 	}
 	for _, ev := range events {
-		if _, err := tx.Exec(ctx, insertTicketEvent, ev.ID, ev.TicketID, ev.Type, ev.Actor, ev.Payload, ev.CreatedAt, ev.AgentTrigger); err != nil {
+		if err := insertEvent(ctx, tx, ev, true); err != nil {
 			return err
 		}
+	}
+	if err := seedSymptom(ctx, tx, t, events); err != nil {
+		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return err
@@ -474,7 +477,7 @@ func (p *PostgresStore) GetTicket(ctx context.Context, id string) (*domain.Ticke
 			reporter_id, reporter_name, participants, conversation_id, assignee_user_id,
 			ai_conclusion, human_conclusion_md, resolution, repo_snapshots, tech_assist_prompt,
 			answered_at, closed_at, reopened_count, last_activity_at, created_at, updated_at, revision,
-			source_channel, conversation_type
+			source_channel, conversation_type, COALESCE(active_assist_id, '')
 		FROM tickets WHERE id=$1`, id))
 }
 
@@ -485,7 +488,7 @@ func (p *PostgresStore) ListTickets(ctx context.Context, f TicketFilter) ([]*dom
 			reporter_id, reporter_name, participants, conversation_id, assignee_user_id,
 			ai_conclusion, human_conclusion_md, resolution, repo_snapshots, tech_assist_prompt,
 			answered_at, closed_at, reopened_count, last_activity_at, created_at, updated_at, revision,
-			source_channel, conversation_type
+			source_channel, conversation_type, COALESCE(active_assist_id, '')
 		FROM tickets
 		WHERE ($1='' OR project_id=$1)
 		  AND ($2='' OR status=$2)
@@ -510,55 +513,69 @@ func (p *PostgresStore) ListTickets(ctx context.Context, f TicketFilter) ([]*dom
 }
 
 func (p *PostgresStore) UpdateTicket(ctx context.Context, t *domain.Ticket, events ...*domain.TicketEvent) error {
-	tx, err := p.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	var concRaw []byte
-	if t.AIConclusion != nil {
-		concRaw, _ = json.Marshal(t.AIConclusion)
-	}
-	snapRaw, _ := json.Marshal(t.RepoSnapshots)
-	partRaw := marshalParticipants(t.Participants)
-	var revision int64
-	err = tx.QueryRow(ctx, `
-		UPDATE tickets SET
-			title=$2, summary=$3, status=$4, handling_mode=$5, priority=$6, category=$7,
-			issue_kind=$8, affected_version=$9, fixed_version=$10, fix_ref=$11, fixed_at=$12, fixed_by=$13,
-			assignee_user_id=$14, ai_conclusion=$15, human_conclusion_md=$16, resolution=$17,
-			repo_snapshots=$18, tech_assist_prompt=$19, answered_at=$20, closed_at=$21,
-			reopened_count=$22, last_activity_at=$23, updated_at=$24, participants=$25, revision=revision+1
-		WHERE id=$1 AND revision=$26 RETURNING revision`,
-		t.ID, t.Title, t.Summary, string(t.Status), string(t.HandlingMode), t.Priority, t.Category,
-		string(t.IssueKind), t.AffectedVersion, t.FixedVersion, t.FixRef, t.FixedAt, t.FixedBy,
-		t.AssigneeUserID, concRaw, t.HumanConclusionMD, t.Resolution,
-		snapRaw, t.TechAssistPrompt, t.AnsweredAt, t.ClosedAt,
-		t.ReopenedCount, t.LastActivityAt, t.UpdatedAt, partRaw, t.Revision).Scan(&revision)
+	_, err := p.CommitTicketWrite(ctx, t, nil, 0, events, nil)
+	return err
+}
+
+func (p *PostgresStore) updateTicketTx(ctx context.Context, tx pgx.Tx, t *domain.Ticket, events []*domain.TicketEvent) (int64, error) {
+	var review bool
+	var previousStatus string
+	err := tx.QueryRow(ctx, `SELECT status,status='closed' AND resolution IN ('fixed','resolved','reporter_confirmed') AND
+		(status<>$2 OR resolution<>$3 OR human_conclusion_md<>$4 OR fixed_version<>$5 OR affected_version<>$6 OR
+		 ai_conclusion IS DISTINCT FROM $7::jsonb OR fix_ref<>$8) FROM tickets WHERE id=$1 FOR UPDATE`,
+		t.ID, string(t.Status), t.Resolution, t.HumanConclusionMD, t.FixedVersion, t.AffectedVersion, marshalDuplicateConclusion(t.AIConclusion), t.FixRef).Scan(&previousStatus, &review)
 	if errors.Is(err, pgx.ErrNoRows) {
-		var exists bool
-		if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM tickets WHERE id=$1)`, t.ID).Scan(&exists); err != nil {
-			return err
-		}
-		if exists {
-			return ErrConflict
-		}
-		return ErrNotFound
+		return 0, ErrNotFound
 	}
 	if err != nil {
-		return err
+		return 0, err
+	}
+	revision, err := updateTicketRow(ctx, tx, t)
+	if err != nil {
+		return 0, err
 	}
 	for _, ev := range events {
-		if _, err := tx.Exec(ctx, insertTicketEvent, ev.ID, ev.TicketID, ev.Type, ev.Actor, ev.Payload, ev.CreatedAt, ev.AgentTrigger); err != nil {
-			return err
+		if err := insertEvent(ctx, tx, ev, false); err != nil {
+			return 0, err
 		}
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return err
+	if previousStatus != "closed" && t.Status == domain.TicketStatusClosed {
+		var target string
+		err := tx.QueryRow(ctx, `SELECT original_id FROM ticket_duplicates WHERE ticket_id=$1 AND payload->>'state'='active'`, t.ID).Scan(&target)
+		if err == nil {
+			if err := queueKBReview(ctx, tx, target, t.Resolution == "unresolved", true); err != nil {
+				return 0, err
+			}
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return 0, err
+		}
 	}
-	t.Revision = revision
-	p.changes.emit(Change{Kind: "ticket", ProjectID: t.ProjectID, TicketID: t.ID})
-	return nil
+	if review {
+		if err := queueKBReview(ctx, tx, t.ID, true, true); err != nil {
+			return 0, err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE ticket_duplicates SET payload=jsonb_set(payload,'{state}','"needs_review"') WHERE original_id=$1`, t.ID); err != nil {
+			return 0, err
+		}
+	}
+	if ev := assistRequestEvent(events); ev != nil {
+		var targets []domain.TechAssistTarget
+		if err := tx.QueryRow(ctx, "SELECT coalesce(nullif(agent_config->'notify_policy'->'tech_assist_targets','null'::jsonb),'[]'::jsonb) FROM projects WHERE id=$1", t.ProjectID).Scan(&targets); err != nil {
+			return 0, err
+		}
+		if err := insertAssistDeliveries(ctx, tx, NewAssistDeliveries(targets, t.ID, ev.ID, "initial", ev.CreatedAt)); err != nil {
+			return 0, err
+		}
+	}
+	return revision, nil
+}
+
+func marshalDuplicateConclusion(c *domain.Conclusion) []byte {
+	if c == nil {
+		return nil
+	}
+	b, _ := json.Marshal(c)
+	return b
 }
 
 func marshalParticipants(list []domain.TicketParticipant) []byte {
@@ -582,7 +599,7 @@ func (p *PostgresStore) scanTicket(row pgx.Row) (*domain.Ticket, error) {
 		&t.ReporterID, &t.ReporterName, &partRaw, &t.ConversationID, &t.AssigneeUserID,
 		&concRaw, &t.HumanConclusionMD, &t.Resolution, &snapRaw, &t.TechAssistPrompt,
 		&t.AnsweredAt, &t.ClosedAt, &t.ReopenedCount, &t.LastActivityAt, &t.CreatedAt, &t.UpdatedAt, &t.Revision,
-		&t.SourceChannel, &t.ConversationType,
+		&t.SourceChannel, &t.ConversationType, &t.ActiveAssistID,
 	); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
@@ -608,13 +625,16 @@ func (p *PostgresStore) scanTicket(row pgx.Row) (*domain.Ticket, error) {
 	return &t, nil
 }
 
-const insertTicketEvent = `INSERT INTO ticket_events (id, ticket_id, type, actor, payload, created_at, agent_trigger)
-	VALUES ($1,$2,$3,$4,$5,$6,$7)`
-
 func (p *PostgresStore) AppendTicketEvent(ctx context.Context, ev *domain.TicketEvent) error {
-	_, err := p.pool.Exec(ctx, insertTicketEvent,
-		ev.ID, ev.TicketID, ev.Type, ev.Actor, ev.Payload, ev.CreatedAt, ev.AgentTrigger)
+	tx, err := p.pool.Begin(ctx)
 	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := insertEvent(ctx, tx, ev, false); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
 	p.changes.emit(Change{Kind: "ticket", TicketID: ev.TicketID})
@@ -622,7 +642,7 @@ func (p *PostgresStore) AppendTicketEvent(ctx context.Context, ev *domain.Ticket
 }
 
 func (p *PostgresStore) ListTicketEvents(ctx context.Context, ticketID string) ([]*domain.TicketEvent, error) {
-	rows, err := p.pool.Query(ctx, `SELECT id, ticket_id, type, actor, payload, created_at FROM ticket_events WHERE ticket_id=$1 ORDER BY created_at ASC`, ticketID)
+	rows, err := p.pool.Query(ctx, `SELECT id, ticket_id, type, actor, payload, created_at, COALESCE(source_key, '') FROM ticket_events WHERE ticket_id=$1 ORDER BY created_at ASC, id ASC`, ticketID)
 	if err != nil {
 		return nil, err
 	}
@@ -630,7 +650,7 @@ func (p *PostgresStore) ListTicketEvents(ctx context.Context, ticketID string) (
 	var out []*domain.TicketEvent
 	for rows.Next() {
 		var ev domain.TicketEvent
-		if err := rows.Scan(&ev.ID, &ev.TicketID, &ev.Type, &ev.Actor, &ev.Payload, &ev.CreatedAt); err != nil {
+		if err := rows.Scan(&ev.ID, &ev.TicketID, &ev.Type, &ev.Actor, &ev.Payload, &ev.CreatedAt, &ev.SourceKey); err != nil {
 			return nil, err
 		}
 		out = append(out, &ev)

@@ -90,6 +90,9 @@ func NewServer(cfg *config.Config, st store.Store, authSvc *auth.Service, mem *m
 		logger:         logger,
 		ticketProjects: map[string]int{},
 	}
+	if kb != nil {
+		kb.PathSuspended = srv.knowledgePathSuspended
+	}
 	srv.store.SetChangeNotifier(srv.live.Publish)
 	srv.reconfigureDingTalk()
 	return srv
@@ -164,7 +167,15 @@ func (s *Server) Router() http.Handler {
 			r.Post("/projects/{id}/tickets", s.handleCreateTicket)
 			r.Get("/tickets/{id}", s.handleGetTicket)
 			r.Get("/tickets/{id}/timeline", s.handleListTicketEvents)
+			r.Get("/tickets/{id}/duplicates", s.handleTicketDuplicates)
+			r.Put("/tickets/{id}/duplicate", s.handleChangeTicketDuplicate)
+			r.Post("/tickets/{id}/knowledge-review", s.handleTicketKBReview)
+			r.Get("/tickets/{id}/assist-deliveries", s.handleAssistDeliveries)
+			r.Post("/tickets/{id}/assist-deliveries/{delivery_id}/retry", s.handleRetryAssistDelivery)
 			r.Post("/tickets/{id}/actions", s.handleTicketAction)
+			r.Post("/tickets/{id}/supplements", s.handleSupplement)
+			r.Put("/tickets/{id}/symptom", s.editTicketSymptom)
+			r.Post("/tickets/{id}/findings", s.editTicketFinding)
 			r.Post("/tickets/{id}/tech-assist", s.handleTechAssistReply)
 			r.Get("/tickets/{id}/tech-assist/files", s.handleListTechAssistFiles)
 			r.Get("/tickets/{id}/tech-assist/file", s.handleGetTechAssistFile)
@@ -353,6 +364,7 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 func publicProject(p *domain.Project) domain.Project {
 	public := *p
 	policy := &public.AgentConfig.NotifyPolicy
+	policy.TechAssistTargets = redactedAssistTargets(policy.TechAssistTargets)
 	policy.EscalationWebhookURL = ""
 	policy.TechAssistWebhookURL = ""
 	policy.IssueConfirmedWebhookURL = ""
@@ -486,6 +498,12 @@ func (s *Server) handleUpdateAgentConfig(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusBadRequest, "invalid agent config")
 		return
 	}
+	targets, err := applyAssistTargets(policy.TechAssistTargets, cfg.NotifyPolicy.TechAssistTargets)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	cfg.NotifyPolicy.TechAssistTargets = targets
 	if len(cfg.ExternalSources) > 0 {
 		prevByID := make(map[string]domain.ExternalSourceConfig, len(p.AgentConfig.ExternalSources))
 		prevByName := make(map[string]domain.ExternalSourceConfig, len(p.AgentConfig.ExternalSources))
@@ -805,10 +823,13 @@ func (s *Server) handleCreateTicket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Title        string `json:"title"`
-		Summary      string `json:"summary"`
-		Priority     string `json:"priority"`
-		ReporterName string `json:"reporter_name"`
+		Title           string `json:"title"`
+		Summary         string `json:"summary"`
+		SymptomText     string `json:"symptom_text"`
+		Question        string `json:"question"`
+		ClientRequestID string `json:"client_request_id"`
+		Priority        string `json:"priority"`
+		ReporterName    string `json:"reporter_name"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Title == "" {
 		writeErr(w, http.StatusBadRequest, "title is required")
@@ -840,15 +861,26 @@ func (s *Server) handleCreateTicket(w http.ResponseWriter, r *http.Request) {
 		LastActivityAt: now,
 		CreatedAt:      now,
 		UpdatedAt:      now,
+		InitialSymptom: strings.TrimSpace(body.SymptomText),
 	}
 	ev := newTicketEvent(tk.ID, "status_changed", "system", map[string]any{"to": tk.Status, "reason": "ticket created"})
 	ev.AgentTrigger = "ticket.created"
-	if err := s.store.CreateTicket(r.Context(), tk, ev); err != nil {
+	question := strings.TrimSpace(body.Question)
+	if question == "" {
+		question = strings.TrimSpace(body.Summary)
+	}
+	if question == "" {
+		question = tk.Title
+	}
+	material := newTicketEvent(tk.ID, "web_question", "human:"+auth.CurrentUser(r.Context()).Username, map[string]any{"text": question})
+	material.SourceKey = domain.SourceKey("web", body.ClientRequestID)
+	events := []*domain.TicketEvent{ev, material}
+	if err := s.store.CreateTicket(r.Context(), tk, events...); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
-	writeJSON(w, http.StatusCreated, tk)
+	writeJSON(w, http.StatusCreated, s.presentTicket(r.Context(), tk))
 }
 
 func (s *Server) handleGetTicket(w http.ResponseWriter, r *http.Request) {
@@ -857,7 +889,14 @@ func (s *Server) handleGetTicket(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "ticket not found")
 		return
 	}
-	writeJSON(w, http.StatusOK, tk)
+	if tk.Status == domain.TicketStatusWaitingTechAssist && tk.ActiveAssistID == "" {
+		if _, e := s.store.EnsureActiveAssist(r.Context(), tk.ID); e == nil {
+			if current, e := s.store.GetTicket(r.Context(), tk.ID); e == nil {
+				tk = current
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, s.presentTicket(r.Context(), tk))
 }
 
 func (s *Server) handleListTicketEvents(w http.ResponseWriter, r *http.Request) {
@@ -880,15 +919,41 @@ func (s *Server) handleTicketAction(w http.ResponseWriter, r *http.Request) {
 		Reason            string `json:"reason"`
 		Resolution        string `json:"resolution"`
 		HumanConclusionMD string `json:"human_conclusion_md"`
+		AssistRequestID   string `json:"assist_request_id"`
+		ExpectedRevision  *int64 `json:"expected_revision"`
+		ClientRequestID   string `json:"client_request_id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid body")
 		return
 	}
 	u := auth.CurrentUser(r.Context())
+	var key *domain.RequestKey
+	if body.ClientRequestID != "" {
+		raw, _ := json.Marshal(body)
+		key = &domain.RequestKey{Actor: u.ID, Operation: "action", ClientRequestID: body.ClientRequestID, Hash: requestHash(string(raw))}
+		if prior, found, err := s.store.LookupTicketWrite(r.Context(), tk.ID, *key); err != nil {
+			writeStoreErr(w, err)
+			return
+		} else if found {
+			writeTicketResult(w, prior)
+			return
+		}
+	}
 	now := time.Now().UTC()
 	from := tk.Status
 	var materials *humanCollaborationSummary
+
+	if (body.Action == "takeover" || body.Action == "claim") && (body.AssistRequestID != "" || body.ExpectedRevision != nil) {
+		if body.AssistRequestID != "" && (tk.Status != domain.TicketStatusWaitingTechAssist || tk.ActiveAssistID != body.AssistRequestID || body.ExpectedRevision == nil) {
+			writeErr(w, http.StatusConflict, "协助请求已变化，请刷新后重试")
+			return
+		}
+		if body.ExpectedRevision != nil && tk.Revision != *body.ExpectedRevision {
+			writeErr(w, http.StatusConflict, "工单已更新，请刷新后重试")
+			return
+		}
+	}
 
 	switch body.Action {
 	case "takeover", "claim":
@@ -969,158 +1034,23 @@ func (s *Server) handleTicketAction(w http.ResponseWriter, r *http.Request) {
 	if tk.Status == domain.TicketStatusInvestigating {
 		ev.AgentTrigger = "ticket." + body.Action
 	}
-	if err := s.store.UpdateTicket(r.Context(), tk, ev); err != nil {
-		if errors.Is(err, store.ErrConflict) {
-			writeErr(w, http.StatusConflict, "工单已更新，请刷新后重试")
-		} else {
-			writeErr(w, http.StatusInternalServerError, "保存工单失败")
-		}
+	view := s.presentTicket(r.Context(), tk)
+	view.Revision++
+	result, err := s.store.CommitTicketWrite(r.Context(), tk, key, http.StatusOK, []*domain.TicketEvent{ev}, func() ([]byte, error) { return json.Marshal(view) })
+	if err != nil {
+		writeStoreErr(w, err)
 		return
 	}
+	if result.Replayed {
+		writeTicketResult(w, result)
+		return
+	}
+
 	if tk.Status == domain.TicketStatusClosed {
 		s.TriggerCurateClosedTicket(tk.ID)
 	}
 
-	writeJSON(w, http.StatusOK, tk)
-}
-
-// handleTechAssistReply stores collaboration materials and queues AI when it is in charge.
-func (s *Server) handleTechAssistReply(w http.ResponseWriter, r *http.Request) {
-	tk, err := s.store.GetTicket(r.Context(), chi.URLParam(r, "id"))
-	if err != nil {
-		writeErr(w, http.StatusNotFound, "ticket not found")
-		return
-	}
-	now := time.Now().UTC()
-	if err := ticket.ApplyCollaboration(tk, now); err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	u := auth.CurrentUser(r.Context())
-	resumesAgent := tk.HandlingMode == domain.HandlingModeAI
-	s.cfgMu.RLock()
-	dataDir := s.cfg.Storage.DataDir
-	s.cfgMu.RUnlock()
-
-	var contentMD string
-	var uploadedFiles []string
-
-	var savedPaths []string
-	committed := false
-	defer func() {
-		if !committed {
-			for _, path := range savedPaths {
-				_ = os.Remove(path)
-			}
-		}
-	}()
-	r.Body = http.MaxBytesReader(w, r.Body, 64<<20)
-	if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
-		if err := r.ParseMultipartForm(8 << 20); err != nil {
-			var tooLarge *http.MaxBytesError
-			if errors.As(err, &tooLarge) {
-				writeErr(w, http.StatusRequestEntityTooLarge, "协助内容超过 64 MiB")
-			} else {
-				writeErr(w, http.StatusBadRequest, "无法解析协助附件")
-			}
-			return
-		}
-		defer r.MultipartForm.RemoveAll()
-		contentMD = r.FormValue("content_md")
-		assistDir := filepath.Join(dataDir, "attachments", tk.ID, "tech_assist")
-		for _, fh := range r.MultipartForm.File["files"] {
-			if err := os.MkdirAll(assistDir, 0o755); err != nil {
-				writeErr(w, http.StatusInternalServerError, "无法创建协助附件目录")
-				return
-			}
-			if !validSinglePathName(fh.Filename) {
-				writeErr(w, http.StatusBadRequest, "无效的附件名称")
-				return
-			}
-			src, err := fh.Open()
-			if err != nil {
-				writeErr(w, http.StatusBadRequest, "无法读取协助附件")
-				return
-			}
-			name := domain.NewID("file") + "_" + filepath.Base(fh.Filename)
-			path := filepath.Join(assistDir, name)
-			dst, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-			if err != nil {
-				_ = src.Close()
-				writeErr(w, http.StatusInternalServerError, "无法保存协助附件")
-				return
-			}
-			savedPaths = append(savedPaths, path)
-			_, copyErr := io.Copy(dst, src)
-			permissionErr := dst.Chown(-1, sandbox.SharedGroupID())
-			if permissionErr == nil {
-				permissionErr = dst.Chmod(0o640)
-			}
-			closeErr := dst.Close()
-			_ = src.Close()
-			if copyErr != nil || permissionErr != nil || closeErr != nil {
-				writeErr(w, http.StatusInternalServerError, "无法写入协助附件")
-				return
-			}
-			uploadedFiles = append(uploadedFiles, name)
-		}
-	} else {
-		var body struct {
-			ContentMD string   `json:"content_md"`
-			Files     []string `json:"files,omitempty"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			writeErr(w, http.StatusBadRequest, "invalid body")
-			return
-		}
-		contentMD = body.ContentMD
-		for _, name := range body.Files {
-			file, _, err := openTechAssistFile(dataDir, tk.ID, name)
-			if err != nil {
-				writeErr(w, http.StatusBadRequest, "附件不存在或不属于此工单")
-				return
-			}
-			_ = file.Close()
-			uploadedFiles = append(uploadedFiles, name)
-		}
-	}
-
-	if strings.TrimSpace(contentMD) == "" && len(uploadedFiles) == 0 {
-		writeErr(w, http.StatusBadRequest, "请填写补充说明或上传协助文件")
-		return
-	}
-
-	if resumesAgent {
-		tk.TechAssistPrompt = ""
-	}
-	ev := newTicketEvent(tk.ID, "tech_assist_replied", "human:"+u.Username, map[string]any{
-		"user_name":     u.DisplayName,
-		"content_md":    contentMD,
-		"files":         uploadedFiles,
-		"resumes_agent": resumesAgent,
-	})
-	if resumesAgent {
-		ev.AgentTrigger = "ticket.tech_assist_replied"
-	}
-	if err := s.store.UpdateTicket(r.Context(), tk, ev); err != nil {
-		if errors.Is(err, store.ErrConflict) {
-			writeErr(w, http.StatusConflict, "工单已更新，请刷新后重试")
-		} else {
-			writeErr(w, http.StatusInternalServerError, "保存工单失败")
-		}
-		return
-	}
-
-	committed = true
-	confirmation := "已提交补充，恢复智能体处理时将一并交给智能体"
-	if resumesAgent {
-		confirmation = "已提交补充并安排智能体继续排查"
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ticket":         tk,
-		"uploaded_files": uploadedFiles,
-		"message":        confirmation,
-	})
+	writeTicketResult(w, result)
 }
 
 func (s *Server) handleMarkFixed(w http.ResponseWriter, r *http.Request) {

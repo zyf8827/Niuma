@@ -22,8 +22,9 @@ import (
 )
 
 var (
-	ErrInvalidPath = errors.New("invalid knowledge base path")
-	ErrNotFound    = errors.New("knowledge document not found")
+	ErrInvalidPath    = errors.New("invalid knowledge base path")
+	ErrNotFound       = errors.New("knowledge document not found")
+	ErrContentChanged = errors.New("knowledge content changed during review")
 )
 
 type DocMeta struct {
@@ -64,8 +65,9 @@ type CommitEntry struct {
 }
 
 type Service struct {
-	baseDir string
-	mu      sync.Mutex
+	PathSuspended func(projectKey, path string) bool
+	baseDir       string
+	mu            sync.Mutex
 }
 
 func NewService(dataDir string) *Service {
@@ -199,6 +201,9 @@ func (s *Service) ReadIMAnswer(projectKey, relPath string) (DocMeta, string, err
 	if err != nil || slices.Contains(strings.Split(clean, "/"), ".git") {
 		return DocMeta{}, "", ErrNotFound
 	}
+	if s.IsSuspended(projectKey, clean) {
+		return DocMeta{}, "", ErrNotFound
+	}
 	root, err := os.OpenRoot(s.repoDir(projectKey))
 	if err != nil {
 		return DocMeta{}, "", err
@@ -231,7 +236,20 @@ func (s *Service) ReadIMAnswer(projectKey, relPath string) (DocMeta, string, err
 	return meta, body, nil
 }
 
+func (s *Service) IsSuspended(projectKey, path string) bool {
+	_, clean, err := s.safeJoin(projectKey, path)
+	return err != nil || (s.PathSuspended != nil && s.PathSuspended(projectKey, clean))
+}
+
+func (s *Service) WriteIfUnchanged(projectKey, relPath, previous, content, actor, reason string) (string, error) {
+	return s.write(projectKey, relPath, content, actor, reason, &previous)
+}
+
 func (s *Service) Write(projectKey, relPath, content, actor, reason string) (string, error) {
+	return s.write(projectKey, relPath, content, actor, reason, nil)
+}
+
+func (s *Service) write(projectKey, relPath, content, actor, reason string, previous *string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.ensureRepo(projectKey); err != nil {
@@ -241,22 +259,33 @@ func (s *Service) Write(projectKey, relPath, content, actor, reason string) (str
 	if err != nil {
 		return "", err
 	}
+	if previous != nil {
+		current, err := os.ReadFile(full)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		if string(current) != *previous && string(current) != content {
+			return "", ErrContentChanged
+		}
+	}
 	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 		return "", err
 	}
 	if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
 		return "", err
 	}
-	_ = s.rebuildIndexLocked(projectKey)
-	dir := s.repoDir(projectKey)
-	if err := runGit(dir, "add", "-A"); err != nil {
+	if err := s.rebuildIndexLocked(projectKey); err != nil {
 		return "", err
 	}
-	if err := runGit(dir, "diff", "--cached", "--quiet"); err == nil {
+	dir := s.repoDir(projectKey)
+	if err := runGit(dir, "add", "--", clean); err != nil {
+		return "", err
+	}
+	if err := runGit(dir, "diff", "--cached", "--quiet", "--", clean); err == nil {
 		return gitHead(dir), nil
 	}
 	msg := fmt.Sprintf("kb(%s): %s [by %s]", clean, reason, actor)
-	if err := runGit(dir, "commit", "-m", msg); err != nil {
+	if err := runGit(dir, "commit", "-m", msg, "--", clean); err != nil {
 		return "", err
 	}
 	return gitHead(dir), nil
@@ -368,7 +397,7 @@ func (s *Service) search(ctx context.Context, projectKey, query string, topK int
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if !includeDeprecated && d.Meta.Status == "deprecated" {
+		if !includeDeprecated && (d.Meta.Status == "deprecated" || s.IsSuspended(projectKey, d.Path)) {
 			continue
 		}
 		var meta DocMeta

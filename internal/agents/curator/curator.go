@@ -38,6 +38,12 @@ func (c *Curator) CurateTicket(ctx context.Context, prj *domain.Project, tk *dom
 		return nil, nil
 	}
 	existing, _ := c.kb.Search(prj.Key, tk.Title+" "+tk.Summary, 5, false)
+	previousByPath := make(map[string]string, len(existing))
+	for _, doc := range existing {
+		if text, _, err := c.kb.Read(prj.Key, doc.Path); err == nil {
+			previousByPath[doc.Path] = text
+		}
+	}
 	existingJSON, _ := json.Marshal(existing)
 	tkJSON, _ := json.Marshal(tk)
 
@@ -72,7 +78,10 @@ func (c *Curator) CurateTicket(ctx context.Context, prj *domain.Project, tk *dom
 		switch strings.ToUpper(a.Op) {
 		case "ADD", "UPDATE":
 			if a.Path != "" && a.Content != "" {
-				_, err = c.kb.Write(prj.Key, a.Path, a.Content, "curator", fmt.Sprintf("%s (%s)", a.Reason, tk.Number))
+				if c.kb.IsSuspended(prj.Key, a.Path) {
+					continue
+				}
+				_, err = c.kb.WriteIfUnchanged(prj.Key, a.Path, previousByPath[a.Path], a.Content, "curator", fmt.Sprintf("%s (%s)", a.Reason, tk.Number))
 				if err != nil {
 					return actions, err
 				}

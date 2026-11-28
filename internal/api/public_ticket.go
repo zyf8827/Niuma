@@ -20,6 +20,7 @@ import (
 	"mendora/internal/channel"
 	"mendora/internal/domain"
 	"mendora/internal/store"
+	"mendora/internal/ticket"
 )
 
 func loadTicketLinkKey(dataDir string) ([]byte, error) {
@@ -93,6 +94,9 @@ type publicTicket struct {
 	FixedVersion      string              `json:"fixed_version,omitempty"`
 	PendingQuestions  []string            `json:"pending_questions,omitempty"`
 	LatestReply       *publicTicketReply  `json:"latest_reply,omitempty"`
+	SymptomText       string              `json:"symptom_text,omitempty"`
+	LatestFinding     *ticket.Milestone   `json:"latest_finding,omitempty"`
+	Milestones        []ticket.Milestone  `json:"milestones"`
 }
 
 func (s *Server) handlePublicTicket(w http.ResponseWriter, r *http.Request) {
@@ -133,7 +137,13 @@ func (s *Server) handlePublicTicket(w http.ResponseWriter, r *http.Request) {
 		Number: tk.Number, Title: tk.Title, Status: tk.Status, Priority: tk.Priority,
 		CreatedAt: tk.CreatedAt, UpdatedAt: tk.UpdatedAt, FixedVersion: tk.FixedVersion,
 		HumanConclusionMD: strings.TrimSpace(tk.HumanConclusionMD),
+		Milestones:        []ticket.Milestone{},
 	}
+	if symptom, err := s.store.GetSymptom(r.Context(), id); err == nil && symptom != nil {
+		view.SymptomText = symptom.Text
+	}
+	view.Milestones = ticket.ProjectMilestones(events)
+	view.LatestFinding = ticket.LatestFindingMilestone(view.Milestones)
 	guard := channel.NewOutboundGuard()
 	switch tk.Status {
 	case domain.TicketStatusAnswered, domain.TicketStatusConfirmedIssue, domain.TicketStatusClosed:

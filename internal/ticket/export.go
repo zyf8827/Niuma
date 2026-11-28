@@ -52,7 +52,18 @@ func ExportZip(ctx context.Context, st store.Store, dataDir, ticketID string, w 
 	if tk.Resolution != "" {
 		fmt.Fprintf(&md, "- 处理结果：%s\n\n", tk.Resolution)
 	}
+	if symptom, err := st.GetSymptom(ctx, tk.ID); err == nil && symptom != nil && symptom.Text != "" {
+		fmt.Fprintf(&md, "## 问题描述\n%s\n\n", symptom.Text)
+	}
+	if finding := LatestPublicFinding(events); finding != "" {
+		fmt.Fprintf(&md, "## 问题研判\n%s\n\n", finding)
+	}
 	fmt.Fprintf(&md, "## 摘要\n%s\n\n", tk.Summary)
+	if forward, _, err := st.TicketDuplicates(ctx, tk.ID); err == nil && forward != nil && forward.State == "active" {
+		if original, err := st.GetTicket(ctx, forward.TargetID); err == nil {
+			fmt.Fprintf(&md, "## 工单关联\n重复于 %s\n\n", original.Number)
+		}
+	}
 	if tk.AIConclusion != nil {
 		fmt.Fprintf(&md, "## AI 结论\n%s\n\n## 给提问人的建议\n%s\n\n## 技术根因\n%s\n\n", tk.AIConclusion.Summary, tk.AIConclusion.UserAdvice, tk.AIConclusion.RootCause)
 	}

@@ -119,6 +119,8 @@ func (s *Service) Send(ctx context.Context, level string, targets []Target, msg 
 			// Direct user work-notification requires corp access token; webhook fallback if configured.
 			if t.URL != "" {
 				err = s.sendWebhook(ctx, t, msg)
+			} else {
+				err = fmt.Errorf("dingtalk user target missing delivery endpoint")
 			}
 		default:
 			err = fmt.Errorf("unsupported notify target type: %s", t.Type)

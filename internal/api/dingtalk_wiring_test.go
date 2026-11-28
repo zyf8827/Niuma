@@ -217,7 +217,9 @@ func TestDingTalkWiring_CallbackDispatcherCorrelationSilenceAndRelay(t *testing.
 	if err := json.Unmarshal(publicResponse.Body.Bytes(), &publicFields); err != nil {
 		t.Fatal(err)
 	}
-	if len(publicFields) != 6 || string(publicFields["title"]) != `"登录页面报 500"` ||
+	if len(publicFields) != 8 || publicFields["symptom_text"] == nil ||
+		publicFields["milestones"] == nil || publicFields["summary"] != nil || publicFields["reporter_id"] != nil ||
+		string(publicFields["title"]) != `"登录页面报 500"` ||
 		string(publicFields["status"]) != `"investigating"` || publicResponse.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("unexpected public payload: %s", publicResponse.Body)
 	}

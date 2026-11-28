@@ -72,7 +72,22 @@
   padding-inline-start: 1.25em;
 }
 
-.public-ticket__section time {
+.public-ticket__section time,
+.public-ticket__kind {
   color: var(--mendora-muted);
   font-size: 13px;
+}
+
+.public-ticket__section ul.public-ticket__milestones {
+  list-style: none;
+  padding-inline-start: 0;
+}
+
+.public-ticket__milestones li + li {
+  margin-top: 14px;
+}
+
+.public-ticket__kind {
+  display: block;
+  margin-bottom: 2px;
 }

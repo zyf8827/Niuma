@@ -1441,31 +1441,46 @@ func (s *Server) attachDingTalkMessageToTicket(ctx context.Context, ticketID str
 		"sender_name":     msg.SenderName,
 		"text":            msg.Text,
 	})
+	ev.SourceKey = domain.IMSourceKey(tk.ConversationID, msg.PlatformMsgID)
 	if tk.HandlingMode == domain.HandlingModeHuman {
 		if participantsChanged {
 			tk.LastActivityAt = now
 			tk.UpdatedAt = now
 			if err := s.store.UpdateTicket(ctx, tk, ev); err != nil {
+				if errors.Is(err, store.ErrDuplicate) {
+					return tk.ID, nil
+				}
 				return "", err
 			}
 		} else if err := s.store.AppendTicketEvent(ctx, ev); err != nil {
+			if errors.Is(err, store.ErrDuplicate) {
+				return tk.ID, nil
+			}
 			return "", err
 		}
 		return tk.ID, nil
 	}
-	if tk.Status == domain.TicketStatusWaitingInfo {
+	keepAssist := tk.Status == domain.TicketStatusWaitingTechAssist
+	if !keepAssist && tk.Status == domain.TicketStatusWaitingInfo {
 		if err := ticket.Transition(tk, domain.TicketStatusInvestigating, now); err != nil {
 			return "", err
 		}
-	} else {
+	} else if !keepAssist {
 		tk.LastActivityAt = now
+		tk.UpdatedAt = now
+	} else {
 		tk.UpdatedAt = now
 	}
 	if prj, err := s.store.GetProject(ctx, tk.ProjectID); err == nil {
 		s.downloadDingTalkAttachmentsForTicket(ctx, prj, tk.ID, msg)
 	}
-	ev.AgentTrigger = "ticket.message_appended"
+	if !keepAssist {
+		ev.AgentTrigger = "ticket.message_appended"
+	}
 	if err := s.store.UpdateTicket(ctx, tk, ev); err != nil {
+		if errors.Is(err, store.ErrDuplicate) {
+			return tk.ID, nil
+		}
 		return "", err
 	}
 	return tk.ID, nil

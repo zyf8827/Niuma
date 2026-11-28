@@ -9,9 +9,18 @@ import (
 )
 
 var (
-	ErrNotFound = errors.New("not found")
-	ErrConflict = errors.New("conflict")
+	ErrNotFound     = errors.New("not found")
+	ErrConflict     = errors.New("conflict")
+	ErrDuplicate    = errors.New("duplicate")
+	ErrInvalidInput = errors.New("invalid input")
 )
+
+// WriteResult is the body committed with a ticket write, or the first body for a replayed key.
+type WriteResult struct {
+	Body     []byte
+	Status   int
+	Replayed bool
+}
 
 type TicketFilter struct {
 	ProjectID    string
@@ -86,6 +95,39 @@ type Store interface {
 	ClaimTicketAgentEvent(ctx context.Context, now, until time.Time, token string) (*domain.TicketEvent, error)
 	RenewTicketAgentLease(ctx context.Context, id, token string, until time.Time) error
 	CompleteTicketAgentEvent(ctx context.Context, id, token string) error
+
+	ListResolvedHistory(ctx context.Context, projectID, excludeID string) ([]ResolvedHistoryItem, error)
+	TicketDuplicates(ctx context.Context, id string) (*domain.TicketDuplicate, []domain.TicketDuplicate, error)
+	ChangeTicketDuplicate(ctx context.Context, t *domain.Ticket, r domain.TicketDuplicate, events ...*domain.TicketEvent) error
+
+	GetTicketKBReview(ctx context.Context, id string) (TicketKBReview, error)
+	ClaimTicketKBReview(ctx context.Context, now, until time.Time, token string) (TicketKBReview, error)
+	StageTicketKBReview(ctx context.Context, id, token string, proposal TicketKBProposal) error
+	FinishTicketKBReview(ctx context.Context, review TicketKBReview, token string, retry time.Time, event *domain.TicketEvent) error
+	RecheckTicketKBReview(ctx context.Context, id string, version int64, keep bool, event *domain.TicketEvent) error
+	TicketKBPathSuspended(ctx context.Context, project, path string) (bool, error)
+
+	EnqueueAssistDeliveries(ctx context.Context, items []domain.AssistDelivery) error
+	ClaimAssistDelivery(ctx context.Context, now, until time.Time, token string) (domain.AssistDelivery, error)
+	FinishAssistDelivery(ctx context.Context, item domain.AssistDelivery) error
+	ListAssistDeliveries(ctx context.Context, ticketID string) ([]domain.AssistDelivery, error)
+	RetryAssistDelivery(ctx context.Context, id, ticketID, requestID, version string, now time.Time) error
+
+	// Symptom, findings, and assist requests. These commits do not bump Ticket.Revision.
+	GetSymptom(ctx context.Context, ticketID string) (*domain.Symptom, error)
+	ApplySymptomRevision(ctx context.Context, in domain.SymptomRevision) (domain.Symptom, error)
+	ClaimSymptomBatch(ctx context.Context, now, until time.Time, token string) (*domain.SymptomBatch, error)
+	ReleaseSymptomBatch(ctx context.Context, ticketID, token string, retryAt time.Time) error
+	ProposeFinding(ctx context.Context, in domain.FindingProposal) error
+	ClaimFindingPublication(ctx context.Context, now, until time.Time, token string) (*domain.FindingClaim, error)
+	FinishFindingPublication(ctx context.Context, in domain.FindingFinish) (*domain.TicketEvent, error)
+	ReleaseFindingPublication(ctx context.Context, proposalID, token string, retryAt time.Time) error
+	PublishHumanFinding(ctx context.Context, in domain.HumanFinding) (*domain.TicketEvent, error)
+	// EnsureActiveAssist binds a waiting ticket to its request time without sending a notification.
+	EnsureActiveAssist(ctx context.Context, ticketID string) (time.Time, error)
+	// CommitTicketWrite is UpdateTicket plus an optional idempotency key stored in the same commit.
+	LookupTicketWrite(ctx context.Context, ticketID string, key domain.RequestKey) (WriteResult, bool, error)
+	CommitTicketWrite(ctx context.Context, t *domain.Ticket, key *domain.RequestKey, status int, events []*domain.TicketEvent, build func() ([]byte, error)) (WriteResult, error)
 
 	// Agent Runs & Events
 	FindQAFeedback(ctx context.Context, projectID, conversationID, senderID, quoteID string, since time.Time) (*domain.QARecord, error)

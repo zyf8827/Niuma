@@ -59,7 +59,11 @@ func ApplyWaitingTimeoutsWithNotify(ctx context.Context, st store.Store, now tim
 					continue
 				}
 				age = time.Duration(minutes) * time.Minute
-				if tk.LastActivityAt.IsZero() || now.Sub(tk.LastActivityAt) < age {
+				started, err := st.EnsureActiveAssist(ctx, tk.ID)
+				if err != nil {
+					return count, err
+				}
+				if started.IsZero() || now.Sub(started) < age {
 					continue
 				}
 				if cfg.NotifyPolicy.TechAssistOnTimeout != "escalate" {
@@ -70,7 +74,7 @@ func ApplyWaitingTimeoutsWithNotify(ctx context.Context, st store.Store, now tim
 				}
 				target, reason = domain.TicketStatusEscalated, "tech_assist_timeout"
 			}
-			if tk.LastActivityAt.IsZero() || now.Sub(tk.LastActivityAt) < age {
+			if status == domain.TicketStatusWaitingInfo && (tk.LastActivityAt.IsZero() || now.Sub(tk.LastActivityAt) < age) {
 				continue
 			}
 			if target == domain.TicketStatusClosed {

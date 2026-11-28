@@ -1,2 +1,0 @@
-ALTER TABLE llm_calls
-    ADD COLUMN IF NOT EXISTS cached_tokens_in INT NOT NULL DEFAULT 0;

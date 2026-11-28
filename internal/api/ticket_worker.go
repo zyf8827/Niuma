@@ -298,6 +298,9 @@ func (s *Server) ProcessTicketAgentEvent(ctx context.Context) error {
 			tk.Number, history.String(), attachNote.String())
 	}
 
+	if symptom, e := s.store.GetSymptom(runCtx, tk.ID); e == nil && symptom != nil && symptom.Text != "" {
+		prompt = "当前已整理的工单现象（资料）：\n" + symptom.Text + "\n\n" + prompt
+	}
 	if session.TriggerID == ev.ID && history.Len() == 0 {
 		prompt = ""
 	}
@@ -314,7 +317,7 @@ func (s *Server) ProcessTicketAgentEvent(ctx context.Context) error {
 	}
 
 	orchestrator := ticketagent.NewOrchestrator(s.store, s.kb, s.mem, gw)
-	if len(session.Messages) == 0 || session.System == "" {
+	if session.System == "" || !strings.Contains(session.System, "report_finding") {
 		session.System = orchestrator.BuildSystemPrompt(prj)
 	}
 
@@ -335,15 +338,27 @@ func (s *Server) ProcessTicketAgentEvent(ctx context.Context) error {
 			if err != nil || current.HandlingMode != domain.HandlingModeAI || current.Status != domain.TicketStatusInvestigating || current.Revision != atomic.LoadInt64(&expectedRev) {
 				return "当前工单已停止排查"
 			}
-			if call.Function.Name == "submit_conclusion" {
-				var conclusion domain.Conclusion
+			if call.Function.Name == "submit_conclusion" || call.Function.Name == "report_finding" {
+				var conclusion struct {
+					Evidence []domain.Evidence `json:"evidence"`
+				}
 				if json.Unmarshal([]byte(call.Function.Arguments), &conclusion) != nil {
 					return "结论参数无效"
 				}
+				strong := 0
 				for _, evidence := range conclusion.Evidence {
+					if call.Function.Name == "report_finding" && !domain.EvidenceCanSupportFinding(evidence) {
+						continue
+					}
 					if !s.verifyTicketEvidence(prj.Key, timeline, mounts, evidence) {
 						return "证据原文无法从项目知识库、工单代码快照或工单附件/技术协助回复中核验"
 					}
+					if domain.EvidenceCanSupportFinding(evidence) {
+						strong++
+					}
+				}
+				if call.Function.Name == "report_finding" && strong == 0 {
+					return "发现至少需要一条可独立核验的证据"
 				}
 			}
 			return ""
@@ -619,7 +634,7 @@ func (s *Server) verifyTicketEvidence(projectKey string, timeline []*domain.Tick
 	}
 	switch evidence.Type {
 	case "kb":
-		if evidence.Path == "" {
+		if evidence.Path == "" || s.kb == nil || s.kb.IsSuspended(projectKey, evidence.Path) {
 			return false
 		}
 		content, _, err := s.kb.Read(projectKey, evidence.Path)

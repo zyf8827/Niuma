@@ -385,13 +385,14 @@ type AgentMemoryReflectConfig struct {
 const DefaultMemoryMaxCharsPerRole = 10000
 
 type ProjectNotifyPolicy struct {
-	TechAssistTimeoutMinutes int    `json:"tech_assist_timeout_minutes"`
-	TechAssistOnTimeout      string `json:"tech_assist_on_timeout"` // remind_only | escalate
-	DedupeMinutes            int    `json:"dedupe_minutes"`
-	EscalationWebhookURL     string `json:"escalation_webhook_url,omitempty"`
-	TechAssistWebhookURL     string `json:"tech_assist_webhook_url,omitempty"`
-	IssueConfirmedWebhookURL string `json:"issue_confirmed_webhook_url,omitempty"`
-	NotifyEmails             string `json:"notify_emails,omitempty"` // Comma-separated
+	TechAssistTargets        *[]TechAssistTarget `json:"tech_assist_targets,omitempty"`
+	TechAssistTimeoutMinutes int                 `json:"tech_assist_timeout_minutes"`
+	TechAssistOnTimeout      string              `json:"tech_assist_on_timeout"` // remind_only | escalate
+	DedupeMinutes            int                 `json:"dedupe_minutes"`
+	EscalationWebhookURL     string              `json:"escalation_webhook_url,omitempty"`
+	TechAssistWebhookURL     string              `json:"tech_assist_webhook_url,omitempty"`
+	IssueConfirmedWebhookURL string              `json:"issue_confirmed_webhook_url,omitempty"`
+	NotifyEmails             string              `json:"notify_emails,omitempty"` // Comma-separated
 }
 
 func DefaultProjectAgentConfig() ProjectAgentConfig {
@@ -528,6 +529,9 @@ type Ticket struct {
 	Resolution        string              `json:"resolution,omitempty"`
 	RepoSnapshots     []RepoSnapshot      `json:"repo_snapshots,omitempty"`
 	TechAssistPrompt  string              `json:"tech_assist_prompt,omitempty"`
+	ActiveAssistID    string              `json:"-"`
+	// InitialSymptom is consumed only by CreateTicket. It is not stored on the ticket row.
+	InitialSymptom    string              `json:"-"`
 	AnsweredAt        *time.Time          `json:"answered_at,omitempty"`
 	ClosedAt          *time.Time          `json:"closed_at,omitempty"`
 	ReopenedCount     int                 `json:"reopened_count"`
@@ -584,6 +588,7 @@ func (t *Ticket) ParticipantIDs() []string {
 
 type TicketEvent struct {
 	AgentTrigger string          `json:"-"`
+	SourceKey    string          `json:"source_key,omitempty"`
 	ID           string          `json:"id"`
 	TicketID     string          `json:"ticket_id"`
 	Type         string          `json:"type"`

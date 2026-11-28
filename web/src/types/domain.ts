@@ -120,6 +120,7 @@ export interface ProjectAgentConfig {
     max_chars_per_role: number;
   };
   notify_policy: {
+    tech_assist_targets?: TechAssistTarget[];
     tech_assist_timeout_minutes: number;
     tech_assist_on_timeout: 'remind_only' | 'escalate';
     dedupe_minutes: number;
@@ -131,6 +132,20 @@ export interface ProjectAgentConfig {
   external_sources?: ExternalSourceConfig[];
   dingtalk_bot?: DingTalkBotConfig;
   dingtalk_groups?: DingTalkGroupBinding[];
+}
+
+export interface TechAssistTarget {
+  id?: string;
+  type: 'email' | 'dingtalk_user' | 'dingtalk_group';
+  address?: string;
+  user_id?: string;
+  keyword?: string;
+  webhook_url?: string;
+  sign_secret?: string;
+  has_webhook?: boolean;
+  has_sign_secret?: boolean;
+  clear_webhook?: boolean;
+  clear_sign_secret?: boolean;
 }
 
 export interface DingTalkGroupBinding {
@@ -379,7 +394,27 @@ export interface TicketParticipant {
   name?: string;
 }
 
+export interface TicketFinding {
+  id?: string;
+  public_text?: string;
+  text?: string;
+  created_at?: string;
+}
+
+export interface TicketMilestone {
+  id: string;
+  kind: string;
+  text: string;
+  created_at: string;
+  superseded?: boolean;
+}
+
 export interface Ticket {
+  revision?: number;
+  active_assist_id?: string;
+  symptom_text?: string;
+  symptom_version?: number;
+  latest_finding?: TicketFinding | string;
   id: string;
   project_id: string;
   number: string;
@@ -418,6 +453,9 @@ export interface TechAssistFile {
 }
 
 export type PublicTicket = Pick<Ticket, 'number' | 'title' | 'status' | 'priority' | 'created_at' | 'updated_at' | 'fixed_version' | 'human_conclusion_md'> & {
+  symptom_text?: string;
+  latest_finding?: TicketFinding | string;
+  milestones?: TicketMilestone[];
   user_advice?: string;
   pending_questions?: string[];
   latest_reply?: { content: string; created_at: string };

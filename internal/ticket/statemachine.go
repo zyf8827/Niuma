@@ -1,8 +1,10 @@
 package ticket
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -92,6 +94,9 @@ func Transition(t *domain.Ticket, to domain.TicketStatus, now time.Time) error {
 		return fmt.Errorf("%w: %s -> %s", ErrInvalidTransition, t.Status, to)
 	}
 	from := t.Status
+	if from == domain.TicketStatusWaitingTechAssist && to != domain.TicketStatusWaitingTechAssist {
+		t.ActiveAssistID = ""
+	}
 	if to == domain.TicketStatusClosed && !HasConclusion(t) &&
 		!(t.Resolution == "fixed" && strings.TrimSpace(t.FixedVersion) != "") &&
 		!(from == domain.TicketStatusWaitingInfo && t.Resolution == "waiting_info_timeout") {
@@ -187,4 +192,184 @@ func ShouldAutoClose(t *domain.Ticket, now time.Time, after time.Duration) bool 
 		return false
 	}
 	return now.Sub(*t.AnsweredAt) >= after
+}
+
+// Milestone is one public business step. Payload and actor stay off this view.
+type Milestone struct {
+	ID         string    `json:"id"`
+	Kind       string    `json:"kind"`
+	Text       string    `json:"text"`
+	CreatedAt  time.Time `json:"created_at"`
+	Superseded bool      `json:"superseded"`
+}
+
+// ProjectMilestones builds the visible timeline. Unknown events and raw payloads are omitted.
+func ProjectMilestones(events []*domain.TicketEvent) []Milestone {
+	superseded := map[string]bool{}
+	for _, ev := range events {
+		if ev == nil {
+			continue
+		}
+		var payload struct {
+			Supersedes string `json:"supersedes_event_id"`
+		}
+		if ev.Type == "finding_published" && json.Unmarshal(ev.Payload, &payload) == nil && payload.Supersedes != "" {
+			superseded[payload.Supersedes] = true
+		}
+	}
+	out := make([]Milestone, 0)
+	var firstUser string
+	for _, ev := range events {
+		if ev == nil {
+			continue
+		}
+		text, ok := milestoneText(ev)
+		if !ok {
+			continue
+		}
+		if (ev.Type == "im_message" || ev.Type == "web_question") && firstUser == "" {
+			firstUser = ev.ID
+		}
+		out = append(out, Milestone{
+			ID: ev.ID, Kind: ev.Type, Text: text, CreatedAt: ev.CreatedAt, Superseded: superseded[ev.ID],
+		})
+	}
+	accepted := false
+	for _, item := range out {
+		if item.Text == "已受理" {
+			accepted = true
+			break
+		}
+	}
+	if accepted && firstUser != "" {
+		filtered := out[:0]
+		for _, item := range out {
+			if item.ID == firstUser {
+				continue
+			}
+			filtered = append(filtered, item)
+		}
+		out = filtered
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].ID < out[j].ID
+		}
+		return out[i].CreatedAt.Before(out[j].CreatedAt)
+	})
+	return out
+}
+
+// LatestPublicFinding is the newest public finding that has not been superseded.
+func LatestPublicFinding(events []*domain.TicketEvent) string {
+	if item := LatestFindingMilestone(ProjectMilestones(events)); item != nil {
+		return item.Text
+	}
+	return ""
+}
+
+func LatestFindingMilestone(items []Milestone) *Milestone {
+	for i := len(items) - 1; i >= 0; i-- {
+		m := items[i]
+		if m.Kind == "finding_published" && !m.Superseded {
+			return &m
+		}
+	}
+	return nil
+}
+
+func milestoneText(ev *domain.TicketEvent) (string, bool) {
+	switch ev.Type {
+	case "status_changed":
+		return statusMilestone(ev.Payload)
+	case "im_message":
+		return "已收到补充", true
+	case "supplement_received", "web_question":
+		return "已收到补充材料", true
+	case "symptom_revised":
+		return "现象描述已更新", true
+	case "tech_assist_requested":
+		return "已请求技术协助", true
+	case "tech_assist_replied":
+		var payload struct {
+			Resumes *bool `json:"resumes_agent"`
+		}
+		_ = json.Unmarshal(ev.Payload, &payload)
+		if payload.Resumes != nil && !*payload.Resumes {
+			return "技术人员已补充信息", true
+		}
+		return "技术人员已补充信息，智能体继续排查", true
+	case "finding_published":
+		var payload struct {
+			PublicText string `json:"public_text"`
+		}
+		if json.Unmarshal(ev.Payload, &payload) != nil {
+			return "", false
+		}
+		text, ok := domain.CleanPublicText(payload.PublicText)
+		return text, ok
+	case "duplicate_linked", "duplicate_unlinked":
+		var link struct {
+			TicketID string `json:"ticket_id"`
+		}
+		if json.Unmarshal(ev.Payload, &link) != nil || link.TicketID != ev.TicketID {
+			return "", false
+		}
+		if ev.Type == "duplicate_unlinked" {
+			return "已更正已知问题关联", true
+		}
+		return "已关联已知问题", true
+	default:
+		return "", false
+	}
+}
+
+func statusMilestone(raw []byte) (string, bool) {
+	var payload struct {
+		Action string `json:"action"`
+		From   string `json:"from"`
+		To     string `json:"to"`
+		Reason string `json:"reason"`
+	}
+	if json.Unmarshal(raw, &payload) != nil || payload.To == "" && payload.Action == "" {
+		return "", false
+	}
+	switch payload.Action {
+	case "takeover", "claim":
+		return "已由技术人员接手", true
+	case "return_to_ai":
+		return "已交回智能体继续排查", true
+	case "close":
+		return "已结案", true
+	case "reopen":
+		return "已重新打开", true
+	}
+	switch payload.To {
+	case string(domain.TicketStatusInvestigating):
+		if payload.From == string(domain.TicketStatusClosed) {
+			return "已重新打开", true
+		}
+		if payload.From == string(domain.TicketStatusHumanHandling) || payload.From == string(domain.TicketStatusEscalated) {
+			return "已交回智能体继续排查", true
+		}
+		if payload.From == string(domain.TicketStatusWaitingInfo) {
+			return "已收到补充，继续排查", true
+		}
+		if payload.From == "" || strings.Contains(payload.Reason, "created") {
+			return "已受理", true
+		}
+		return "继续排查", true
+	case string(domain.TicketStatusWaitingInfo):
+		return "正在等待补充信息", true
+	case string(domain.TicketStatusWaitingTechAssist):
+		return "等待技术协助", true
+	case string(domain.TicketStatusHumanHandling):
+		return "已由技术人员接手", true
+	case string(domain.TicketStatusEscalated):
+		return "已升级人工处理", true
+	case string(domain.TicketStatusClosed):
+		return "已结案", true
+	default:
+		return "", false
+	}
 }

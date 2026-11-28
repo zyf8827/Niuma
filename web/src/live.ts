@@ -41,11 +41,15 @@ export function useLiveUpdates() {
         schedule(['ticket', change.ticket_id]);
         schedule(['ticket-timeline', change.ticket_id]);
         schedule(['ticket-tech-assist-files', change.ticket_id]);
+        schedule(['ticket-duplicates',change.ticket_id]);
+        schedule(['ticket-assist-deliveries',change.ticket_id]);
         schedule(['ticket-runs', change.ticket_id]);
         schedule(['ticket-model-usage', change.ticket_id]);
       } else {
         schedule(['ticket']);
         schedule(['ticket-timeline']);
+        schedule(['ticket-duplicates']);
+        schedule(['ticket-assist-deliveries']);
         schedule(['ticket-runs']);
         schedule(['ticket-model-usage']);
       }
