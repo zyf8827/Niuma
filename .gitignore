@@ -28,3 +28,7 @@ web/.vite/
 *.swp
 
 .history/
+.zcode/
+.aws/
+.codex/
+.agents/

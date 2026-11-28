@@ -1,6 +1,6 @@
 <div align="center">
 
-<h1><img src="docs/assets/niuma-header.svg" alt="牛馬 · NiuMa" width="864"></h1>
+<h1><img src="docs/assets/niuma-header.png" alt="牛馬 · NiuMa" width="864"></h1>
 
 <p><strong>牛</strong>（俯首实干）+ <strong>马</strong>（昼夜奔忙）· 任劳任怨的智能技术支持</p>
 
