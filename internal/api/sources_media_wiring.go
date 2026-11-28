@@ -13,9 +13,9 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"mendora/internal/domain"
-	"mendora/internal/harness/tool"
-	"mendora/internal/knowledge/sources"
+	"niuma/internal/domain"
+	"niuma/internal/harness/tool"
+	"niuma/internal/knowledge/sources"
 )
 
 func buildExternalSourceInstance(cfg domain.ExternalSourceConfig) (sources.KnowledgeSource, error) {

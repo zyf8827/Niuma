@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"mendora/internal/config"
+	"niuma/internal/config"
 )
 
 func TestGateway_MultimodalEndpoints(t *testing.T) {

@@ -240,23 +240,12 @@ export interface SystemConfigPayload {
   };
   embedding_changed?: boolean;
   warnings?: string[];
-  media: {
-    auto_preprocess_enabled: boolean;
-    image_vlm_desc_enabled: boolean;
-    multimodal_embed_enabled: boolean;
-    audio_max_minutes: number;
-    audio_segment_seconds: number;
-    video_scene_threshold: number;
-    video_fallback_interval_sec: number;
-    video_max_keyframes: number;
-  };
   sandbox: {
     default_image: string;
     run_as: string;
     default_cpu: number;
     default_memory_mb: number;
     default_pids_limit: number;
-    workspace_quota_mb: number;
     bash_default_timeout_sec: number;
     bash_max_timeout_sec: number;
     container_keep_days_on_close: number;
@@ -271,8 +260,6 @@ export interface SystemConfigPayload {
     dws_config_dir?: string;
     dingtalk_poll_interval_sec: number;
     mention_immediate_pull_timeout_sec: number;
-    unattributed_retention_days: number;
-    bot_disconnect_alert_minutes: number;
     max_archive_extract_mb: number;
     max_archive_extract_files: number;
     max_archive_compression_ratio: number;
@@ -283,7 +270,6 @@ export interface SystemConfigPayload {
     compaction_keep_recent_tokens: number;
     max_inline_output_kb: number;
     max_inline_output_lines: number;
-    tool_retry_max: number;
     llm_retry_max: number;
     llm_timeout_sec: number;
   };
@@ -298,7 +284,6 @@ export interface SystemConfigPayload {
   };
   retention: {
     agent_events_days: number;
-    audit_logs_days: number;
   };
 }
 

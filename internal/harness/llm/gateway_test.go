@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"mendora/internal/config"
-	"mendora/internal/domain"
+	"niuma/internal/config"
+	"niuma/internal/domain"
 )
 
 func TestResolveModel_Inheritance(t *testing.T) {

@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"mendora/internal/config"
-	"mendora/internal/harness/llm"
+	"niuma/internal/config"
+	"niuma/internal/harness/llm"
 )
 
 func (s *Server) handleTestModel(w http.ResponseWriter, r *http.Request) {

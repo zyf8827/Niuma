@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"mendora/internal/domain"
+	"niuma/internal/domain"
 )
 
 func TestManager_PinnedProtectionAndBudget(t *testing.T) {

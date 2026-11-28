@@ -11,12 +11,12 @@ import (
 
 	"time"
 
-	"mendora/internal/agents/qa"
-	"mendora/internal/channel"
-	"mendora/internal/domain"
+	"niuma/internal/agents/qa"
+	"niuma/internal/channel"
+	"niuma/internal/domain"
 
-	"mendora/internal/harness/tool"
-	"mendora/internal/store"
+	"niuma/internal/harness/tool"
+	"niuma/internal/store"
 )
 
 type quickAnswerTool struct {

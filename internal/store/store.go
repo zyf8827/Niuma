@@ -5,7 +5,7 @@ import (
 	"errors"
 	"time"
 
-	"mendora/internal/domain"
+	"niuma/internal/domain"
 )
 
 var (
@@ -140,6 +140,9 @@ type Store interface {
 	ListAgentRuns(ctx context.Context, ticketID string) ([]*domain.AgentRun, error)
 	AppendAgentEvent(ctx context.Context, ev *domain.AgentEvent) error
 	ListAgentEvents(ctx context.Context, runID string) ([]*domain.AgentEvent, error)
+	// DeleteAgentEventsBefore removes run detail events written before the cutoff and
+	// returns how many rows were removed. Runs themselves are kept.
+	DeleteAgentEventsBefore(ctx context.Context, cutoff time.Time) (int64, error)
 	AppendLLMCall(ctx context.Context, c *domain.LLMCall) error
 	// SumLLMUsage aggregates usage by Beijing day, model and role. A run that
 	// carries tokens but no recorded call adds tokens without calls. PostgreSQL

@@ -11,13 +11,13 @@ import (
 	"testing"
 	"time"
 
-	"mendora/internal/auth"
-	"mendora/internal/channel"
-	"mendora/internal/config"
-	"mendora/internal/domain"
-	"mendora/internal/harness/memory"
-	"mendora/internal/media"
-	"mendora/internal/store"
+	"niuma/internal/auth"
+	"niuma/internal/channel"
+	"niuma/internal/config"
+	"niuma/internal/domain"
+	"niuma/internal/harness/memory"
+	"niuma/internal/media"
+	"niuma/internal/store"
 )
 
 func TestPersistence_SystemConfigAuthSessionMediaAndDingTalkAcrossRestart(t *testing.T) {

@@ -8,12 +8,12 @@ import (
 	"testing"
 	"time"
 
-	"mendora/internal/agents/qa"
-	"mendora/internal/channel"
-	"mendora/internal/domain"
-	"mendora/internal/harness/llm"
-	"mendora/internal/knowledge/builtin"
-	"mendora/internal/store"
+	"niuma/internal/agents/qa"
+	"niuma/internal/channel"
+	"niuma/internal/domain"
+	"niuma/internal/harness/llm"
+	"niuma/internal/knowledge/builtin"
+	"niuma/internal/store"
 )
 
 type captureMentionsSender struct {

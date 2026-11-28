@@ -4,9 +4,9 @@ import (
 	"context"
 	"time"
 
-	"mendora/internal/domain"
-	"mendora/internal/repo"
-	"mendora/internal/store"
+	"niuma/internal/domain"
+	"niuma/internal/repo"
+	"niuma/internal/store"
 )
 
 func toRepoConfig(r *domain.ProjectRepo) repo.Config {

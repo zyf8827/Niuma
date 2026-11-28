@@ -392,10 +392,10 @@ flowchart TB
 ```mermaid
 flowchart LR
   subgraph HOST["一台服务器（一期）"]
-    M["mendora 单二进制：API + Web静态资源 + Agent运行时 + 定时任务"]
+    M["niuma 单二进制：API + Web静态资源 + Agent运行时 + 定时任务"]
     DK["Docker Engine：工单沙箱容器"]
     DW["dws CLI"]
-    DISK[("/data/mendora")]
+    DISK[("/data/niuma")]
   end
   PG[("PostgreSQL 16 + pgvector")]
   M --> PG
@@ -405,12 +405,12 @@ flowchart LR
   M --> I["外网：钉钉开放平台 / LLM API"]
 ```
 
-- 一期：单机，`docker-compose` 一键起（mendora + postgres）。mendora 通过挂载的 Docker socket 管理沙箱容器（安全说明见技术方案）。
-- 后续扩展：mendora 可拆成 `api` 和 `worker` 两种角色水平扩展，队列本身在 PostgreSQL 中，不需要改架构。
+- 一期：单机，`docker-compose` 一键起（niuma + postgres）。niuma 通过挂载的 Docker socket 管理沙箱容器（安全说明见技术方案）。
+- 后续扩展：niuma 可拆成 `api` 和 `worker` 两种角色水平扩展，队列本身在 PostgreSQL 中，不需要改架构。
 
 ## 7. 与参考项目的对应关系
 
-| 参考 | 借鉴点 | 在 Mendora 中的体现 |
+| 参考 | 借鉴点 | 在 NiuMa 中的体现 |
 |------|--------|------|
 | OpenClaw | 多渠道网关 + 统一会话；Markdown 记忆文件（`MEMORY.md`）为事实源 + 混合检索索引 | 接入层抽象；公共知识库与每类 Agent 的私有 `MEMORY.md`（均以 Markdown + Git 为源） |
 | Hermes Agent | 自我改进：从经验中生成技能/行为记忆；会话全文检索 | 总结 Agent 产出排查手册（程序性知识）；各角色私有记忆定时自学习反思；历史工单检索 |

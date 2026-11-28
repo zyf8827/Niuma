@@ -7,8 +7,8 @@ import (
 	"sync"
 	"time"
 
-	"mendora/internal/auth"
-	"mendora/internal/store"
+	"niuma/internal/auth"
+	"niuma/internal/store"
 )
 
 // LiveBroker fans out coarse status changes. A full subscriber buffer is replaced

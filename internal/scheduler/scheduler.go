@@ -7,9 +7,9 @@ import (
 	"sync"
 	"time"
 
-	"mendora/internal/domain"
-	"mendora/internal/store"
-	"mendora/internal/ticket"
+	"niuma/internal/domain"
+	"niuma/internal/store"
+	"niuma/internal/ticket"
 )
 
 type Job struct {

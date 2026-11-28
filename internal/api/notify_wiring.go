@@ -5,9 +5,9 @@ import (
 	"strings"
 	"time"
 
-	"mendora/internal/config"
-	"mendora/internal/domain"
-	"mendora/internal/notify"
+	"niuma/internal/config"
+	"niuma/internal/domain"
+	"niuma/internal/notify"
 )
 
 func newNotifyService(cfg config.NotifyConfig) *notify.Service {

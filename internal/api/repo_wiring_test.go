@@ -14,12 +14,12 @@ import (
 	"testing"
 	"time"
 
-	"mendora/internal/auth"
-	"mendora/internal/config"
-	"mendora/internal/domain"
-	"mendora/internal/harness/llm"
-	"mendora/internal/knowledge/builtin"
-	"mendora/internal/store"
+	"niuma/internal/auth"
+	"niuma/internal/config"
+	"niuma/internal/domain"
+	"niuma/internal/harness/llm"
+	"niuma/internal/knowledge/builtin"
+	"niuma/internal/store"
 )
 
 func initTestGitRepo(t *testing.T) string {
@@ -34,7 +34,7 @@ func initTestGitRepo(t *testing.T) string {
 		}
 	}
 	run("init", "-b", "main")
-	run("config", "user.email", "test@mendora.local")
+	run("config", "user.email", "test@niuma.local")
 	run("config", "user.name", "Test")
 	if err := os.WriteFile(filepath.Join(dir, "AGENTS.md"), []byte("请重点检查 cmd/app.go 中的导出逻辑。"), 0o644); err != nil {
 		t.Fatal(err)

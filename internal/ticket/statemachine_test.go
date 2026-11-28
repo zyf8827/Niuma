@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"mendora/internal/domain"
+	"niuma/internal/domain"
 )
 
 func TestStateMachine_TechAssistHITL(t *testing.T) {

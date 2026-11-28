@@ -1,7 +1,7 @@
 server:
   addr: ":18487"
   # 反向代理后的对外根地址，不能带路径。留空时按监听端口使用 http://127.0.0.1。
-  # 正式部署必须填写外部能访问的地址。也可用环境变量 MENDORA_PUBLIC_BASE_URL 覆盖。
+  # 正式部署必须填写外部能访问的地址。也可用环境变量 NIUMA_PUBLIC_BASE_URL 覆盖。
   public_base_url: ""
   # 生产环境改为 false，不再灌入演示项目和工单。没有超级管理员时仍会创建 admin / admin123。
   dev_seed: true
@@ -10,9 +10,11 @@ ldap:
   enabled: false
   url: "ldaps://ldap.example.internal:636"
   base_dn: "ou=people,dc=example,dc=internal"
-  bind_dn: "cn=mendora,ou=services,dc=example,dc=internal"
+  bind_dn: "cn=niuma,ou=services,dc=example,dc=internal"
   user_attribute: "uid"
-  # Set MENDORA_LDAP_BIND_PASSWORD in the environment.
+  # Set NIUMA_LDAP_BIND_PASSWORD in the environment.
+  # Settings saved in the Web UI are stored in <data_dir>/system_config.yaml and take
+  # precedence over this section and the environment variable after a restart.
 
 database:
   # 留空时在本地开发模式下自动使用内存存储；生产环境请配置 PostgreSQL 连接串
@@ -22,14 +24,14 @@ storage:
   data_dir: "./data"
 
 sandbox:
-  default_image: "mendora-agent-runtime:3.12"
+  default_image: "niuma-agent-runtime:3.12"
   run_as: "10001:10001"
   default_cpu: 2
   default_memory_mb: 4096
   default_pids_limit: 512
-  workspace_quota_mb: 5120
   bash_default_timeout_sec: 120
   bash_max_timeout_sec: 600
+  # 工单关闭超过该天数后自动清理其代码快照与工作树
   container_keep_days_on_close: 7
   max_global_concurrent_agents: 5
 
@@ -37,8 +39,6 @@ channel:
   dws_config_dir: ""
   dingtalk_poll_interval_sec: 30
   mention_immediate_pull_timeout_sec: 3
-  unattributed_retention_days: 30
-  bot_disconnect_alert_minutes: 5
   max_archive_extract_mb: 1024
   max_archive_extract_files: 5000
   max_archive_compression_ratio: 100
@@ -47,9 +47,10 @@ channel:
 harness:
   compaction_trigger_ratio: 0.70
   compaction_keep_recent_tokens: 20000
-  max_inline_output_kb: 32
-  max_inline_output_lines: 800
-  tool_retry_max: 2
+  # 工具输出超出后转存到工作区，正文只保留首尾摘要
+  max_inline_output_kb: 16
+  max_inline_output_lines: 400
+  # 单次模型调用失败后的最大尝试次数
   llm_retry_max: 3
   llm_timeout_sec: 120
 
@@ -60,22 +61,13 @@ notify:
   smtp_password: ""
   smtp_from: ""
   default_dedupe_minutes: 10
+  # 仅作为新建项目的初始值；已有项目在项目设置里各自维护
   default_tech_assist_timeout_minutes: 60
   default_tech_assist_on_timeout: "remind_only" # remind_only | escalate
 
 retention:
+  # 超过保留期的运行明细（模型请求、工具调用记录）每天自动清理，运行记录本身保留
   agent_events_days: 180
-  audit_logs_days: 365
-
-media:
-  auto_preprocess_enabled: true
-  image_vlm_desc_enabled: true
-  multimodal_embed_enabled: true
-  audio_max_minutes: 10              # 长音频超出自动截断，防止打爆 vLLM ASR
-  audio_segment_seconds: 180         # 单段切片时长（3 分钟）
-  video_scene_threshold: 0.15        # ffmpeg 场景突变抽帧阈值
-  video_fallback_interval_sec: 2     # 保底每 2 秒 1 帧
-  video_max_keyframes: 16            # 入库单视频最多抽 16 帧
 
 llm:
   default_model_profile: "strong"
@@ -85,9 +77,9 @@ llm:
     curator: ""
     memory_reflect: ""
     # 以下可选能力默认留空：
-    # - vision 留空时默认使用主 LLM（视为多模态）
+    # - vision / asr / rerank 当前版本未接入，配置后暂不生效
     # - ocr 留空时使用内置离线 OCR
-    # - asr / embedding / rerank 留空时默认不启用（检索不走向量召回）
+    # - embedding 当前仅用于附图相似检索（索引尚未写入）；知识库检索始终为词法检索
     vision: ""
     ocr: ""
     asr: ""

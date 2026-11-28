@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 开发环境后端：监视 Go 源码变化，自动重新构建并重启服务。
-# 用法：scripts/dev-backend.sh [透传给 mendora 的参数]，默认等价 `go run ./cmd/mendora server`。
+# 用法：scripts/dev-backend.sh [透传给 niuma 的参数]，默认等价 `go run ./cmd/niuma server`。
 # 先构建、构建成功才重启旧进程；构建失败时旧服务继续运行，等下一次保存再重试。
 set -u
 cd "$(dirname "$0")/.."
@@ -12,16 +12,16 @@ if [ -f .env ]; then
   set +a
 fi
 
-if [ -z "${MENDORA_DATABASE_URL:-}" ] && [ "${MENDORA_USE_MEMORY:-0}" != "1" ]; then
+if [ -z "${NIUMA_DATABASE_URL:-}" ] && [ "${NIUMA_USE_MEMORY:-0}" != "1" ]; then
   if (exec 3<>/dev/tcp/127.0.0.1/15487) 2>/dev/null; then
     exec 3>&- 2>/dev/null || true
-    export MENDORA_DATABASE_URL="postgres://mendora:${PG_PASSWORD:-mendora_dev_pass}@127.0.0.1:15487/mendora?sslmode=disable"
+    export NIUMA_DATABASE_URL="postgres://niuma:${PG_PASSWORD:-niuma_dev_pass}@127.0.0.1:15487/niuma?sslmode=disable"
     echo "==> detected local PostgreSQL on 127.0.0.1:15487; using persistent store"
   fi
 fi
 
 GO=/usr/local/go/bin/go
-BIN=bin/mendora-dev
+BIN=bin/niuma-dev
 MARK=bin/.dev-backend.stamp
 mkdir -p bin
 touch "$MARK"
@@ -43,7 +43,7 @@ start() {
 
 build_and_restart() {
   echo "==> building backend..."
-  if ! "$GO" build -o "$BIN" ./cmd/mendora; then
+  if ! "$GO" build -o "$BIN" ./cmd/niuma; then
     echo "==> build failed; keeping old process, waiting for next change" >&2
     return
   fi

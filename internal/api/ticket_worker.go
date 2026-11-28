@@ -15,16 +15,16 @@ import (
 	"sync/atomic"
 	"time"
 
-	"mendora/internal/agents/ticketagent"
-	"mendora/internal/config"
-	"mendora/internal/domain"
-	"mendora/internal/harness/llm"
-	"mendora/internal/harness/sandbox"
-	"mendora/internal/harness/tool"
-	"mendora/internal/harness/tools"
-	"mendora/internal/media"
-	"mendora/internal/notify"
-	"mendora/internal/store"
+	"niuma/internal/agents/ticketagent"
+	"niuma/internal/config"
+	"niuma/internal/domain"
+	"niuma/internal/harness/llm"
+	"niuma/internal/harness/sandbox"
+	"niuma/internal/harness/tool"
+	"niuma/internal/harness/tools"
+	"niuma/internal/media"
+	"niuma/internal/notify"
+	"niuma/internal/store"
 )
 
 // DispatchTicketAgents starts ticket-agent runs up to the system-wide cap.
@@ -153,7 +153,7 @@ func (s *Server) ProcessTicketAgentEvent(ctx context.Context) error {
 	s.cfgMu.RLock()
 	cfg := s.cfg.LLM
 	sbxCfg := s.cfg.Sandbox
-	mediaCfg := s.cfg.Media
+	harnessCfg := s.cfg.Harness
 	dataDir := s.cfg.Storage.DataDir
 	s.cfgMu.RUnlock()
 	resolved, err := llm.ResolveModel(domain.AgentRoleTicket, prj.AgentConfig.Models, cfg)
@@ -197,7 +197,7 @@ func (s *Server) ProcessTicketAgentEvent(ctx context.Context) error {
 	}()
 
 	mounts, guides := s.prepareTicketMounts(runCtx, prj, tk, dataDir)
-	extraTools, stopSandbox := s.prepareTicketSandboxAndTools(runCtx, prj, tk, dataDir, sbxCfg, token, &mounts)
+	extraTools, stopSandbox := s.prepareTicketSandboxAndTools(runCtx, prj, tk, dataDir, sbxCfg, harnessCfg, token, &mounts)
 	if stopSandbox != nil {
 		defer stopSandbox()
 	}
@@ -215,7 +215,6 @@ func (s *Server) ProcessTicketAgentEvent(ctx context.Context) error {
 	extraTools = append(extraTools, media.MultimodalToolset(media.ToolDeps{
 		Gateway:    gw,
 		MediaIndex: s.mediaIndex,
-		MediaCfg:   mediaCfg,
 		OCRProfile: ocrProfile,
 		ASRProfile: asrProfile,
 		ResolveFile: func(fileID string) (string, error) {
@@ -451,6 +450,7 @@ func (s *Server) prepareTicketSandboxAndTools(
 	tk *domain.Ticket,
 	dataDir string,
 	sbxCfg config.SandboxConfig,
+	harnessCfg config.HarnessConfig,
 	runToken string,
 	mounts *sandbox.MountSpec,
 ) ([]tool.Tool, func()) {
@@ -469,7 +469,7 @@ func (s *Server) prepareTicketSandboxAndTools(
 		if err := s.sandbox.StartContainer(ctx, spec); err == nil {
 			containerName := spec.Name()
 			bridge := tools.NewFSBridge(*mounts, containerName, s.sandbox)
-			applyBashLimits(bridge, sbxCfg)
+			applyBashLimits(bridge, sbxCfg, harnessCfg)
 			stopFn := func() {
 				stopCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 				defer cancel()
@@ -484,16 +484,22 @@ func (s *Server) prepareTicketSandboxAndTools(
 		}
 	}
 	bridge := tools.NewFSBridge(*mounts, "", nil)
-	applyBashLimits(bridge, sbxCfg)
+	applyBashLimits(bridge, sbxCfg, harnessCfg)
 	return tools.ReadOnlyToolset(bridge), nil
 }
 
-func applyBashLimits(bridge *tools.FSBridge, cfg config.SandboxConfig) {
+func applyBashLimits(bridge *tools.FSBridge, cfg config.SandboxConfig, harness config.HarnessConfig) {
 	if cfg.BashDefaultTimeoutSec > 0 {
 		bridge.BashDefaultTimeout = time.Duration(cfg.BashDefaultTimeoutSec) * time.Second
 	}
 	if cfg.BashMaxTimeoutSec > 0 {
 		bridge.BashMaxTimeout = time.Duration(cfg.BashMaxTimeoutSec) * time.Second
+	}
+	if harness.MaxInlineOutputKB > 0 {
+		bridge.InlineMaxBytes = harness.MaxInlineOutputKB * 1024
+	}
+	if harness.MaxInlineOutputLines > 0 {
+		bridge.InlineMaxLines = harness.MaxInlineOutputLines
 	}
 }
 

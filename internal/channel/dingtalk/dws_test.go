@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"mendora/internal/channel"
+	"niuma/internal/channel"
 )
 
 func TestDedupeIngester_MergesPushAndPull(t *testing.T) {

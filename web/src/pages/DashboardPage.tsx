@@ -50,7 +50,7 @@ export function DashboardPage() {
       icon: <BugOutlined />,
     },
     {
-      label: '人工处理中',
+      label: '人工处理',
       value: humanTickets.length,
       accent: '#e11d48',
       bg: '#fff1f2',
@@ -81,13 +81,13 @@ export function DashboardPage() {
         {kpis.map((item) => (
           <Col key={item.label} xs={12} md={6}>
             <Card
-              className="mendora-kpi-accent"
+              className="niuma-kpi-accent"
               style={{ ['--kpi-accent' as string]: item.accent, height: '100%' }}
               styles={{ body: { padding: '16px 18px' } }}
             >
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
                 <div>
-                  <div style={{ fontSize: 13, color: 'var(--mendora-muted)', fontWeight: 500 }}>{item.label}</div>
+                  <div style={{ fontSize: 13, color: 'var(--niuma-muted)', fontWeight: 500 }}>{item.label}</div>
                   <div
                     style={{
                       fontSize: 28,
@@ -138,7 +138,7 @@ export function DashboardPage() {
               locale={{ emptyText: '暂无待技术协助的工单' }}
               renderItem={(t) => (
                 <List.Item
-                  className="mendora-list-item"
+                  className="niuma-list-item"
                   style={{ cursor: 'pointer' }}
                   onClick={() => navigate(`/tickets/${t.id}`)}
                 >
@@ -179,7 +179,7 @@ export function DashboardPage() {
               locale={{ emptyText: '暂无工单' }}
               renderItem={(t) => (
                 <List.Item
-                  className="mendora-list-item"
+                  className="niuma-list-item"
                   style={{ cursor: 'pointer' }}
                   onClick={() => navigate(`/tickets/${t.id}`)}
                 >

@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"mendora/internal/domain"
+	"niuma/internal/domain"
 )
 
 type DwsAuthStatus struct {

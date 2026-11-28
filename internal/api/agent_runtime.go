@@ -9,11 +9,11 @@ import (
 	"strings"
 	"time"
 
-	"mendora/internal/channel/dingtalk"
-	"mendora/internal/config"
-	"mendora/internal/domain"
-	"mendora/internal/harness/llm"
-	"mendora/internal/store"
+	"niuma/internal/channel/dingtalk"
+	"niuma/internal/config"
+	"niuma/internal/domain"
+	"niuma/internal/harness/llm"
+	"niuma/internal/store"
 )
 
 // AgentRuntimeSnapshot is the operator view of channels and agents.

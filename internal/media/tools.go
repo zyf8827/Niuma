@@ -10,15 +10,13 @@ import (
 	"os/exec"
 	"path/filepath"
 
-	"mendora/internal/config"
-	"mendora/internal/harness/llm"
-	"mendora/internal/harness/tool"
+	"niuma/internal/harness/llm"
+	"niuma/internal/harness/tool"
 )
 
 type ToolDeps struct {
 	Gateway      *llm.OpenAICompatGateway
 	MediaIndex   *MediaVectorIndex
-	MediaCfg     config.MediaConfig
 	OCRProfile   string
 	ASRProfile   string
 	ResolveFile  func(fileID string) (hostPath string, err error)

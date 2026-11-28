@@ -11,13 +11,13 @@ import (
 	"testing"
 	"time"
 
-	"mendora/internal/auth"
-	"mendora/internal/config"
-	"mendora/internal/domain"
-	"mendora/internal/knowledge/builtin"
-	"mendora/internal/notify"
-	"mendora/internal/scheduler"
-	"mendora/internal/store"
+	"niuma/internal/auth"
+	"niuma/internal/config"
+	"niuma/internal/domain"
+	"niuma/internal/knowledge/builtin"
+	"niuma/internal/notify"
+	"niuma/internal/scheduler"
+	"niuma/internal/store"
 )
 
 type capturedWebhook struct {
@@ -100,7 +100,7 @@ func TestNotifyWiring_TicketTransitionsTimeoutsAndMarkFixed(t *testing.T) {
 	defer modelSrv.Close()
 
 	sysCfg := config.Default()
-	sysCfg.Server.PublicBaseURL = "https://mendora.example.com"
+	sysCfg.Server.PublicBaseURL = "https://niuma.example.com"
 	sysCfg.LLM.DefaultModelProfile = "test"
 	sysCfg.LLM.ModelProfiles["test"] = config.ModelProfile{Provider: "test", Model: "test"}
 	sysCfg.LLM.Providers["test"] = config.ProviderConfig{BaseURL: modelSrv.URL, APIKey: "secret-key"}
@@ -168,7 +168,7 @@ func TestNotifyWiring_TicketTransitionsTimeoutsAndMarkFixed(t *testing.T) {
 	if len(received) != 5 {
 		t.Fatalf("expected 5 webhook deliveries (tech_assist, remind, timeout escalate, bug confirmed, fixed), got %d: %+v", len(received), received)
 	}
-	if received[0].Message.Kind != notify.KindTechAssist || received[0].Message.WebURL != "https://mendora.example.com/tickets/"+tk1.ID {
+	if received[0].Message.Kind != notify.KindTechAssist || received[0].Message.WebURL != "https://niuma.example.com/tickets/"+tk1.ID {
 		t.Fatalf("unexpected first notification: %+v", received[0])
 	}
 	if received[1].Message.Kind != notify.KindTechAssist || received[1].Message.Reason != "tech_assist_timeout_remind" {

@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"mendora/internal/domain"
+	"niuma/internal/domain"
 )
 
 func TestLDAPIdentity_Memory(t *testing.T) {
@@ -13,9 +13,9 @@ func TestLDAPIdentity_Memory(t *testing.T) {
 }
 
 func TestLDAPIdentity_Postgres(t *testing.T) {
-	url := os.Getenv("MENDORA_TEST_DATABASE_URL")
+	url := os.Getenv("NIUMA_TEST_DATABASE_URL")
 	if url == "" {
-		t.Skip("MENDORA_TEST_DATABASE_URL is unset")
+		t.Skip("NIUMA_TEST_DATABASE_URL is unset")
 	}
 	st, err := NewPostgresStore(t.Context(), url)
 	if err != nil {

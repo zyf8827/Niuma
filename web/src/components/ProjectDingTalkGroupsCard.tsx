@@ -211,7 +211,7 @@ export function ProjectDingTalkGroupsCard({
                 </Tag>
               )}
             </Space>
-            <div style={{ color: 'var(--mendora-muted)', fontSize: 12, marginTop: 4 }}>
+            <div style={{ color: 'var(--niuma-muted)', fontSize: 12, marginTop: 4 }}>
               每个项目绑定独立机器人，同时处理群聊 @ 与 1 对 1 单聊消息，回复与代发自动回到原会话。
             </div>
           </div>
@@ -305,8 +305,8 @@ export function ProjectDingTalkGroupsCard({
             style={{
               padding: '10px 12px',
               borderRadius: 8,
-              background: 'var(--mendora-surface-subtle)',
-              border: '1px solid var(--mendora-border)',
+              background: 'var(--niuma-surface-subtle)',
+              border: '1px solid var(--niuma-border)',
             }}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -358,7 +358,7 @@ export function ProjectDingTalkGroupsCard({
             <Typography.Text strong style={{ fontSize: 15 }}>
               dws 群历史轮询绑定（可选）
             </Typography.Text>
-            <div style={{ color: 'var(--mendora-muted)', fontSize: 12, marginTop: 2 }}>
+            <div style={{ color: 'var(--niuma-muted)', fontSize: 12, marginTop: 2 }}>
               可选能力：仅当需要由助理账号定时拉取“未 @ 机器人”的群上下文或关键词触发时绑定。
             </div>
           </div>

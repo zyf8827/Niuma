@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"mendora/internal/domain"
+	"niuma/internal/domain"
 )
 
 var (

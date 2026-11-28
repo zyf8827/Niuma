@@ -83,11 +83,11 @@ const PROVIDER_PRESETS: Array<{ key: string; name: string; base_url: string; api
 
 const MODEL_KIND_META: Array<{ kind: ModelKind; label: string; hint: string }> = [
   { kind: 'llm', label: '对话大模型', hint: '用于调度、工单排查、知识总结与记忆反思，默认支持多模态视觉理解。' },
-  { kind: 'vision', label: '视觉理解', hint: '可选。未配置时默认直接使用主对话大模型。' },
+  { kind: 'vision', label: '视觉理解', hint: '当前版本未接入，图片理解由主对话模型的多模态能力完成。' },
   { kind: 'ocr', label: 'OCR 识别', hint: '可选。未配置时默认使用内置离线 OCR。' },
-  { kind: 'asr', label: '语音转写', hint: '可选。未配置时不启用语音转写。' },
-  { kind: 'embedding', label: '向量嵌入', hint: '可选。未配置时默认不启用向量召回，仅使用词法检索。' },
-  { kind: 'rerank', label: '检索重排', hint: '可选。未配置时不做检索重排。' },
+  { kind: 'asr', label: '语音转写', hint: '当前版本未接入，配置后暂不生效。' },
+  { kind: 'embedding', label: '向量嵌入', hint: '知识库检索始终使用词法检索；当前仅用于附图相似检索，且向量索引尚未写入。' },
+  { kind: 'rerank', label: '检索重排', hint: '当前版本未接入，配置后暂不生效。' },
 ];
 
 const PARAM_PRESETS: Array<{ key: string; label: string; value: Record<string, unknown> }> = [
@@ -179,7 +179,6 @@ export function SystemSettingsPage() {
       role_embedding: data.llm.role_default_profiles?.embedding ?? '',
       role_rerank: data.llm.role_default_profiles?.rerank ?? '',
       server: { public_base_url: data.server?.public_base_url ?? '' },
-      media: data.media,
       sandbox: data.sandbox,
       channel: data.channel,
       harness: data.harness,
@@ -269,7 +268,6 @@ export function SystemSettingsPage() {
         providers: provMap,
         model_profiles: profMap,
       },
-      media: v.media,
       sandbox: v.sandbox,
       channel: (() => {
         const ch: SystemConfigPayload['channel'] = {
@@ -476,11 +474,11 @@ export function SystemSettingsPage() {
 
   const llmOpts = optionsForKind('llm');
   const llmOptionalOpts = [{ value: '', label: '继承全局默认对话模型' }, ...llmOpts];
-  const visionOpts = [{ value: '', label: '默认使用主对话模型' }, ...optionsForKind('vision', true)];
+  const visionOpts = [{ value: '', label: '未接入（暂不生效）' }, ...optionsForKind('vision', true)];
   const ocrOpts = [{ value: '', label: '默认使用内置 OCR' }, ...optionsForKind('ocr')];
-  const asrOpts = [{ value: '', label: '不配置（未启用）' }, ...optionsForKind('asr')];
-  const embeddingOpts = [{ value: '', label: '不配置（不走向量召回）' }, ...optionsForKind('embedding')];
-  const rerankOpts = [{ value: '', label: '不配置（不做重排）' }, ...optionsForKind('rerank')];
+  const asrOpts = [{ value: '', label: '未接入（暂不生效）' }, ...optionsForKind('asr')];
+  const embeddingOpts = [{ value: '', label: '未配置（仅词法检索）' }, ...optionsForKind('embedding')];
+  const rerankOpts = [{ value: '', label: '未接入（暂不生效）' }, ...optionsForKind('rerank')];
 
   const addPresetProvider = (presetKey: string) => {
     const preset = PROVIDER_PRESETS.find((p) => p.key === presetKey);
@@ -507,7 +505,7 @@ export function SystemSettingsPage() {
     <>
       <PageHead
         title="系统设置"
-        description="模型、账号、接入与运行参数。修改只保留在内存里，重启后回到启动配置。"
+        description="模型、账号、接入与运行参数。保存后写入数据目录的 system_config.yaml，重启后仍然生效。"
         extra={
           <>
             <LDAPSettingsButton />
@@ -525,12 +523,12 @@ export function SystemSettingsPage() {
       <Form form={form} layout="vertical">
         <Tabs
           tabPosition={tabPosition}
-          className="mendora-settings-tabs"
+          className="niuma-settings-tabs"
           items={[
             {
               key: 'basic',
               label: '基础设置',
-              className: 'mendora-settings-pane',
+              className: 'niuma-settings-pane',
               children: (
                 <Space direction="vertical" size={8} style={{ width: '100%' }}>
                   <Typography.Title level={5} style={{ marginTop: 0 }}>
@@ -539,7 +537,7 @@ export function SystemSettingsPage() {
                   <Form.Item
                     name={['server', 'public_base_url']}
                     label="对外地址"
-                    extra={`不填时使用本机地址（当前为 ${data?.server?.default_public_base_url || 'http://127.0.0.1:18487'}）。正式部署必须填写外部能访问的根地址，例如 https://mendora.example.com。不要带路径。用于钉钉回调、机器人消息和通知里的工单链接。这里的修改只留在内存里，重启后回到配置文件或环境变量 MENDORA_PUBLIC_BASE_URL。`}
+                    extra={`不填时使用本机地址（当前为 ${data?.server?.default_public_base_url || 'http://127.0.0.1:18487'}）。正式部署必须填写外部能访问的根地址，例如 https://niuma.example.com。不要带路径。用于钉钉回调、机器人消息和通知里的工单链接。保存后持久化，重启后优先于配置文件和环境变量 NIUMA_PUBLIC_BASE_URL。`}
                     rules={[
                       {
                         validator: async (_, value: string) => {
@@ -566,13 +564,12 @@ export function SystemSettingsPage() {
                   <Typography.Title level={5}>数据保留</Typography.Title>
                   <Row gutter={16}>
                     <Col xs={24} sm={12} md={8}>
-                      <Form.Item name={['retention', 'agent_events_days']} label="执行明细保留天数">
+                      <Form.Item
+                        name={['retention', 'agent_events_days']}
+                        label="执行明细保留天数"
+                        extra="超过保留期的运行明细（模型请求、工具调用记录）每天自动清理，运行记录本身保留。"
+                      >
                         <InputNumber min={7} max={3650} style={{ width: '100%' }} />
-                      </Form.Item>
-                    </Col>
-                    <Col xs={24} sm={12} md={8}>
-                      <Form.Item name={['retention', 'audit_logs_days']} label="审计日志保留天数">
-                        <InputNumber min={30} max={3650} style={{ width: '100%' }} />
                       </Form.Item>
                     </Col>
                   </Row>
@@ -582,7 +579,7 @@ export function SystemSettingsPage() {
             {
               key: 'llm',
               label: '模型配置',
-              className: 'mendora-settings-pane mendora-settings-pane--wide',
+              className: 'niuma-settings-pane niuma-settings-pane--wide',
               children: (
                 <Space direction="vertical" size={16} style={{ width: '100%' }}>
                   <Card
@@ -843,7 +840,7 @@ export function SystemSettingsPage() {
 
                     <Row gutter={16} style={{ marginTop: 8 }}>
                       <Col xs={24} sm={12} md={8}>
-                        <Form.Item name="role_vision" label="视觉理解" extra="留空时默认使用主对话模型">
+                        <Form.Item name="role_vision" label="视觉理解" extra="当前版本未接入，图片理解由主对话模型完成">
                           <Select options={visionOpts} />
                         </Form.Item>
                       </Col>
@@ -853,7 +850,7 @@ export function SystemSettingsPage() {
                         </Form.Item>
                       </Col>
                       <Col xs={24} sm={12} md={8}>
-                        <Form.Item name="role_asr" label="语音转写" extra="留空时不启用">
+                        <Form.Item name="role_asr" label="语音转写" extra="当前版本未接入">
                           <Select options={asrOpts} />
                         </Form.Item>
                       </Col>
@@ -861,13 +858,13 @@ export function SystemSettingsPage() {
                         <Form.Item
                           name="role_embedding"
                           label="全局向量嵌入"
-                          extra="留空时不走向量召回；更换模型将使已有向量索引失效"
+                          extra="知识库检索始终为词法检索；仅用于附图相似检索，索引尚未写入。更换模型将使已有向量索引失效"
                         >
                           <Select options={embeddingOpts} />
                         </Form.Item>
                       </Col>
                       <Col xs={24} sm={12} md={8}>
-                        <Form.Item name="role_rerank" label="检索重排" extra="留空时不启用重排">
+                        <Form.Item name="role_rerank" label="检索重排" extra="当前版本未接入">
                           <Select options={rerankOpts} />
                         </Form.Item>
                       </Col>
@@ -883,7 +880,7 @@ export function SystemSettingsPage() {
                 <ModelUsagePanel
                   showRoles
                   periods
-                  footnote="总量包含调度、工单、知识整理、记忆反思和知识库迁移。工单页只统计工单 Agent。向量嵌入、语音转写和 OCR 未计入。更早的运行只补记 Token，没有调用次数。"
+                  footnote="总量包含调度、工单、问答、知识整理、记忆反思和知识库迁移。工单页只统计工单 Agent。向量嵌入、语音转写和 OCR 未计入。更早的运行只补记 Token，没有调用次数。"
                 />
               ),
             },
@@ -893,58 +890,9 @@ export function SystemSettingsPage() {
               children: <AccountsPanel />,
             },
             {
-              key: 'media',
-              label: '多模态与音视频',
-              className: 'mendora-settings-pane',
-              children: (
-                <Row gutter={16}>
-                  <Col xs={24} sm={12} md={8}>
-                    <Form.Item name={['media', 'auto_preprocess_enabled']} label="启用附件自动预处理" valuePropName="checked">
-                      <Switch />
-                    </Form.Item>
-                  </Col>
-                  <Col xs={24} sm={12} md={8}>
-                    <Form.Item name={['media', 'image_vlm_desc_enabled']} label="自动生成图片描述" valuePropName="checked">
-                      <Switch />
-                    </Form.Item>
-                  </Col>
-                  <Col xs={24} sm={12} md={8}>
-                    <Form.Item name={['media', 'multimodal_embed_enabled']} label="启用图片向量检索" valuePropName="checked">
-                      <Switch />
-                    </Form.Item>
-                  </Col>
-                  <Col xs={24} sm={12} md={8}>
-                    <Form.Item name={['media', 'audio_max_minutes']} label="音频最大处理时长 (分钟)">
-                      <InputNumber min={1} max={120} style={{ width: '100%' }} />
-                    </Form.Item>
-                  </Col>
-                  <Col xs={24} sm={12} md={8}>
-                    <Form.Item name={['media', 'audio_segment_seconds']} label="音频分段时长 (秒)">
-                      <InputNumber min={30} max={600} step={30} style={{ width: '100%' }} />
-                    </Form.Item>
-                  </Col>
-                  <Col xs={24} sm={12} md={8}>
-                    <Form.Item name={['media', 'video_scene_threshold']} label="视频抽帧场景阈值">
-                      <InputNumber min={0.05} max={0.8} step={0.05} style={{ width: '100%' }} />
-                    </Form.Item>
-                  </Col>
-                  <Col xs={24} sm={12} md={8}>
-                    <Form.Item name={['media', 'video_fallback_interval_sec']} label="视频保底抽帧间隔 (秒)">
-                      <InputNumber min={1} max={30} style={{ width: '100%' }} />
-                    </Form.Item>
-                  </Col>
-                  <Col xs={24} sm={12} md={8}>
-                    <Form.Item name={['media', 'video_max_keyframes']} label="单视频最大关键帧数">
-                      <InputNumber min={4} max={64} style={{ width: '100%' }} />
-                    </Form.Item>
-                  </Col>
-                </Row>
-              ),
-            },
-            {
               key: 'runtime',
               label: '执行与运行',
-              className: 'mendora-settings-pane',
+              className: 'niuma-settings-pane',
               children: (
                 <Space direction="vertical" size={16} style={{ width: '100%' }}>
                   <Typography.Title level={5} style={{ marginTop: 0 }}>
@@ -977,11 +925,6 @@ export function SystemSettingsPage() {
                       </Form.Item>
                     </Col>
                     <Col xs={24} sm={12} lg={6}>
-                      <Form.Item name={['sandbox', 'workspace_quota_mb']} label="工作区配额 (MB)">
-                        <InputNumber min={256} max={51200} step={256} style={{ width: '100%' }} />
-                      </Form.Item>
-                    </Col>
-                    <Col xs={24} sm={12} lg={6}>
                       <Form.Item name={['sandbox', 'bash_default_timeout_sec']} label="命令默认超时 (秒)">
                         <InputNumber min={10} max={600} style={{ width: '100%' }} />
                       </Form.Item>
@@ -992,7 +935,11 @@ export function SystemSettingsPage() {
                       </Form.Item>
                     </Col>
                     <Col xs={24} sm={12} lg={6}>
-                      <Form.Item name={['sandbox', 'container_keep_days_on_close']} label="关闭后保留天数">
+                      <Form.Item
+                        name={['sandbox', 'container_keep_days_on_close']}
+                        label="工单关闭后代码快照保留天数"
+                        extra="工单关闭超过该天数后，自动清理其代码快照与工作树。"
+                      >
                         <InputNumber min={1} max={90} style={{ width: '100%' }} />
                       </Form.Item>
                     </Col>
@@ -1041,23 +988,26 @@ export function SystemSettingsPage() {
                       </Form.Item>
                     </Col>
                     <Col xs={24} sm={12} md={8}>
-                      <Form.Item name={['harness', 'max_inline_output_kb']} label="工具输出内联上限 (KB)">
-                        <InputNumber min={8} max={128} style={{ width: '100%' }} />
+                      <Form.Item
+                        name={['harness', 'max_inline_output_kb']}
+                        label="工具输出内联上限 (KB)"
+                        extra="超出后完整输出转存到工作区，正文只保留首尾摘要。"
+                      >
+                        <InputNumber min={4} max={128} style={{ width: '100%' }} />
                       </Form.Item>
                     </Col>
                     <Col xs={24} sm={12} md={8}>
-                      <Form.Item name={['harness', 'max_inline_output_lines']} label="工具输出内联上限 (行)">
-                        <InputNumber min={100} max={5000} style={{ width: '100%' }} />
+                      <Form.Item
+                        name={['harness', 'max_inline_output_lines']}
+                        label="工具输出内联上限 (行)"
+                        extra="与 KB 上限任一超出即触发转存。"
+                      >
+                        <InputNumber min={50} max={5000} style={{ width: '100%' }} />
                       </Form.Item>
                     </Col>
                     <Col xs={24} sm={12} md={8}>
-                      <Form.Item name={['harness', 'tool_retry_max']} label="工具重试上限">
-                        <InputNumber min={0} max={5} style={{ width: '100%' }} />
-                      </Form.Item>
-                    </Col>
-                    <Col xs={24} sm={12} md={8}>
-                      <Form.Item name={['harness', 'llm_retry_max']} label="模型重试上限">
-                        <InputNumber min={0} max={10} style={{ width: '100%' }} />
+                      <Form.Item name={['harness', 'llm_retry_max']} label="模型重试上限" extra="单次调用失败后的最大尝试次数。">
+                        <InputNumber min={1} max={10} style={{ width: '100%' }} />
                       </Form.Item>
                     </Col>
                     <Col xs={24} sm={12} md={8}>
@@ -1072,7 +1022,7 @@ export function SystemSettingsPage() {
             {
               key: 'access',
               label: '接入与通知',
-              className: 'mendora-settings-pane',
+              className: 'niuma-settings-pane',
               children: (
                 <Space direction="vertical" size={12} style={{ width: '100%' }}>
                   <Typography.Title level={5} style={{ marginTop: 0 }}>
@@ -1087,16 +1037,6 @@ export function SystemSettingsPage() {
                   <Col xs={24} sm={12} md={8}>
                     <Form.Item name={['channel', 'mention_immediate_pull_timeout_sec']} label="@ 触发拉取超时 (秒)">
                       <InputNumber min={1} max={10} style={{ width: '100%' }} />
-                    </Form.Item>
-                  </Col>
-                  <Col xs={24} sm={12} md={8}>
-                    <Form.Item name={['channel', 'unattributed_retention_days']} label="未归属消息保留天数">
-                      <InputNumber min={1} max={365} style={{ width: '100%' }} />
-                    </Form.Item>
-                  </Col>
-                  <Col xs={24} sm={12} md={8}>
-                    <Form.Item name={['channel', 'bot_disconnect_alert_minutes']} label="机器人断连告警阈值 (分钟)">
-                      <InputNumber min={1} max={60} style={{ width: '100%' }} />
                     </Form.Item>
                   </Col>
                   <Col xs={24} sm={12} md={8}>
@@ -1123,7 +1063,7 @@ export function SystemSettingsPage() {
                     <Form.Item
                       name={['channel', 'dws_config_dir']}
                       label="dws 助理账号配置目录"
-                      extra="留空默认使用 <data_dir>/dws；也可通过环境变量 MENDORA_DWS_CONFIG_DIR 指定。"
+                      extra="留空默认使用 <data_dir>/dws；也可通过环境变量 NIUMA_DWS_CONFIG_DIR 指定。Web 保存后以保存值为准，环境变量仅在此前未通过 Web 保存时生效。"
                     >
                       <Input placeholder="./data/dws" allowClear />
                     </Form.Item>
@@ -1156,7 +1096,7 @@ export function SystemSettingsPage() {
                     </Col>
                     <Col xs={24} sm={12} md={8}>
                       <Form.Item name={['notify', 'smtp_from']} label="发件人地址">
-                        <Input placeholder="mendora@corp.com" />
+                        <Input placeholder="niuma@corp.com" />
                       </Form.Item>
                     </Col>
                     <Col xs={24} sm={12} md={8}>
@@ -1165,12 +1105,16 @@ export function SystemSettingsPage() {
                       </Form.Item>
                     </Col>
                     <Col xs={24} sm={12} md={8}>
-                      <Form.Item name={['notify', 'default_tech_assist_timeout_minutes']} label="技术协助默认超时 (分钟)">
+                      <Form.Item
+                        name={['notify', 'default_tech_assist_timeout_minutes']}
+                        label="新建项目默认：技术协助超时 (分钟)"
+                        extra="仅创建项目时作为初始值，已有项目在项目设置里各自维护。"
+                      >
                         <InputNumber min={5} max={480} style={{ width: '100%' }} />
                       </Form.Item>
                     </Col>
                     <Col xs={24} md={12}>
-                      <Form.Item name={['notify', 'default_tech_assist_on_timeout']} label="技术协助超时策略">
+                      <Form.Item name={['notify', 'default_tech_assist_on_timeout']} label="新建项目默认：技术协助超时策略">
                         <Select
                           options={[
                             { value: 'remind_only', label: '仅发送催办提醒（推荐）' },

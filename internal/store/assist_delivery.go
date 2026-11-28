@@ -11,7 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"mendora/internal/domain"
+	"niuma/internal/domain"
 )
 
 func (m *MemoryStore) EnqueueAssistDeliveries(_ context.Context, items []domain.AssistDelivery) error {

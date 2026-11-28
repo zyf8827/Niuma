@@ -201,7 +201,7 @@ Webhook 中的 access_token、加签密钥和 SMTP 密码均按凭证处理；�
 
 ### E. 按原单进行知识复盘
 
-**接线。** 保留 `internal/api/curator_wiring.go:CurateClosedTicket` 的单工单过滤。新建按原单工作的 `ProcessRecurringTicketReview`，与普通 curator 共享项目开关、模型解析、用量归属、AgentRun 和 KB 服务。由 `cmd/mendora/main.go` 在现有 scheduler 注册。复盘输入变化时入库，从入库到开始工作不依赖一次性 goroutine。副本关闭时，有有效边就把处置反馈交给原单；无有效边的旧 duplicate 仍跳过。对已有复盘任务的原单，普通关单触发与重复复盘合并，防止同一来源同时走两套写知识流程。已认领的普通提炼和新复盘可能同时在途；同项目同路径的所有自动写入者均须用第 4 步的条件写，包括普通 CurateTicket 对同一条目的更新。
+**接线。** 保留 `internal/api/curator_wiring.go:CurateClosedTicket` 的单工单过滤。新建按原单工作的 `ProcessRecurringTicketReview`，与普通 curator 共享项目开关、模型解析、用量归属、AgentRun 和 KB 服务。由 `cmd/niuma/main.go` 在现有 scheduler 注册。复盘输入变化时入库，从入库到开始工作不依赖一次性 goroutine。副本关闭时，有有效边就把处置反馈交给原单；无有效边的旧 duplicate 仍跳过。对已有复盘任务的原单，普通关单触发与重复复盘合并，防止同一来源同时走两套写知识流程。已认领的普通提炼和新复盘可能同时在途；同项目同路径的所有自动写入者均须用第 4 步的条件写，包括普通 CurateTicket 对同一条目的更新。
 
 | 持久化对象（新增） | 必要字段与约束 |
 | --- | --- |
@@ -251,4 +251,4 @@ Webhook 中的 access_token、加签密钥和 SMTP 密码均按凭证处理；�
 | `ticketagent/history_test.go`、`ticketagent/agent_test.go`、Store 双实现 | 精确错误码高于常见词、词序变化能命中；前 K 在完整排序后截取；版本矛盾、跨项目、自指、并发成链、仅旧结论均不能建边。双向查询、改指、重放、原单重开可复核。 |
 | `api/curator_wiring_test.go`、`curator/curator_test.go`、`builtin/kb_test.go` | 首次重复触发已提炼过的原单；无新事实无 Git 改动；仅有建议不记为有效；Git 后 DB 前中断可恢复；并发人工改文不丢；原单改判时 QA 与工单 Agent 均不能继续自动引用，复核后可恢复。 |
 
-交付检查从仓库根运行 `go build ./...`、`go vet ./...`、`go test -race ./...` 和 `(cd web && pnpm exec tsc -b)`。对每个新增事务编写两种 Store 共用的契约用例；在专用、带 pgvector 的 PostgreSQL 设置 `MENDORA_TEST_DATABASE_URL`，验证从现有迁移升级、重复启动、并发冲突及失败回滚。通知使用本地 HTTP/SMTP 替身、知识库用临时 Git 仓库、模型用脚本化 Provider。最后用登录技术页和未登录签名页走完“提问 → 补充 → 协助 → 复用 → 原单复盘”与“人工接管 → 旧运行失效”两条路径。各批实现后再同步 `docs/agents/API与Web.md`、`工单与业务Agent.md`、`知识库与私有记忆.md` 和 `项目现状与边界.md` 对应现状。
+交付检查从仓库根运行 `go build ./...`、`go vet ./...`、`go test -race ./...` 和 `(cd web && pnpm exec tsc -b)`。对每个新增事务编写两种 Store 共用的契约用例；在专用、带 pgvector 的 PostgreSQL 设置 `NIUMA_TEST_DATABASE_URL`，验证从现有迁移升级、重复启动、并发冲突及失败回滚。通知使用本地 HTTP/SMTP 替身、知识库用临时 Git 仓库、模型用脚本化 Provider。最后用登录技术页和未登录签名页走完“提问 → 补充 → 协助 → 复用 → 原单复盘”与“人工接管 → 旧运行失效”两条路径。各批实现后再同步 `docs/agents/API与Web.md`、`工单与业务Agent.md`、`知识库与私有记忆.md` 和 `项目现状与边界.md` 对应现状。

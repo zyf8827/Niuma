@@ -10,9 +10,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"mendora/internal/domain"
-	"mendora/internal/harness/tool"
-	"mendora/internal/store"
+	"niuma/internal/domain"
+	"niuma/internal/harness/tool"
+	"niuma/internal/store"
 )
 
 type historyHit struct {
@@ -44,7 +44,7 @@ func (failListStore) ListTickets(context.Context, store.TicketFilter) ([]*domain
 type errListStore struct{ store.Store }
 
 func (errListStore) ListTickets(context.Context, store.TicketFilter) ([]*domain.Ticket, error) {
-	return nil, errors.New("dial postgres://user:SECRET_DSN@db/mendora")
+	return nil, errors.New("dial postgres://user:SECRET_DSN@db/niuma")
 }
 
 func TestTicketSearch_RejectsEmptyQuery(t *testing.T) {

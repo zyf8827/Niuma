@@ -129,7 +129,7 @@ function TargetRow({ fieldName, onRemove }: { fieldName: number; onRemove: () =>
   return (
     <div
       style={{
-        border: '1px solid var(--mendora-border, #f0f0f0)',
+        border: '1px solid var(--niuma-border, #f0f0f0)',
         borderRadius: 8,
         padding: '12px 12px 0',
         marginBottom: 12,

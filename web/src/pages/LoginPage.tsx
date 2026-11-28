@@ -3,7 +3,7 @@ import { Alert, Button, Card, Form, Input, Radio, Typography } from 'antd';
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api/client';
-import { MendoraLogo } from '../components/MendoraLogo';
+import { NiuMaLogo } from '../components/NiuMaLogo';
 import type { AuthSource, User } from '../types/domain';
 
 export function LoginPage({ onSuccess }: { onSuccess: (u: User) => void }) {
@@ -25,21 +25,21 @@ export function LoginPage({ onSuccess }: { onSuccess: (u: User) => void }) {
   };
 
   return (
-    <div className="mendora-hero-bg">
+    <div className="niuma-hero-bg">
       <Card
         style={{
           width: '100%',
           maxWidth: 400,
           borderRadius: 16,
-          border: '1px solid var(--mendora-border)',
+          border: '1px solid var(--niuma-border)',
           boxShadow: '0 12px 32px rgba(15, 23, 42, 0.08)',
         }}
       >
         <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 14 }}>
-          <MendoraLogo size={46} />
+          <NiuMaLogo size={46} />
         </div>
-        <Typography.Title level={3} style={{ marginTop: 0, marginBottom: 4, textAlign: 'center', letterSpacing: '-0.02em' }}>
-          Mendora 控制台
+        <Typography.Title level={3} className="niuma-login-title">
+          <span className="niuma-wordmark">牛馬</span>
         </Typography.Title>
         <Typography.Paragraph type="secondary" style={{ textAlign: 'center', marginBottom: 24, fontSize: 13 }}>
           多智能体研发支持与工单排查工作台

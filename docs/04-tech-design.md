@@ -27,8 +27,8 @@
 ## 2. 工程结构
 
 ```text
-mendora/
-├── cmd/mendora/                 # main：server / worker / migrate / admin 子命令
+niuma/
+├── cmd/niuma/                   # main：server / worker / migrate / admin 子命令
 ├── internal/
 │   ├── app/                     # 依赖装配、生命周期
 │   ├── config/
@@ -73,7 +73,7 @@ mendora/
 │   │   ├── requirements.txt
 │   │   ├── build-image.sh       # 支持 amd64/arm64、代理、tar.gz 离线导出
 │   │   └── README.md
-│   └── mendora.example.yaml
+│   └── niuma.example.yaml
 ├── eval/                        # 评测集与回放工具
 └── docs/
 ```
@@ -218,7 +218,7 @@ stateDiagram-v2
 平台**运行时不拉取镜像**（适配私有化内网），通过 `deploy/sandbox/build-image.sh` 在可联网构建机上预先构建（支持 `amd64` / `arm64` 及国内清华 TUNA PyPI 镜像），再用 `docker save | gzip` 导出并 `docker load` 到运行主机。
 
 ```text
-基础镜像：python:3.12-slim（默认标签 mendora-agent-runtime:3.12，系统与 Project 可覆写）
+基础镜像：python:3.12-slim（默认标签 niuma-agent-runtime:3.12，系统与 Project 可覆写）
 运行身份：非 root 10001:10001（agent），工作目录 /workspace，只读根文件系统，/tmp 为 tmpfs
 预装工具与依赖（全量离线可用）：
   - 压缩包与文件：zip / unzip / p7zip-full / unrar-free / gzip / bzip2 / xz-utils / zstd / file / libmagic1
@@ -239,7 +239,7 @@ stateDiagram-v2
   /readonly/external/<name>      只读  ← 其余所有需 Agent 读取的外部文件统一挂载于此
 网络：none（默认完全断网；绝不依赖运行时联网装包）
 资源：2 CPU、4GB 内存、pids 512（可按 project 配）
-命名：mendora-<project>-<ticket>
+命名：niuma-<project>-<ticket>
 ```
 
 ### 4.2 运行方式与环境自检
@@ -251,7 +251,7 @@ stateDiagram-v2
 
 ### 4.3 安全说明
 
-- mendora 需要 Docker socket 权限，相当于主机 root 权限。缓解：mendora 用独立系统用户运行；只允许创建带固定安全参数的容器（代码里写死，不接受 Agent 参数）；后续可换成 rootless Docker 或 gVisor（`runsc`）运行时，不改上层接口。
+- niuma 需要 Docker socket 权限，相当于主机 root 权限。缓解：niuma 用独立系统用户运行；只允许创建带固定安全参数的容器（代码里写死，不接受 Agent 参数）；后续可换成 rootless Docker 或 gVisor（`runsc`）运行时，不改上层接口。
 - 压缩包解压也在沙箱容器（一次性容器）里完成，限制总大小、文件数、压缩比、路径穿越。
 
 ## 5. LLM 网关
@@ -433,15 +433,15 @@ type KnowledgeSource interface {
 
 ### 8.5 知识库 Git 与回滚
 
-- 每 project 一个本地 Git 仓库（`/data/mendora/kb/<KEY>`），总结 Agent 与 Web 编辑都通过知识服务写入，服务内串行提交。
+- 每 project 一个本地 Git 仓库（`/data/niuma/kb/<KEY>`），总结 Agent 与 Web 编辑都通过知识服务写入，服务内串行提交。
 - 回滚 = 对指定提交做 `git revert`，并写一条 `kb_changes(op=rollback)`；索引随之增量更新。
 - 可选：配置远程仓库定期 push 备份。
 
 ## 9. 代码库服务
 
-- 镜像：`git clone --mirror` 到 `/data/mendora/repos/<KEY>/<repo>.git`，river 周期任务每 10 分钟 `git fetch --prune`。
+- 镜像：`git clone --mirror` 到 `/data/niuma/repos/<KEY>/<repo>.git`，river 周期任务每 10 分钟 `git fetch --prune`。
 - 建单快照：读取各仓库 `prod_branch` 的当前 commit 写入 `ticket_repo_snapshots`（建单前先做一次快速 fetch，最多等 5 秒）。
-- 工作树：工单 Agent 首次运行时 `git worktree add --detach /data/mendora/worktrees/<ticket>/<repo> <sha>`，只读挂载进容器；工单归档时删除。
+- 工作树：工单 Agent 首次运行时 `git worktree add --detach /data/niuma/worktrees/<ticket>/<repo> <sha>`，只读挂载进容器；工单归档时删除。
 - 仓库导览：worktree 根目录存在 `AGENTS.md`（或配置的文件）时，摘要放进工单 Agent 常驻上下文。
 - 代码检索：一期纯 rg + 读文件 + git log/blame/show；规模变大后再考虑 ctags / tree-sitter 符号索引。
 
@@ -520,26 +520,26 @@ services:
   postgres:
     image: pgvector/pgvector:pg16
     volumes: [pgdata:/var/lib/postgresql/data]
-    environment: {POSTGRES_DB: mendora, POSTGRES_USER: mendora, POSTGRES_PASSWORD: ${PG_PASSWORD}}
-  mendora:
-    image: mendora:latest
+    environment: {POSTGRES_DB: niuma, POSTGRES_USER: niuma, POSTGRES_PASSWORD: ${PG_PASSWORD}}
+  niuma:
+    image: niuma:latest
     depends_on: [postgres]
     ports: ["8080:8080"]
     volumes:
-      - /data/mendora:/data/mendora
+      - /data/niuma:/data/niuma
       - /var/run/docker.sock:/var/run/docker.sock   # 管理沙箱（见 §4.3 安全说明）
     environment:
-      MENDORA_DATABASE_URL: postgres://mendora:${PG_PASSWORD}@postgres:5432/mendora
-      MENDORA_MASTER_KEY_FILE: /run/secrets/master_key
+      NIUMA_DATABASE_URL: postgres://niuma:${PG_PASSWORD}@postgres:5432/niuma
+      NIUMA_MASTER_KEY_FILE: /run/secrets/master_key
 volumes: {pgdata: {}}
 ```
 
-> 注意：沙箱容器挂载的是**主机路径**，所以 mendora 容器内外的数据目录要用同一路径（`/data/mendora`）。
+> 注意：沙箱容器挂载的是**主机路径**，所以 niuma 容器内外的数据目录要用同一路径（`/data/niuma`）。
 
 ### 15.2 数据目录
 
 ```text
-/data/mendora/
+/data/niuma/
 ├── files/<KEY>/<sha2>/<sha256>         # 附件
 ├── derived/<KEY>/<sha256>/...          # 派生物
 ├── repos/<KEY>/<repo>.git              # 仓库镜像

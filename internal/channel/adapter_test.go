@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"mendora/internal/domain"
+	"niuma/internal/domain"
 )
 
 func TestOutboundGuard(t *testing.T) {

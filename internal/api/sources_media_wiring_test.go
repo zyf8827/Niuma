@@ -11,13 +11,13 @@ import (
 	"strings"
 	"testing"
 
-	"mendora/internal/auth"
-	"mendora/internal/config"
-	"mendora/internal/domain"
-	"mendora/internal/harness/llm"
-	"mendora/internal/knowledge/builtin"
-	"mendora/internal/knowledge/sources"
-	"mendora/internal/store"
+	"niuma/internal/auth"
+	"niuma/internal/config"
+	"niuma/internal/domain"
+	"niuma/internal/harness/llm"
+	"niuma/internal/knowledge/builtin"
+	"niuma/internal/knowledge/sources"
+	"niuma/internal/store"
 )
 
 func TestSourcesMediaAndUpdateSummaryWiring(t *testing.T) {

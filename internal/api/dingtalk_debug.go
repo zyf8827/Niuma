@@ -7,8 +7,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"mendora/internal/channel/dingtalk"
-	"mendora/internal/store"
+	"niuma/internal/channel/dingtalk"
+	"niuma/internal/store"
 )
 
 const dingTalkDebugTextMax = 4000

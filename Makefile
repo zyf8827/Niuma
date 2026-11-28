@@ -16,10 +16,10 @@ build-web:
 	cd web && pnpm build
 
 build: build-web
-	$(GO) build -tags embedweb -o bin/mendora ./cmd/mendora
+	$(GO) build -tags embedweb -o bin/niuma ./cmd/niuma
 
 test:
 	$(GO) test -v -race ./...
 
 sandbox-image:
-	docker build -t mendora-agent-runtime:3.12 deploy/sandbox
+	docker build -t niuma-agent-runtime:3.12 deploy/sandbox

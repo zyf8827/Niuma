@@ -101,7 +101,7 @@ export function DingTalkMessageDebug({
       styles={{ body: { display: 'flex', flexDirection: 'column', overflow: 'hidden', paddingTop: 12 } }}
     >
       <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
-        这里是本进程最近收到的机器人消息（HTTP 回调和 Stream），最多 200 条。原始报文里的 sessionWebhook 和 token 已脱敏。重启后清空，不含 dws 轮询。
+        这里是本进程最近收到的机器人消息（HTTP 回调和 Stream），每类来源最多保留 200 条（未配置机器人的项目会一并显示未路由消息）。原始报文里的 sessionWebhook 和 token 已脱敏。重启后清空，不含 dws 轮询。
       </Typography.Paragraph>
       <Space wrap style={{ marginBottom: 8 }}>
         <Input.Search
@@ -128,7 +128,7 @@ export function DingTalkMessageDebug({
             minWidth: 0,
             maxHeight: '100%',
             overflow: 'auto',
-            border: '1px solid var(--mendora-border)',
+            border: '1px solid var(--niuma-border)',
             borderRadius: 8,
           }}
         >
@@ -145,8 +145,8 @@ export function DingTalkMessageDebug({
                   width: '100%',
                   textAlign: 'left',
                   border: 'none',
-                  borderBottom: '1px solid var(--mendora-border)',
-                  background: m.id === selectedId ? 'var(--mendora-surface-subtle)' : 'transparent',
+                  borderBottom: '1px solid var(--niuma-border)',
+                  background: m.id === selectedId ? 'var(--niuma-surface-subtle)' : 'transparent',
                   padding: '8px 10px',
                   cursor: 'pointer',
                 }}
@@ -236,8 +236,8 @@ function DebugDetail({ item, onCopy }: { item: DingTalkDebugEntry; onCopy: () =>
           lineHeight: 1.5,
           whiteSpace: 'pre-wrap',
           wordBreak: 'break-word',
-          background: 'var(--mendora-surface-subtle)',
-          border: '1px solid var(--mendora-border)',
+          background: 'var(--niuma-surface-subtle)',
+          border: '1px solid var(--niuma-border)',
           borderRadius: 8,
         }}
       >

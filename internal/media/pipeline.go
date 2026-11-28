@@ -12,8 +12,7 @@ import (
 	"strings"
 	"sync"
 
-	"mendora/internal/config"
-	"mendora/internal/harness/llm"
+	"niuma/internal/harness/llm"
 )
 
 type AudioSegmentPlan struct {
@@ -29,14 +28,15 @@ type AudioPlan struct {
 	Segments         []AudioSegmentPlan
 }
 
-// PlanAudioSegments enforces AudioMaxMinutes truncation and AudioSegmentSeconds chunking
-// so long recordings never exceed vLLM / OpenAI ASR single-request limits.
-func PlanAudioSegments(totalDurationSec int, cfg config.MediaConfig) AudioPlan {
-	maxMin := cfg.AudioMaxMinutes
+// PlanAudioSegments enforces a max-minutes truncation and segment-seconds chunking
+// so long recordings never exceed vLLM / OpenAI ASR single-request limits. Zero values
+// fall back to 10 minutes and 180 seconds.
+func PlanAudioSegments(totalDurationSec, maxMinutes, segmentSeconds int) AudioPlan {
+	maxMin := maxMinutes
 	if maxMin <= 0 {
 		maxMin = 10
 	}
-	segSec := cfg.AudioSegmentSeconds
+	segSec := segmentSeconds
 	if segSec <= 0 {
 		segSec = 180
 	}
@@ -67,17 +67,18 @@ func PlanAudioSegments(totalDurationSec int, cfg config.MediaConfig) AudioPlan {
 }
 
 // BuildSceneKeyframeArgs builds ffmpeg args combining scene-change detection with a guaranteed fallback interval
-// so fleeting mobile UI error toasts are captured without blowing up frame counts.
-func BuildSceneKeyframeArgs(videoPath, outPattern string, cfg config.MediaConfig) []string {
-	scene := cfg.VideoSceneThreshold
+// so fleeting mobile UI error toasts are captured without blowing up frame counts. Zero values
+// fall back to a 0.15 scene threshold, a 2 second interval and 16 frames.
+func BuildSceneKeyframeArgs(videoPath, outPattern string, sceneThreshold float64, fallbackIntervalSec, maxKeyframes int) []string {
+	scene := sceneThreshold
 	if scene <= 0 {
 		scene = 0.15
 	}
-	interval := cfg.VideoFallbackIntervalSec
+	interval := fallbackIntervalSec
 	if interval <= 0 {
 		interval = 2
 	}
-	maxFrames := cfg.VideoMaxKeyframes
+	maxFrames := maxKeyframes
 	if maxFrames <= 0 {
 		maxFrames = 16
 	}
@@ -124,11 +125,11 @@ type ASRClient interface {
 	TranscribeAudio(ctx context.Context, profileName, filename string, audioBytes []byte, language string) (*llm.Transcript, error)
 }
 
-// TranscribeLongAudio trims audio to cfg.AudioMaxMinutes, slices into cfg.AudioSegmentSeconds WAV chunks via ffmpeg,
+// TranscribeLongAudio trims audio to maxMinutes, slices into segmentSeconds WAV chunks via ffmpeg,
 // sends each chunk to the configured OpenAI/vLLM ASR endpoint, and stitches timestamped output.
-func TranscribeLongAudio(ctx context.Context, asr ASRClient, profileName, audioPath string, totalDurationSec int, language string, cfg config.MediaConfig) (string, error) {
-	plan := PlanAudioSegments(totalDurationSec, cfg)
-	tmpDir, err := os.MkdirTemp("", "mendora-asr-*")
+func TranscribeLongAudio(ctx context.Context, asr ASRClient, profileName, audioPath string, totalDurationSec int, language string, maxMinutes, segmentSeconds int) (string, error) {
+	plan := PlanAudioSegments(totalDurationSec, maxMinutes, segmentSeconds)
+	tmpDir, err := os.MkdirTemp("", "niuma-asr-*")
 	if err != nil {
 		return "", err
 	}
@@ -136,7 +137,7 @@ func TranscribeLongAudio(ctx context.Context, asr ASRClient, profileName, audioP
 
 	var out strings.Builder
 	if plan.Truncated {
-		fmt.Fprintf(&out, "[音频总长 %s，已按系统配置自动截断并仅转写前 %d 分钟]\n", formatMMSS(plan.TotalDurationSec), cfg.AudioMaxMinutes)
+		fmt.Fprintf(&out, "[音频总长 %s，已自动截断并仅转写前 %d 分钟]\n", formatMMSS(plan.TotalDurationSec), maxMinutes)
 	}
 	for _, seg := range plan.Segments {
 		chunkPath := filepath.Join(tmpDir, fmt.Sprintf("seg_%03d.wav", seg.Index))

@@ -18,24 +18,24 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
-	"mendora/internal/agents/curator"
-	"mendora/internal/agents/kbmigrator"
-	"mendora/internal/auth"
-	"mendora/internal/channel/dingtalk"
-	"mendora/internal/config"
-	"mendora/internal/domain"
-	"mendora/internal/harness/llm"
-	"mendora/internal/harness/memory"
-	"mendora/internal/harness/sandbox"
-	"mendora/internal/harness/tool"
-	"mendora/internal/harness/tools"
-	"mendora/internal/knowledge/builtin"
-	"mendora/internal/media"
-	"mendora/internal/notify"
-	"mendora/internal/repo"
-	"mendora/internal/store"
-	"mendora/internal/ticket"
-	"mendora/web"
+	"niuma/internal/agents/curator"
+	"niuma/internal/agents/kbmigrator"
+	"niuma/internal/auth"
+	"niuma/internal/channel/dingtalk"
+	"niuma/internal/config"
+	"niuma/internal/domain"
+	"niuma/internal/harness/llm"
+	"niuma/internal/harness/memory"
+	"niuma/internal/harness/sandbox"
+	"niuma/internal/harness/tool"
+	"niuma/internal/harness/tools"
+	"niuma/internal/knowledge/builtin"
+	"niuma/internal/media"
+	"niuma/internal/notify"
+	"niuma/internal/repo"
+	"niuma/internal/store"
+	"niuma/internal/ticket"
+	"niuma/web"
 )
 
 type ScheduleLookup interface {
@@ -415,13 +415,23 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().UTC()
+	// New projects inherit the system-level tech-assist defaults instead of hardcoded values.
+	agentCfg := domain.DefaultProjectAgentConfig()
+	s.cfgMu.RLock()
+	if n := s.cfg.Notify.DefaultTechAssistTimeoutMinutes; n > 0 {
+		agentCfg.NotifyPolicy.TechAssistTimeoutMinutes = n
+	}
+	if mode := strings.TrimSpace(s.cfg.Notify.DefaultTechAssistOnTimeout); mode != "" {
+		agentCfg.NotifyPolicy.TechAssistOnTimeout = mode
+	}
+	s.cfgMu.RUnlock()
 	p := &domain.Project{
 		ID:          domain.NewID("prj"),
 		Key:         strings.ToUpper(strings.TrimSpace(body.Key)),
 		Name:        strings.TrimSpace(body.Name),
 		Description: body.Description,
 		ProfileMD:   body.ProfileMD,
-		AgentConfig: domain.DefaultProjectAgentConfig(),
+		AgentConfig: agentCfg,
 		Status:      "active",
 		CreatedAt:   now,
 		UpdatedAt:   now,
@@ -1403,7 +1413,6 @@ func (s *Server) handleUpdateSystemConfig(w http.ResponseWriter, r *http.Request
 	var body struct {
 		Server    *publicServerConfig       `json:"server"`
 		LLM       *llmConfigUpdateInput     `json:"llm"`
-		Media     *config.MediaConfig       `json:"media"`
 		Sandbox   *config.SandboxConfig     `json:"sandbox"`
 		Channel   *channelConfigUpdateInput `json:"channel"`
 		Harness   *config.HarnessConfig     `json:"harness"`
@@ -1474,9 +1483,6 @@ func (s *Server) handleUpdateSystemConfig(w http.ResponseWriter, r *http.Request
 	if body.Server != nil {
 		s.cfg.Server.PublicBaseURL = publicBase
 	}
-	if body.Media != nil {
-		s.cfg.Media = *body.Media
-	}
 	if body.Sandbox != nil {
 		s.cfg.Sandbox = *body.Sandbox
 	}
@@ -1531,7 +1537,6 @@ func (s *Server) handleResetSystemConfig(w http.ResponseWriter, _ *http.Request)
 	s.cfgMu.Lock()
 	embeddingChanged := !sameEmbedding(s.cfg.LLM, def.LLM)
 	s.cfg.LLM = def.LLM
-	s.cfg.Media = def.Media
 	s.cfg.Sandbox = def.Sandbox
 	def.Channel.DingTalkOpenAPIBase = s.cfg.Channel.DingTalkOpenAPIBase
 	s.cfg.Channel = def.Channel
@@ -1566,7 +1571,6 @@ func (s *Server) systemConfigBody(embeddingChanged bool) map[string]any {
 			DefaultPublicBaseURL: config.DefaultPublicBaseURL(s.cfg.Server.Addr),
 		},
 		"llm":               s.cfg.LLM.Sanitized(),
-		"media":             s.cfg.Media,
 		"sandbox":           s.cfg.Sandbox,
 		"channel":           ch,
 		"harness":           s.cfg.Harness,
@@ -1833,6 +1837,7 @@ func (s *Server) handleKBImport(w http.ResponseWriter, r *http.Request) {
 
 	s.cfgMu.RLock()
 	sbxCfg := s.cfg.Sandbox
+	harnessCfg := s.cfg.Harness
 	s.cfgMu.RUnlock()
 
 	gateway := s.llmGateway(llmCfg)
@@ -1879,7 +1884,7 @@ func (s *Server) handleKBImport(w http.ResponseWriter, r *http.Request) {
 					}
 				}()
 				bridge := tools.NewFSBridge(mounts, containerName, s.sandbox)
-				applyBashLimits(bridge, sbxCfg)
+				applyBashLimits(bridge, sbxCfg, harnessCfg)
 				extraTools = tools.StandardToolset(bridge)
 				workspaceMode = true
 			} else {

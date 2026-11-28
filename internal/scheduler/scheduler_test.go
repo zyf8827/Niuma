@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"mendora/internal/domain"
-	"mendora/internal/store"
+	"niuma/internal/domain"
+	"niuma/internal/store"
 )
 
 func TestAutoCloseAnswered(t *testing.T) {

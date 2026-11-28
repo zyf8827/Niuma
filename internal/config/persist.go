@@ -10,15 +10,15 @@ import (
 )
 
 // runtimeOverrides holds the subset of Config editable via the admin Web UI.
-// Database URL, DataDir, Addr, LDAP, and SessionSecret remain controlled by startup config/env.
+// Database URL, DataDir, Addr, and SessionSecret remain controlled by startup config/env.
 type runtimeOverrides struct {
-	PublicBaseURL string          `yaml:"public_base_url,omitempty"`
-	LLM           *LLMConfig      `yaml:"llm,omitempty"`
-	Media         *MediaConfig    `yaml:"media,omitempty"`
-	Sandbox       *SandboxConfig  `yaml:"sandbox,omitempty"`
-	Channel       *ChannelConfig  `yaml:"channel,omitempty"`
-	Harness       *HarnessConfig  `yaml:"harness,omitempty"`
-	Notify        *NotifyConfig   `yaml:"notify,omitempty"`
+	PublicBaseURL string           `yaml:"public_base_url,omitempty"`
+	LDAP          *LDAPConfig      `yaml:"ldap,omitempty"`
+	LLM           *LLMConfig       `yaml:"llm,omitempty"`
+	Sandbox       *SandboxConfig   `yaml:"sandbox,omitempty"`
+	Channel       *ChannelConfig   `yaml:"channel,omitempty"`
+	Harness       *HarnessConfig   `yaml:"harness,omitempty"`
+	Notify        *NotifyConfig    `yaml:"notify,omitempty"`
 	Retention     *RetentionConfig `yaml:"retention,omitempty"`
 }
 
@@ -31,8 +31,8 @@ func RuntimeConfigPath(dataDir string) string {
 	return filepath.Join(dir, "system_config.yaml")
 }
 
-// SaveRuntimeConfig atomically persists UI-editable system settings (including provider keys
-// and channel/SMTP secrets) under DataDir with 0600 permissions.
+// SaveRuntimeConfig atomically persists UI-editable system settings (including provider keys,
+// channel/SMTP secrets, and the LDAP bind password) under DataDir with 0600 permissions.
 func SaveRuntimeConfig(dataDir string, cfg *Config) error {
 	path := RuntimeConfigPath(dataDir)
 	if path == "" || cfg == nil {
@@ -41,8 +41,8 @@ func SaveRuntimeConfig(dataDir string, cfg *Config) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("create runtime config dir: %w", err)
 	}
+	ldapCopy := cfg.LDAP
 	llmCopy := cfg.LLM
-	mediaCopy := cfg.Media
 	sbxCopy := cfg.Sandbox
 	chCopy := cfg.Channel
 	harnessCopy := cfg.Harness
@@ -50,8 +50,8 @@ func SaveRuntimeConfig(dataDir string, cfg *Config) error {
 	retCopy := cfg.Retention
 	ov := runtimeOverrides{
 		PublicBaseURL: cfg.Server.PublicBaseURL,
+		LDAP:          &ldapCopy,
 		LLM:           &llmCopy,
-		Media:         &mediaCopy,
 		Sandbox:       &sbxCopy,
 		Channel:       &chCopy,
 		Harness:       &harnessCopy,
@@ -111,9 +111,6 @@ func ApplyRuntimeConfig(dataDir string, cfg *Config) error {
 		}
 		cfg.LLM = llmCfg
 	}
-	if ov.Media != nil {
-		cfg.Media = *ov.Media
-	}
 	if ov.Sandbox != nil {
 		cfg.Sandbox = *ov.Sandbox
 	}
@@ -130,6 +127,15 @@ func ApplyRuntimeConfig(dataDir string, cfg *Config) error {
 	}
 	if ov.Retention != nil {
 		cfg.Retention = *ov.Retention
+	}
+	// The LDAP section replaces the startup one as a whole. It is applied last so that an
+	// invalid entry leaves the other sections in place and the caller keeps the YAML/env
+	// LDAP settings.
+	if ov.LDAP != nil {
+		if err := ov.LDAP.Validate(); err != nil {
+			return fmt.Errorf("persisted ldap config: %w", err)
+		}
+		cfg.LDAP = *ov.LDAP
 	}
 	return nil
 }

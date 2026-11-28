@@ -3,20 +3,20 @@ services:
     image: pgvector/pgvector:pg16
     restart: unless-stopped
     environment:
-      POSTGRES_DB: mendora
-      POSTGRES_USER: mendora
-      POSTGRES_PASSWORD: ${PG_PASSWORD:-mendora_dev_pass}
+      POSTGRES_DB: niuma
+      POSTGRES_USER: niuma
+      POSTGRES_PASSWORD: ${PG_PASSWORD:-niuma_dev_pass}
     ports:
       - "15487:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U mendora -d mendora"]
+      test: ["CMD-SHELL", "pg_isready -U niuma -d niuma"]
       interval: 5s
       timeout: 5s
       retries: 10
 
-  mendora:
+  niuma:
     build: ..
     restart: unless-stopped
     depends_on:
@@ -25,13 +25,13 @@ services:
     ports:
       - "18487:18487"
     volumes:
-      - /data/mendora:/data/mendora
+      - /data/niuma:/data/niuma
       - /var/run/docker.sock:/var/run/docker.sock
     environment:
-      MENDORA_ADDR: ":18487"
-      MENDORA_DATABASE_URL: postgres://mendora:${PG_PASSWORD:-mendora_dev_pass}@postgres:5432/mendora?sslmode=disable
-      MENDORA_DATA_DIR: /data/mendora
-      MENDORA_SANDBOX_IMAGE: mendora-agent-runtime:3.12
+      NIUMA_ADDR: ":18487"
+      NIUMA_DATABASE_URL: postgres://niuma:${PG_PASSWORD:-niuma_dev_pass}@postgres:5432/niuma?sslmode=disable
+      NIUMA_DATA_DIR: /data/niuma
+      NIUMA_SANDBOX_IMAGE: niuma-agent-runtime:3.12
 
 volumes:
   pgdata:

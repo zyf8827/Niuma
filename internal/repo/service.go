@@ -133,7 +133,7 @@ func (s *Service) Snapshot(ctx context.Context, projectKey string, cfg Config) (
 	if err != nil {
 		return "", err
 	}
-	_, err = runGit(ctx, mirror, "update-ref", "refs/mendora/snapshots/"+sha, sha)
+	_, err = runGit(ctx, mirror, "update-ref", "refs/niuma/snapshots/"+sha, sha)
 	return sha, err
 }
 

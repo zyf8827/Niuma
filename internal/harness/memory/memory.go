@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"mendora/internal/domain"
+	"niuma/internal/domain"
 )
 
 const (
@@ -116,8 +116,8 @@ func (m *Manager) ensureRepo(projectKey string) error {
 	if err := runGit(dir, "init"); err != nil {
 		return err
 	}
-	_ = runGit(dir, "config", "user.name", "Mendora Memory")
-	_ = runGit(dir, "config", "user.email", "memory@mendora.local")
+	_ = runGit(dir, "config", "user.name", "NiuMa Memory")
+	_ = runGit(dir, "config", "user.email", "memory@niuma.local")
 	return nil
 }
 

@@ -35,13 +35,13 @@ export function TicketScopeBar({ ticketId }: { ticketId: string }) {
   );
 
   return (
-    <div className="mendora-scope">
-      <div className="mendora-frame mendora-scope-inner">
-        <Button type="text" size="small" className="mendora-scope-back" icon={<ArrowLeftOutlined />} onClick={goBack}>
+    <div className="niuma-scope">
+      <div className="niuma-frame niuma-scope-inner">
+        <Button type="text" size="small" className="niuma-scope-back" icon={<ArrowLeftOutlined />} onClick={goBack}>
           返回
         </Button>
         <Breadcrumb
-          className="mendora-scope-breadcrumb"
+          className="niuma-scope-breadcrumb"
           items={
             ticket?.project_id
               ? [{ title: projectTitle }, { title: '工单' }, ...(ticket.number ? [{ title: ticket.number }] : [])]

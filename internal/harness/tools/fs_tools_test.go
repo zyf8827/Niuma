@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"mendora/internal/harness/sandbox"
-	"mendora/internal/harness/tool"
+	"niuma/internal/harness/sandbox"
+	"niuma/internal/harness/tool"
 )
 
 func TestStandardToolset_ReadWriteEditBoundaryAndRepair(t *testing.T) {

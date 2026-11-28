@@ -8,10 +8,10 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"mendora/internal/auth"
-	"mendora/internal/channel"
-	"mendora/internal/domain"
-	"mendora/internal/harness/sandbox"
+	"niuma/internal/auth"
+	"niuma/internal/channel"
+	"niuma/internal/domain"
+	"niuma/internal/harness/sandbox"
 )
 
 func (s *Server) editTicketSymptom(w http.ResponseWriter, r *http.Request) {

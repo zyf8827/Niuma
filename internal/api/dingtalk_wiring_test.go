@@ -22,14 +22,14 @@ import (
 	"testing"
 	"time"
 
-	"mendora/internal/auth"
-	"mendora/internal/channel"
-	"mendora/internal/config"
-	"mendora/internal/domain"
-	"mendora/internal/harness/llm"
-	"mendora/internal/harness/memory"
-	"mendora/internal/knowledge/builtin"
-	"mendora/internal/store"
+	"niuma/internal/auth"
+	"niuma/internal/channel"
+	"niuma/internal/config"
+	"niuma/internal/domain"
+	"niuma/internal/harness/llm"
+	"niuma/internal/harness/memory"
+	"niuma/internal/knowledge/builtin"
+	"niuma/internal/store"
 )
 
 func TestDingTalkWiring_CallbackDispatcherCorrelationSilenceAndRelay(t *testing.T) {
@@ -147,7 +147,7 @@ func TestDingTalkWiring_CallbackDispatcherCorrelationSilenceAndRelay(t *testing.
 	defer modelSrv.Close()
 
 	sysCfg := config.Default()
-	sysCfg.Server.PublicBaseURL = "https://mendora.example.com"
+	sysCfg.Server.PublicBaseURL = "https://niuma.example.com"
 	sysCfg.Storage.DataDir = t.TempDir()
 	sysCfg.LLM.DefaultModelProfile = "test"
 	sysCfg.LLM.RoleDefaultProfiles["dispatcher"] = "test"
@@ -376,7 +376,7 @@ func TestDingTalkWiring_GroupBindingColdStartAntiLoopAndFallback(t *testing.T) {
 PHASE=$(cat ` + phaseFile + `)
 case "$*" in
   "auth status --format json")
-    echo '{"authenticated":true,"user_id":"bot_staff_1","user_name":"Mendora助手"}'
+    echo '{"authenticated":true,"user_id":"bot_staff_1","user_name":"NiuMa助手"}'
     ;;
   "chat +my-groups --format json")
     echo '{"groups":[{"openConversationId":"cid_bind_1","name":"客户反馈群1","memberCount":10,"type":"group"},{"openConversationId":"cid_bind_dws","name":"客户反馈群2","memberCount":5,"type":"group"}]}'
@@ -386,11 +386,11 @@ case "$*" in
     ;;
   "chat message list --conversation-id cid_bind_1"*)
     if [ "$PHASE" = "1" ]; then
-      echo '{"messages":[{"messageId":"m_hist_1","text":"@Mendora助手 历史旧报错","senderStaffId":"u_old","senderNick":"王五","createTime":"2026-04-10T09:00:00Z","isInAtList":true}]}'
+      echo '{"messages":[{"messageId":"m_hist_1","text":"@NiuMa助手 历史旧报错","senderStaffId":"u_old","senderNick":"王五","createTime":"2026-04-10T09:00:00Z","isInAtList":true}]}'
     elif [ "$PHASE" = "2" ]; then
-      echo '{"messages":[{"messageId":"m_hist_1","text":"@Mendora助手 历史旧报错","senderStaffId":"u_old","senderNick":"王五","createTime":"2026-04-10T09:00:00Z","isInAtList":true},{"messageId":"m_new_1","text":"登录页紧急报错 502","senderStaffId":"u_cust","senderNick":"赵六","createTime":"2026-04-12T10:00:00Z"}]}'
+      echo '{"messages":[{"messageId":"m_hist_1","text":"@NiuMa助手 历史旧报错","senderStaffId":"u_old","senderNick":"王五","createTime":"2026-04-10T09:00:00Z","isInAtList":true},{"messageId":"m_new_1","text":"登录页紧急报错 502","senderStaffId":"u_cust","senderNick":"赵六","createTime":"2026-04-12T10:00:00Z"}]}'
     else
-      echo '{"messages":[{"messageId":"m_hist_1","text":"@Mendora助手 历史旧报错","senderStaffId":"u_old","senderNick":"王五","createTime":"2026-04-10T09:00:00Z","isInAtList":true},{"messageId":"m_new_1","text":"登录页紧急报错 502","senderStaffId":"u_cust","senderNick":"赵六","createTime":"2026-04-12T10:00:00Z"},{"messageId":"m_echo_bot","text":"机器人自己的消息","senderStaffId":"bot_staff_1","senderNick":"Mendora助手","createTime":"2026-04-12T10:01:00Z"},{"messageId":"m_echo_fp","text":"已受理您的反馈，工单编号：**DT-1**，正在为您排查处理。","senderStaffId":"u_mirror","senderNick":"机器人镜像","createTime":"2026-04-12T10:02:00Z"}]}'
+      echo '{"messages":[{"messageId":"m_hist_1","text":"@NiuMa助手 历史旧报错","senderStaffId":"u_old","senderNick":"王五","createTime":"2026-04-10T09:00:00Z","isInAtList":true},{"messageId":"m_new_1","text":"登录页紧急报错 502","senderStaffId":"u_cust","senderNick":"赵六","createTime":"2026-04-12T10:00:00Z"},{"messageId":"m_echo_bot","text":"机器人自己的消息","senderStaffId":"bot_staff_1","senderNick":"NiuMa助手","createTime":"2026-04-12T10:01:00Z"},{"messageId":"m_echo_fp","text":"已受理您的反馈，工单编号：**DT-1**，正在为您排查处理。","senderStaffId":"u_mirror","senderNick":"机器人镜像","createTime":"2026-04-12T10:02:00Z"}]}'
     fi
     ;;
   "chat message send "*)
@@ -1570,7 +1570,7 @@ func TestDingTalkWiring_ExplicitGreetingAndProgressInquiryReply(t *testing.T) {
 		}
 
 		args, _ := json.Marshal(map[string]any{
-			"text": "您好，我是 Mendora 技术支持调度助手，主要负责受理系统技术支持问题、建单排查及同步进度，如需处理问题请直接描述现象。",
+			"text": "您好，我是 NiuMa 技术支持调度助手，主要负责受理系统技术支持问题、建单排查及同步进度，如需处理问题请直接描述现象。",
 		})
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"choices": []any{map[string]any{

@@ -13,7 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"mendora/internal/domain"
+	"niuma/internal/domain"
 )
 
 const (
@@ -64,7 +64,7 @@ type ContainerSpec struct {
 }
 
 func (s ContainerSpec) Name() string {
-	return fmt.Sprintf("mendora-%s-%s", s.ProjectKey, s.AgentID)
+	return fmt.Sprintf("niuma-%s-%s", s.ProjectKey, s.AgentID)
 }
 
 // ValidateWorkspaceWritePath guarantees that any file write/edit operation stays strictly inside /workspace.
@@ -99,7 +99,7 @@ func BuildRunArgs(s ContainerSpec) ([]string, error) {
 	}
 	img := s.Image
 	if img == "" {
-		img = "mendora-agent-runtime:3.12"
+		img = "niuma-agent-runtime:3.12"
 	}
 	runAs := s.RunAs
 	if runAs == "" {
@@ -264,15 +264,27 @@ func (m *Manager) Exec(ctx context.Context, containerName, hostWorkspaceDir, com
 	return TruncateOrSpill(string(out), hostWorkspaceDir), err
 }
 
-// TruncateOrSpill follows pi's truncate.ts discipline:
+// TruncateOrSpill follows pi's truncate.ts discipline with the fixed default limits:
 // - Dual threshold: MaxInlineOutputLines (400 lines) OR MaxInlineOutputBytes (16KB).
 // - Strictly aligns on complete lines and valid UTF-8 boundaries (never splits a CJK rune or mid-line).
 // - Spills full output to /workspace/.out/<id>.txt when truncated.
 func TruncateOrSpill(output, hostWorkspaceDir string) string {
+	return TruncateOrSpillWith(output, hostWorkspaceDir, MaxInlineOutputBytes, MaxInlineOutputLines)
+}
+
+// TruncateOrSpillWith is TruncateOrSpill with caller-supplied limits. A zero limit falls back to
+// the fixed default, so callers that have no configured value keep the built-in behaviour.
+func TruncateOrSpillWith(output, hostWorkspaceDir string, maxBytes, maxLines int) string {
+	if maxBytes <= 0 {
+		maxBytes = MaxInlineOutputBytes
+	}
+	if maxLines <= 0 {
+		maxLines = MaxInlineOutputLines
+	}
 	totalBytes := len(output)
 	lines := strings.Split(output, "\n")
 	totalLines := len(lines)
-	if totalBytes <= MaxInlineOutputBytes && totalLines <= MaxInlineOutputLines {
+	if totalBytes <= maxBytes && totalLines <= maxLines {
 		return output
 	}
 

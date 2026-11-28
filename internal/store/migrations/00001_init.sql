@@ -1,4 +1,4 @@
--- Mendora PostgreSQL + pgvector schema.
+-- NiuMa PostgreSQL + pgvector schema.
 -- One baseline: later ALTERs are folded into the CREATE statements below.
 -- Fresh databases run this file once. Do not put BEGIN/COMMIT in this file.
 

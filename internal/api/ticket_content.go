@@ -16,11 +16,11 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"mendora/internal/auth"
-	"mendora/internal/domain"
-	"mendora/internal/harness/sandbox"
-	"mendora/internal/store"
-	"mendora/internal/ticket"
+	"niuma/internal/auth"
+	"niuma/internal/domain"
+	"niuma/internal/harness/sandbox"
+	"niuma/internal/store"
+	"niuma/internal/ticket"
 )
 
 type ticketDetail struct {

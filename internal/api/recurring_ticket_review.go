@@ -14,12 +14,12 @@ import (
 	"github.com/go-chi/chi/v5"
 	"gopkg.in/yaml.v3"
 
-	"mendora/internal/auth"
-	"mendora/internal/channel"
-	"mendora/internal/domain"
-	"mendora/internal/harness/llm"
-	"mendora/internal/knowledge/builtin"
-	"mendora/internal/store"
+	"niuma/internal/auth"
+	"niuma/internal/channel"
+	"niuma/internal/domain"
+	"niuma/internal/harness/llm"
+	"niuma/internal/knowledge/builtin"
+	"niuma/internal/store"
 )
 
 func (s *Server) ProcessRecurringTicketReview(ctx context.Context) error {
@@ -348,8 +348,8 @@ func (s *Server) recurringReviewAlreadyScheduled(ctx context.Context, tk *domain
 	return err == nil, err
 }
 
-const recurringStart = "<!-- mendora:recurring -->"
-const recurringEnd = "<!-- /mendora:recurring -->"
+const recurringStart = "<!-- niuma:recurring -->"
+const recurringEnd = "<!-- /niuma:recurring -->"
 
 var recurrencePrivate = regexp.MustCompile(`(?i)(\b[^\s]+@[^\s]+\.[^\s]+\b|\b1[3-9][0-9]{9}\b|(?:api[_ -]?key|token|secret|password|密码|密钥|手机号|账号)\s*[:=：]|https?://)`)
 

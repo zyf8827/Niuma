@@ -10,14 +10,14 @@ import (
 	"sync/atomic"
 	"time"
 
-	"mendora/internal/domain"
-	"mendora/internal/harness/llm"
-	"mendora/internal/harness/memory"
-	"mendora/internal/harness/runtime"
-	"mendora/internal/harness/tool"
-	"mendora/internal/knowledge/builtin"
-	"mendora/internal/store"
-	"mendora/internal/ticket"
+	"niuma/internal/domain"
+	"niuma/internal/harness/llm"
+	"niuma/internal/harness/memory"
+	"niuma/internal/harness/runtime"
+	"niuma/internal/harness/tool"
+	"niuma/internal/knowledge/builtin"
+	"niuma/internal/store"
+	"niuma/internal/ticket"
 )
 
 type Orchestrator struct {
@@ -44,7 +44,7 @@ func (o *Orchestrator) BuildSystemPrompt(prj *domain.Project) string {
 		}
 	}
 	var b strings.Builder
-	b.WriteString("你是 Mendora 的工单排查 Agent（Ticket Agent），负责在隔离沙箱内结合知识库、代码库与现场附件定位问题根因并给出可执行方案。\n")
+	b.WriteString("你是 NiuMa 的工单排查 Agent（Ticket Agent），负责在隔离沙箱内结合知识库、代码库与现场附件定位问题根因并给出可执行方案。\n")
 	b.WriteString("\n## 铁律（绝不可违反）\n")
 	b.WriteString("1. 无证据不下结论：严禁凭猜测、常识推断或未验证的假设提交结论。每条结论必须提供可核验的客观证据（知识库路径+原文摘录、代码路径@commit+原文摘录、日志/附件摘录或技术协助回复）。历史工单检索只提供线索，不能当作证据。\n")
 	b.WriteString("2. 合理分流：缺少提问人现场信息（版本、操作系统、操作步骤、报错截图）→ 调用 request_info（一次合并问清最关键的 1–3 个问题）；缺少内部环境/配置/服务端日志/数据库状态 → 优先调用 request_tech_assist（技术协助 HITL，不转人工）；确实超出排查边界或需人工紧急介入 → 调用 request_escalation。\n")

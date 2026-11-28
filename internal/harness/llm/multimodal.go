@@ -11,7 +11,7 @@ import (
 	"net/http"
 	"strings"
 
-	"mendora/internal/config"
+	"niuma/internal/config"
 )
 
 var ErrCapabilityDisabled = errors.New("model capability is not configured")

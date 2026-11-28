@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"mendora/internal/domain"
+	"niuma/internal/domain"
 )
 
 type Candidate struct {

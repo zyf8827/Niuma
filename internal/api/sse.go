@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"sync"
 
-	"mendora/internal/domain"
+	"niuma/internal/domain"
 )
 
 type SSEBroker struct {

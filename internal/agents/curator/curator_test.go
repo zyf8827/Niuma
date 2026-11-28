@@ -6,11 +6,11 @@ import (
 	"testing"
 	"time"
 
-	"mendora/internal/domain"
-	"mendora/internal/harness/llm"
-	"mendora/internal/harness/memory"
-	"mendora/internal/knowledge/builtin"
-	"mendora/internal/store"
+	"niuma/internal/domain"
+	"niuma/internal/harness/llm"
+	"niuma/internal/harness/memory"
+	"niuma/internal/knowledge/builtin"
+	"niuma/internal/store"
 )
 
 type stubLLM struct{ reply string }

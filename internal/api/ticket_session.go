@@ -6,7 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"mendora/internal/harness/llm"
+	"niuma/internal/harness/llm"
 )
 
 type ticketAgentSession struct {

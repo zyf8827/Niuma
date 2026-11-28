@@ -13,12 +13,12 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"mendora/internal/domain"
-	"mendora/internal/harness/llm"
-	"mendora/internal/harness/runtime"
-	"mendora/internal/harness/tool"
-	"mendora/internal/knowledge/builtin"
-	"mendora/internal/store"
+	"niuma/internal/domain"
+	"niuma/internal/harness/llm"
+	"niuma/internal/harness/runtime"
+	"niuma/internal/harness/tool"
+	"niuma/internal/knowledge/builtin"
+	"niuma/internal/store"
 )
 
 var allowedKBDirs = map[string]bool{
@@ -40,7 +40,7 @@ var allowedDocTypes = map[string]bool{
 
 // Migrator is a dedicated Agent that reads imported knowledge archives,
 // understands and deduplicates their content against the project's existing KB,
-// and rewrites them into Mendora's structured Markdown + YAML frontmatter format.
+// and rewrites them into NiuMa's structured Markdown + YAML frontmatter format.
 type Migrator struct {
 	store    store.Store
 	kb       *builtin.Service
@@ -259,10 +259,10 @@ func (m *Migrator) Run(ctx context.Context, req MigrateRequest) (*domain.KBImpor
 
 func buildSystemPrompt(prj *domain.Project) string {
 	var b strings.Builder
-	b.WriteString(`你是 Mendora 的「知识库迁移智能体（KB Migrator Agent）」。
-你的职责类似于“跨 Agent 记忆迁移”：你不是把外部 zip 包里的文档机械复制粘贴进来，而是作为资深技术支持架构师，完整阅读源材料、消化理解其中的业务背景、排查步骤、常见报错与已知缺陷，再结合本项目已有知识库去重合并，最终重构并写入符合 Mendora 规范的知识库条目。
+	b.WriteString(`你是 NiuMa 的「知识库迁移智能体（KB Migrator Agent）」。
+你的职责类似于“跨 Agent 记忆迁移”：你不是把外部 zip 包里的文档机械复制粘贴进来，而是作为资深技术支持架构师，完整阅读源材料、消化理解其中的业务背景、排查步骤、常见报错与已知缺陷，再结合本项目已有知识库去重合并，最终重构并写入符合 NiuMa 规范的知识库条目。
 
-## Mendora 知识库规范
+## NiuMa 知识库规范
 1. 目录分类（所有写入路径必须落在以下 5 个一级目录之一，且以 .md 结尾，文件名用简洁小写英文/拼音加连字符）：
    - faq/          常见问题与用户高频咨询（type: faq）
    - runbooks/     排障手册、定位步骤、应急 SOP（type: runbook）
@@ -291,15 +291,15 @@ func buildSystemPrompt(prj *domain.Project) string {
 
 func buildWorkspaceSystemPrompt(prj *domain.Project) string {
 	var b strings.Builder
-	b.WriteString(`你是 Mendora 的「知识库迁移智能体（KB Migrator Agent）」，运行在隔离的容器沙箱工作区中。
-你的职责是将外部导入包中的资料消化、去重、按主题重构，并写入符合 Mendora 规范的知识库条目。
+	b.WriteString(`你是 NiuMa 的「知识库迁移智能体（KB Migrator Agent）」，运行在隔离的容器沙箱工作区中。
+你的职责是将外部导入包中的资料消化、去重、按主题重构，并写入符合 NiuMa 规范的知识库条目。
 
 ## 沙箱目录布局
 - /readonly/external/import/  只读：本次导入 zip 解压后的全部源文件（含 Markdown、文本、PDF、DOCX、图片等）
 - /readonly/kb/               只读：本项目当前已有的知识库目录
 - /workspace/                 读写：你的个人工作区，用于编写迁移计划 /workspace/plan.md、临时脚本或中间草稿
 
-## Mendora 知识库规范
+## NiuMa 知识库规范
 1. 目标写入路径必须落在以下 5 个一级目录之一，且以 .md 结尾（小写英文/拼音加连字符）：
    - faq/          常见问题与用户高频咨询（type: faq）
    - runbooks/     排障手册、定位步骤、应急 SOP（type: runbook）
@@ -343,7 +343,7 @@ func buildInitialUserPrompt(job *domain.KBImportJob) string {
 	if strings.TrimSpace(job.Instructions) != "" {
 		fmt.Fprintf(&b, "\n用户补充的迁移要求：\n%s\n", strings.TrimSpace(job.Instructions))
 	}
-	b.WriteString("\n请开始盘点源文件与现有知识库，逐批阅读理解后，将有价值的知识重构写入 Mendora 知识库，最后调用 finish_migration 汇报结果。")
+	b.WriteString("\n请开始盘点源文件与现有知识库，逐批阅读理解后，将有价值的知识重构写入 NiuMa 知识库，最后调用 finish_migration 汇报结果。")
 	return b.String()
 }
 
@@ -555,7 +555,7 @@ type writeKBDocTool struct {
 
 func (t *writeKBDocTool) Name() string { return "write_kb_doc" }
 func (t *writeKBDocTool) Description() string {
-	return "按 Mendora 标准知识库格式写入或合并更新一篇 Markdown 文档（工具会自动生成规范 YAML Frontmatter 并提交 Git）"
+	return "按 NiuMa 标准知识库格式写入或合并更新一篇 Markdown 文档（工具会自动生成规范 YAML Frontmatter 并提交 Git）"
 }
 func (t *writeKBDocTool) Schema() json.RawMessage {
 	return json.RawMessage(`{

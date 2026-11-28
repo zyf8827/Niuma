@@ -91,7 +91,7 @@ export function ProjectsPage() {
               <Col key={p.id} xs={24} md={12} xl={8}>
                 <Card
                   hoverable
-                  className="mendora-card-hover"
+                  className="niuma-card-hover"
                   style={{ height: '100%', display: 'flex', flexDirection: 'column' }}
                   styles={{ body: { flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'space-between' } }}
                   onClick={() => navigate(`/projects/${p.id}`)}
@@ -124,7 +124,7 @@ export function ProjectsPage() {
                       flexWrap: 'wrap',
                       gap: 6,
                       paddingTop: 12,
-                      borderTop: '1px solid var(--mendora-border)',
+                      borderTop: '1px solid var(--niuma-border)',
                     }}
                     onClick={(e) => e.stopPropagation()}
                   >
@@ -191,10 +191,10 @@ export function ProjectsPage() {
         <Form form={form} layout="vertical" onFinish={(v) => createMut.mutate(v)}>
           <Form.Item
             name="key"
-            label="项目代号（大写字母数字，用于生成工单号如 ERP-1）"
+            label="项目代号（2-16 位，字母开头，可含数字和下划线，保存时转为大写；用于生成工单号如 ERP-1）"
             rules={[
               { required: true, message: '请输入项目代号' },
-              { pattern: /^[A-Za-z][A-Za-z0-9_]{1,15}$/, message: '2-16位字母数字，字母开头' },
+              { pattern: /^[A-Za-z][A-Za-z0-9_]{1,15}$/, message: '2-16 位，字母开头，可含数字和下划线' },
             ]}
           >
             <Input placeholder="例如 ERP" />

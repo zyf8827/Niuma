@@ -104,15 +104,15 @@ export function CommandPalette({ open, onClose, user }: { open: boolean; onClose
         key: `ticket:${t.id}`,
         group: '工单',
         label: (
-          <span className="mendora-palette-ticket">
-            <span className="mendora-palette-number">{t.number}</span>
+          <span className="niuma-palette-ticket">
+            <span className="niuma-palette-number">{t.number}</span>
             <Typography.Text ellipsis style={{ flex: '1 1 0%', minWidth: 0 }}>
               {t.title}
             </Typography.Text>
           </span>
         ),
         hint: (
-          <span className="mendora-palette-hint">
+          <span className="niuma-palette-hint">
             {projectKey.get(t.project_id) && <Tag style={{ marginInlineEnd: 0 }}>{projectKey.get(t.project_id)}</Tag>}
             <TicketStatusTag status={t.status} />
           </span>
@@ -169,11 +169,11 @@ export function CommandPalette({ open, onClose, user }: { open: boolean; onClose
       afterOpenChange={(shown) => {
         if (shown) inputRef.current?.focus({ cursor: 'all' });
       }}
-      className="mendora-palette"
+      className="niuma-palette"
       styles={{ content: { padding: 0 }, body: { padding: 0 } }}
       destroyOnHidden
     >
-      <div className="mendora-palette-input">
+      <div className="niuma-palette-input">
         <SearchOutlined />
         <Input
           ref={inputRef}
@@ -187,9 +187,9 @@ export function CommandPalette({ open, onClose, user }: { open: boolean; onClose
         />
       </div>
 
-      <div className="mendora-palette-results" ref={listRef} role="listbox" aria-label="搜索结果">
+      <div className="niuma-palette-results" ref={listRef} role="listbox" aria-label="搜索结果">
         {items.length === 0 && (
-          <div className="mendora-palette-empty">
+          <div className="niuma-palette-empty">
             {ticketsFetching && !ticketData ? (
               '正在搜索工单…'
             ) : (
@@ -202,17 +202,17 @@ export function CommandPalette({ open, onClose, user }: { open: boolean; onClose
           lastGroup = item.group;
           return (
             <div key={item.key}>
-              {showGroup && <div className="mendora-palette-group">{item.group}</div>}
+              {showGroup && <div className="niuma-palette-group">{item.group}</div>}
               <div
                 role="option"
                 aria-selected={index === active}
                 data-active={index === active}
-                className={`mendora-palette-item${index === active ? ' is-active' : ''}`}
+                className={`niuma-palette-item${index === active ? ' is-active' : ''}`}
                 onMouseEnter={() => setActiveIndex(index)}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => choose(item)}
               >
-                <span className="mendora-palette-label">{item.label}</span>
+                <span className="niuma-palette-label">{item.label}</span>
                 {item.hint}
               </div>
             </div>
@@ -220,18 +220,18 @@ export function CommandPalette({ open, onClose, user }: { open: boolean; onClose
         })}
       </div>
 
-      <div className="mendora-palette-footer">
+      <div className="niuma-palette-footer">
         <span>
-          <kbd className="mendora-kbd mendora-kbd--bare">↑</kbd>
-          <kbd className="mendora-kbd mendora-kbd--bare">↓</kbd>
+          <kbd className="niuma-kbd niuma-kbd--bare">↑</kbd>
+          <kbd className="niuma-kbd niuma-kbd--bare">↓</kbd>
           选择
         </span>
         <span>
-          <kbd className="mendora-kbd mendora-kbd--bare">↵</kbd>
+          <kbd className="niuma-kbd niuma-kbd--bare">↵</kbd>
           打开
         </span>
         <span>
-          <kbd className="mendora-kbd mendora-kbd--bare">esc</kbd>
+          <kbd className="niuma-kbd niuma-kbd--bare">esc</kbd>
           关闭
         </span>
       </div>

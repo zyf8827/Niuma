@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"mendora/internal/config"
+	"niuma/internal/config"
 )
 
 type CheckReport struct {

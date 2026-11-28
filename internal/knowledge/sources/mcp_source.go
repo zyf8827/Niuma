@@ -9,7 +9,7 @@ import (
 	"net/http"
 	"time"
 
-	"mendora/internal/harness/tool"
+	"niuma/internal/harness/tool"
 )
 
 type MCPSourceConfig struct {

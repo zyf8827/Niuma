@@ -14,8 +14,8 @@ import (
 	"sync"
 	"time"
 
-	"mendora/internal/channel"
-	"mendora/internal/domain"
+	"niuma/internal/channel"
+	"niuma/internal/domain"
 )
 
 var ErrAuthExpired = errors.New("dws assistant auth expired or unauthenticated")

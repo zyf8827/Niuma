@@ -17,13 +17,13 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"mendora/internal/domain"
+	"niuma/internal/domain"
 )
 
 //go:embed migrations/*.sql
 var migrationFiles embed.FS
 
-const migrationAdvisoryLockID int64 = 0x4d656e646f726101 // "Mendora\x01"
+const migrationAdvisoryLockID int64 = 0x4e69754d6101 // "NiuMa\x01"
 
 type embeddedMigration struct {
 	version  string
@@ -725,6 +725,14 @@ func (p *PostgresStore) ListAgentEvents(ctx context.Context, runID string) ([]*d
 		out = append(out, &ev)
 	}
 	return out, rows.Err()
+}
+
+func (p *PostgresStore) DeleteAgentEventsBefore(ctx context.Context, cutoff time.Time) (int64, error) {
+	tag, err := p.pool.Exec(ctx, `DELETE FROM agent_events WHERE created_at < $1`, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
 }
 
 func (p *PostgresStore) RecordMemoryChange(ctx context.Context, c *domain.AgentMemoryChange) error {

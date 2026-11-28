@@ -154,22 +154,22 @@ function formatRelativeFuture(value: string | undefined, nowMs: number) {
 function StatusBeacon({ status, color }: { status: AgentRuntimeStatus; color: string }) {
   const pulseClass =
     status === 'running' || status === 'queued' || status === 'failed'
-      ? 'mendora-beacon--pulse'
+      ? 'niuma-beacon--pulse'
       : status === 'active' || status === 'waiting_human' || status === 'waiting_info'
-        ? 'mendora-beacon--slow'
+        ? 'niuma-beacon--slow'
         : '';
   return (
-    <span className={`mendora-beacon ${pulseClass}`} style={{ color }}>
-      <span className="mendora-beacon-dot" />
+    <span className={`niuma-beacon ${pulseClass}`} style={{ color }}>
+      <span className="niuma-beacon-dot" />
     </span>
   );
 }
 
 function FlowConnector({ label }: { label: string }) {
   return (
-    <div className="mendora-flow-connector">
-      <div className="mendora-flow-track" aria-hidden="true" />
-      <span className="mendora-flow-pill">
+    <div className="niuma-flow-connector">
+      <div className="niuma-flow-track" aria-hidden="true" />
+      <span className="niuma-flow-pill">
         <ArrowDownOutlined style={{ fontSize: 10 }} />
         {label}
       </span>
@@ -197,7 +197,7 @@ function playRuntimeFlow(canvas: HTMLDivElement, from: HTMLElement, to: HTMLElem
   const travel = Math.hypot(end.x - start.x, end.y - start.y);
   const bend = Math.min(32, travel / 4);
   const particle = document.createElement('span');
-  particle.className = 'mendora-flow-particle';
+  particle.className = 'niuma-flow-particle';
   particle.setAttribute('aria-hidden', 'true');
   canvas.append(particle);
   const frames = [0, 0.15, 0.35, 0.5, 0.65, 0.85, 1].map((offset) => {
@@ -213,17 +213,17 @@ function playRuntimeFlow(canvas: HTMLDivElement, from: HTMLElement, to: HTMLElem
 function FactChips({ facts }: { facts?: AgentRuntimeFact[] }) {
   if (!facts || facts.length === 0) return null;
   return (
-    <div className="mendora-fact-grid">
+    <div className="niuma-fact-grid">
       {facts.map((fact) => {
         const style = factToneStyle[fact.tone ?? 'default'] ?? factToneStyle.default;
         return (
           <span
             key={`${fact.label}:${fact.value}`}
-            className="mendora-fact-chip"
+            className="niuma-fact-chip"
             style={{ background: style.bg, borderColor: style.border }}
           >
-            <span className="mendora-fact-label">{fact.label}</span>
-            <span className="mendora-fact-value" style={{ color: style.color }}>
+            <span className="niuma-fact-label">{fact.label}</span>
+            <span className="niuma-fact-value" style={{ color: style.color }}>
               {fact.value}
             </span>
           </span>
@@ -234,19 +234,19 @@ function FactChips({ facts }: { facts?: AgentRuntimeFact[] }) {
 }
 
 function liveActionClass(status: AgentRuntimeStatus) {
-  if (status === 'running') return 'mendora-live-action mendora-live-action--running';
-  if (status === 'queued') return 'mendora-live-action mendora-live-action--queued';
-  if (status === 'waiting_human' || status === 'waiting_info') return 'mendora-live-action mendora-live-action--waiting';
-  if (status === 'failed') return 'mendora-live-action mendora-live-action--failed';
-  return 'mendora-live-action mendora-live-action--active';
+  if (status === 'running') return 'niuma-live-action niuma-live-action--running';
+  if (status === 'queued') return 'niuma-live-action niuma-live-action--queued';
+  if (status === 'waiting_human' || status === 'waiting_info') return 'niuma-live-action niuma-live-action--waiting';
+  if (status === 'failed') return 'niuma-live-action niuma-live-action--failed';
+  return 'niuma-live-action niuma-live-action--active';
 }
 
 function cardModifierClass(status: AgentRuntimeStatus) {
-  if (status === 'running') return 'mendora-runtime-card--running';
-  if (status === 'queued') return 'mendora-runtime-card--queued';
-  if (status === 'waiting_human' || status === 'waiting_info') return 'mendora-runtime-card--waiting';
-  if (status === 'failed') return 'mendora-runtime-card--failed';
-  if (status === 'active') return 'mendora-runtime-card--active';
+  if (status === 'running') return 'niuma-runtime-card--running';
+  if (status === 'queued') return 'niuma-runtime-card--queued';
+  if (status === 'waiting_human' || status === 'waiting_info') return 'niuma-runtime-card--waiting';
+  if (status === 'failed') return 'niuma-runtime-card--failed';
+  if (status === 'active') return 'niuma-runtime-card--active';
   return '';
 }
 
@@ -300,7 +300,7 @@ function RuntimeCard({
       tabIndex={open ? 0 : undefined}
       onClick={open ? activate : undefined}
       onKeyDown={open ? onKeyDown : undefined}
-      className={`mendora-runtime-card ${cardModifierClass(node.status)} ${open ? 'mendora-card-hover' : ''}`}
+      className={`niuma-runtime-card ${cardModifierClass(node.status)} ${open ? 'niuma-card-hover' : ''}`}
       style={{
         background: tone.bg,
         border: `1px solid ${tone.border}`,
@@ -381,11 +381,11 @@ function RuntimeCard({
 
       <div>
         {showDetail ? (
-          <div style={{ color: 'var(--mendora-muted)', fontSize: 12, lineHeight: 1.5, marginTop: 8 }}>{node.detail}</div>
+          <div style={{ color: 'var(--niuma-muted)', fontSize: 12, lineHeight: 1.5, marginTop: 8 }}>{node.detail}</div>
         ) : null}
 
         {nextRun || node.schedule_hint ? (
-          <div className="mendora-schedule-bar">
+          <div className="niuma-schedule-bar">
             <ClockCircleOutlined style={{ marginTop: 2, flexShrink: 0, color: '#6366f1' }} />
             <div style={{ minWidth: 0 }}>
               {nextRun ? (
@@ -409,7 +409,7 @@ function RuntimeCard({
               marginTop: 8,
               paddingTop: 6,
               borderTop: '1px solid rgba(148, 163, 184, 0.18)',
-              color: 'var(--mendora-muted)',
+              color: 'var(--niuma-muted)',
               fontSize: 11.5,
             }}
           >
@@ -459,7 +459,7 @@ function AgentGrid({
       style={{
         background: 'rgba(255, 255, 255, 0.78)',
         backdropFilter: 'blur(4px)',
-        border: '1px solid var(--mendora-border)',
+        border: '1px solid var(--niuma-border)',
         borderRadius: 12,
         padding: 14,
       }}
@@ -479,7 +479,7 @@ function AgentGrid({
               border: '1px dashed #cbd5e1',
               borderRadius: 10,
               padding: 16,
-              color: 'var(--mendora-muted)',
+              color: 'var(--niuma-muted)',
               background: '#fff',
               fontSize: 13,
             }}
@@ -539,7 +539,7 @@ export function ProjectRuntimePanel({ projectId }: { projectId: string }) {
         const source = canvas.querySelector<HTMLElement>(`[data-runtime-node="${CSS.escape(from)}"]`);
         const target = canvas.querySelector<HTMLElement>(`[data-runtime-node="${CSS.escape(to)}"]`);
         if (source && target) {
-          if (canvas.querySelectorAll('.mendora-flow-particle').length < 32) playRuntimeFlow(canvas, source, target);
+          if (canvas.querySelectorAll('.niuma-flow-particle').length < 32) playRuntimeFlow(canvas, source, target);
         } else if (performance.now() < deadline) {
           // A committed handoff can arrive before the topology refresh adds its ticket card.
           const timer = window.setTimeout(() => {
@@ -555,7 +555,7 @@ export function ProjectRuntimePanel({ projectId }: { projectId: string }) {
     return () => {
       runtimeFlows.removeEventListener('flow', receive);
       timers.forEach((timer) => window.clearTimeout(timer));
-      canvas.querySelectorAll('.mendora-flow-particle').forEach((particle) => particle.remove());
+      canvas.querySelectorAll('.niuma-flow-particle').forEach((particle) => particle.remove());
     };
   }, [projectId, showCanvas]);
 
@@ -621,10 +621,10 @@ export function ProjectRuntimePanel({ projectId }: { projectId: string }) {
           <Card
             key={item.label}
             size="small"
-            className={`mendora-kpi-accent ${item.pulse ? 'mendora-kpi-live' : ''}`}
+            className={`niuma-kpi-accent ${item.pulse ? 'niuma-kpi-live' : ''}`}
             style={{ ['--kpi-accent' as string]: item.color }}
           >
-            <div style={{ fontSize: 12, color: 'var(--mendora-muted)' }}>{item.label}</div>
+            <div style={{ fontSize: 12, color: 'var(--niuma-muted)' }}>{item.label}</div>
             <div style={{ fontSize: 24, fontWeight: 700, color: item.color, marginTop: 4, fontVariantNumeric: 'tabular-nums' }}>
               {item.value}
             </div>
@@ -632,7 +632,7 @@ export function ProjectRuntimePanel({ projectId }: { projectId: string }) {
         ))}
       </div>
 
-      <div className="mendora-runtime-canvas" key={projectId} ref={canvasRef}>
+      <div className="niuma-runtime-canvas" key={projectId} ref={canvasRef}>
         <div style={{ display: 'flex', flexDirection: 'column' }}>
           <div style={{ display: 'flex', justifyContent: 'center', flexWrap: 'wrap', gap: 14 }}>
             {project.channels.map((node) => (

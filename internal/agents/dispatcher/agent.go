@@ -9,16 +9,16 @@ import (
 	"strings"
 	"time"
 
-	"mendora/internal/agents/qa"
-	"mendora/internal/channel"
-	"mendora/internal/domain"
-	"mendora/internal/harness/llm"
-	"mendora/internal/harness/memory"
-	"mendora/internal/harness/runtime"
-	"mendora/internal/harness/tool"
-	"mendora/internal/knowledge/builtin"
-	"mendora/internal/store"
-	"mendora/internal/ticket"
+	"niuma/internal/agents/qa"
+	"niuma/internal/channel"
+	"niuma/internal/domain"
+	"niuma/internal/harness/llm"
+	"niuma/internal/harness/memory"
+	"niuma/internal/harness/runtime"
+	"niuma/internal/harness/tool"
+	"niuma/internal/knowledge/builtin"
+	"niuma/internal/store"
+	"niuma/internal/ticket"
 )
 
 // BuildSystemPrompt builds the byte-stable Dispatcher system prompt for a project.
@@ -26,7 +26,7 @@ import (
 // are kept out of the system prompt so all calls in the same project share one KV-cache prefix.
 func BuildSystemPrompt(prj *domain.Project, mem *memory.Manager) string {
 	var b strings.Builder
-	b.WriteString("你是 Mendora 的一线调度管理 Agent（Dispatcher），是唯一允许在 IM 中对外发言的 Agent。\n")
+	b.WriteString("你是 NiuMa 的一线调度管理 Agent（Dispatcher），是唯一允许在 IM 中对外发言的 Agent。\n")
 	b.WriteString("你的职责是：判断消息准入、归并或创建工单、同步进度，并用非技术语言与提问人沟通；你不做代码排查。\n")
 	b.WriteString("\n## 硬约束（绝不可违反）\n")
 	b.WriteString("1. 非技术口径：对外回复严禁出现代码路径、文件名、表名、SQL、堆栈、异常类名等技术术语，只用清晰易懂的业务语言说明状态或操作建议。\n")
@@ -828,7 +828,7 @@ func lookupSenderName(window []channel.InboundMessage, senderID string) string {
 	return ""
 }
 
-const defaultDispatcherDutyReply = "您好，我是 Mendora 技术支持调度助手，主要负责受理系统问题、建单排查及同步处理进展。如有需要处理的问题，请直接描述具体现象或提供工单号。"
+const defaultDispatcherDutyReply = "您好，我是 NiuMa 技术支持调度助手，主要负责受理系统问题、建单排查及同步处理进展。如有需要处理的问题，请直接描述具体现象或提供工单号。"
 
 func isExplicitTrigger(convType channel.ConvType, mentionsBot bool, trigger string) bool {
 	return convType == channel.ConvDirect || mentionsBot || (trigger != "" && trigger != "dingtalk.context")

@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"mendora/internal/domain"
+	"niuma/internal/domain"
 )
 
 // MemoryStore is a concurrency-safe in-memory Store for unit tests and zero-dependency local dev.
@@ -560,6 +560,28 @@ func (m *MemoryStore) ListAgentEvents(_ context.Context, runID string) ([]*domai
 		out[i] = &cp
 	}
 	return out, nil
+}
+
+func (m *MemoryStore) DeleteAgentEventsBefore(_ context.Context, cutoff time.Time) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var removed int64
+	for runID, events := range m.agentEvents {
+		kept := events[:0]
+		for _, ev := range events {
+			if ev.CreatedAt.Before(cutoff) {
+				removed++
+				continue
+			}
+			kept = append(kept, ev)
+		}
+		if len(kept) == 0 {
+			delete(m.agentEvents, runID)
+			continue
+		}
+		m.agentEvents[runID] = kept
+	}
+	return removed, nil
 }
 
 func (m *MemoryStore) AppendLLMCall(_ context.Context, c *domain.LLMCall) error {

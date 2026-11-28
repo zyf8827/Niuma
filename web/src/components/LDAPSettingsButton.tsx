@@ -29,7 +29,7 @@ export function LDAPSettingsButton() {
       qc.invalidateQueries({ queryKey: ['login-options'] });
       form.resetFields();
       setOpen(false);
-      message.success('LDAP 设置已应用');
+      message.success('LDAP 设置已保存并生效');
     } catch (e) {
       message.error(e instanceof Error ? e.message : 'LDAP 设置保存失败');
     } finally {
@@ -67,7 +67,7 @@ export function LDAPSettingsButton() {
           <Form.Item name="bind_password" label="绑定密码" extra={data?.has_bind_password ? '地址和绑定账号未变时，留空保留原密码' : undefined}>
             <Input.Password autoComplete="new-password" />
           </Form.Item>
-          <Alert type="info" message="Web 设置立即生效。重启后的配置由 YAML 和环境变量提供。" />
+          <Alert type="info" message="保存后立即生效，并写入数据目录的 system_config.yaml。重启后优先使用这里保存的设置，其次是启动 YAML 和环境变量。" />
         </Form>
       </Modal>
     </>

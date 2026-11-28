@@ -277,11 +277,11 @@ function renderEventDetail(ev: AgentEvent) {
   if (ev.type === 'tool_call') {
     const formatted = formatReadableValue(p.arguments ?? p);
     return (
-      <div className="mendora-run-detail-body">
+      <div className="niuma-run-detail-body">
         <Typography.Text type="secondary" style={{ fontSize: 11.5 }}>
           调用参数{typeof p.id === 'string' && p.id ? ` (${p.id})` : ''}
         </Typography.Text>
-        <pre className="mendora-run-detail-pre">{formatted}</pre>
+        <pre className="niuma-run-detail-pre">{formatted}</pre>
       </div>
     );
   }
@@ -289,11 +289,11 @@ function renderEventDetail(ev: AgentEvent) {
   if (ev.type === 'tool_result') {
     const formatted = formatReadableValue(p.output ?? p);
     return (
-      <div className="mendora-run-detail-body">
+      <div className="niuma-run-detail-body">
         <Typography.Text type="secondary" style={{ fontSize: 11.5 }}>
           返回结果{typeof p.id === 'string' && p.id ? ` (${p.id})` : ''}
         </Typography.Text>
-        <pre className="mendora-run-detail-pre">{formatted}</pre>
+        <pre className="niuma-run-detail-pre">{formatted}</pre>
       </div>
     );
   }
@@ -302,28 +302,28 @@ function renderEventDetail(ev: AgentEvent) {
     const content = typeof p.content === 'string' ? p.content.trim() : '';
     const { content: _omitted, ...rest } = p;
     return (
-      <div className="mendora-run-detail-body">
+      <div className="niuma-run-detail-body">
         {content && (
           <div>
             <Typography.Text type="secondary" style={{ fontSize: 11.5 }}>
               模型输出内容
             </Typography.Text>
-            <pre className="mendora-run-detail-pre">{content}</pre>
+            <pre className="niuma-run-detail-pre">{content}</pre>
           </div>
         )}
         <div>
           <Typography.Text type="secondary" style={{ fontSize: 11.5 }}>
             响应元信息
           </Typography.Text>
-          <pre className="mendora-run-detail-pre">{JSON.stringify(rest, null, 2)}</pre>
+          <pre className="niuma-run-detail-pre">{JSON.stringify(rest, null, 2)}</pre>
         </div>
       </div>
     );
   }
 
   return (
-    <div className="mendora-run-detail-body">
-      <pre className="mendora-run-detail-pre">{JSON.stringify(ev.payload, null, 2)}</pre>
+    <div className="niuma-run-detail-body">
+      <pre className="niuma-run-detail-pre">{JSON.stringify(ev.payload, null, 2)}</pre>
     </div>
   );
 }
@@ -403,7 +403,7 @@ export function AgentExecutionRecords({
                   onSelectRun(r.id);
                 }
               }}
-              className={`mendora-run-card ${isSelected ? 'mendora-run-card--selected' : ''}`}
+              className={`niuma-run-card ${isSelected ? 'niuma-run-card--selected' : ''}`}
             >
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                 <Space wrap size={6}>
@@ -461,7 +461,7 @@ export function AgentExecutionRecords({
           gap: 8,
           flexWrap: 'wrap',
           paddingTop: 4,
-          borderTop: '1px solid var(--mendora-border)',
+          borderTop: '1px solid var(--niuma-border)',
         }}
       >
         <Segmented
@@ -494,7 +494,7 @@ export function AgentExecutionRecords({
           {events.length === 0 ? '当前运行暂无执行步骤' : '当前筛选下无匹配步骤'}
         </Typography.Text>
       ) : (
-        <div className="mendora-run-event-list">
+        <div className="niuma-run-event-list">
           {visibleEvents.map((ev) => {
             const expanded = !!expandedIds[ev.id];
             const info = summarizeEvent(ev);
@@ -503,8 +503,8 @@ export function AgentExecutionRecords({
             return (
               <div
                 key={ev.id}
-                className={`mendora-run-event-item ${info.isError ? 'mendora-run-event-item--error' : ''} ${
-                  expanded ? 'mendora-run-event-item--expanded' : ''
+                className={`niuma-run-event-item ${info.isError ? 'niuma-run-event-item--error' : ''} ${
+                  expanded ? 'niuma-run-event-item--expanded' : ''
                 }`}
               >
                 <div
@@ -517,12 +517,12 @@ export function AgentExecutionRecords({
                       toggleEvent(ev.id);
                     }
                   }}
-                  className="mendora-run-event-header"
+                  className="niuma-run-event-header"
                 >
-                  <span className="mendora-run-event-chevron">
+                  <span className="niuma-run-event-chevron">
                     {expanded ? <DownOutlined style={{ fontSize: 10 }} /> : <RightOutlined style={{ fontSize: 10 }} />}
                   </span>
-                  <Typography.Text type="secondary" className="mendora-run-event-seq">
+                  <Typography.Text type="secondary" className="niuma-run-event-seq">
                     #{ev.seq}
                   </Typography.Text>
                   <Tag color={info.tagColor} style={{ marginInlineEnd: 0, flexShrink: 0 }}>
@@ -533,11 +533,11 @@ export function AgentExecutionRecords({
                       {info.badgeText}
                     </Typography.Text>
                   )}
-                  <span className="mendora-run-event-summary" title={info.summary}>
+                  <span className="niuma-run-event-summary" title={info.summary}>
                     {info.summary}
                   </span>
                   {clock && (
-                    <Typography.Text type="secondary" className="mendora-run-event-time">
+                    <Typography.Text type="secondary" className="niuma-run-event-time">
                       {clock}
                     </Typography.Text>
                   )}

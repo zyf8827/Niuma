@@ -3,7 +3,7 @@ package store
 import (
 	"context"
 
-	"mendora/internal/domain"
+	"niuma/internal/domain"
 )
 
 type ResolvedHistoryItem struct {

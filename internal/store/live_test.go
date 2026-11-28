@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"mendora/internal/domain"
+	"niuma/internal/domain"
 )
 
 func TestMemoryStore_NotifiesCommittedWritesOnly(t *testing.T) {

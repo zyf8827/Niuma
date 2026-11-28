@@ -102,8 +102,8 @@ func (s *Service) ensureRepo(projectKey string) error {
 	if err := runGit(dir, "init"); err != nil {
 		return err
 	}
-	_ = runGit(dir, "config", "user.name", "Mendora KB")
-	_ = runGit(dir, "config", "user.email", "kb@mendora.local")
+	_ = runGit(dir, "config", "user.name", "NiuMa KB")
+	_ = runGit(dir, "config", "user.email", "kb@niuma.local")
 	return nil
 }
 

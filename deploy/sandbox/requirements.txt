@@ -1,4 +1,4 @@
-# Mendora 沙箱预装 Python 包（参考 dt-deploy-platform/docker/ai-agent-runtime）
+# NiuMa 沙箱预装 Python 包（参考 dt-deploy-platform/docker/ai-agent-runtime）
 # 数据分析与日志处理
 numpy>=2.0,<3
 pandas>=2.2,<3

@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"mendora/internal/domain"
+	"niuma/internal/domain"
 )
 
 var historyWords = regexp.MustCompile(`[a-z0-9]+(?:[._-][a-z0-9]+)*|\p{Han}+`)

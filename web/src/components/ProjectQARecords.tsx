@@ -31,7 +31,7 @@ export function ProjectQARecords({ projectId, active }: { projectId: string; act
           action={<Button size="small" onClick={() => refetch()}>重试</Button>}
         />
       )}
-      <Card size="small" className="mendora-table-card" styles={{ body: { padding: 0 } }}>
+      <Card size="small" className="niuma-table-card" styles={{ body: { padding: 0 } }}>
         <Table<QARecord>
           size="small"
           rowKey="id"

@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"mendora/internal/channel"
-	"mendora/internal/domain"
-	"mendora/internal/store"
+	"niuma/internal/channel"
+	"niuma/internal/domain"
+	"niuma/internal/store"
 )
 
 type captureSender struct {
@@ -30,7 +30,7 @@ func TestGuardedReplyTool_AppendsTicketLink(t *testing.T) {
 	if err := st.CreateTicket(context.Background(), &domain.Ticket{ID: "tkt_1"}); err != nil {
 		t.Fatal(err)
 	}
-	const page = "https://mendora.example.com/public/tickets/tkt_1/signature"
+	const page = "https://niuma.example.com/public/tickets/tkt_1/signature"
 	reply := &GuardedReplyTool{
 		Sender:    sender,
 		Guard:     channel.NewOutboundGuard(),

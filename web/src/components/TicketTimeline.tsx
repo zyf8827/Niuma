@@ -65,7 +65,6 @@ export function resolutionLabel(value?: unknown): string {
 // Reasons that are identifiers rather than free text; anything else is shown as written.
 const statusReasonLabels: Record<string, string> = {
   dingtalk_dispatcher_created: '钉钉调度建单',
-  dingtalk_webhook_created: '钉钉回调建单',
   'ticket created': '创建工单',
   auto_closed: '超时自动关闭',
   waiting_info_timeout: '等待补充超时',
@@ -206,7 +205,7 @@ function Quote({ children }: { children: string }) {
       style={{
         margin: '4px 0 0',
         paddingInlineStart: 10,
-        borderInlineStart: '3px solid var(--mendora-border)',
+        borderInlineStart: '3px solid var(--niuma-border)',
         whiteSpace: 'pre-wrap',
         overflowWrap: 'anywhere',
       }}
@@ -227,7 +226,7 @@ function Bullets({ items, limit }: { items: string[]; limit?: number }) {
         </li>
       ))}
       {hidden > 0 ? (
-        <li style={{ color: 'var(--mendora-muted)', listStyle: 'none' }}>
+        <li style={{ color: 'var(--niuma-muted)', listStyle: 'none' }}>
           另有 {hidden} 条，展开查看
         </li>
       ) : null}
@@ -262,21 +261,21 @@ function EvidenceList({ items }: { items: Payload[] }) {
             <Space wrap size={4}>
               <Tag style={{ marginInlineEnd: 0 }}>{evidenceTypeLabels[type] ?? (type || '证据')}</Tag>
               {repo ? (
-                <Tag className="mendora-tag-wrap" style={{ marginInlineEnd: 0 }}>
+                <Tag className="niuma-tag-wrap" style={{ marginInlineEnd: 0 }}>
                   {repo}/{path}
                   {lines ? `:${lines}` : ''}
                   {commit ? `@${commit}` : ''}
                 </Tag>
               ) : null}
               {fileId ? (
-                <Tag className="mendora-tag-wrap" style={{ marginInlineEnd: 0 }}>
+                <Tag className="niuma-tag-wrap" style={{ marginInlineEnd: 0 }}>
                   file:{fileId}
                   {lines ? ` (${lines})` : ''}
                 </Tag>
               ) : null}
             </Space>
             {excerpt ? (
-              <div style={{ color: 'var(--mendora-muted)', fontSize: 12, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', marginTop: 2 }}>
+              <div style={{ color: 'var(--niuma-muted)', fontSize: 12, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', marginTop: 2 }}>
                 {excerpt}
               </div>
             ) : null}
@@ -622,7 +621,7 @@ function describeEvent(ev: TicketEvent): Description {
         details: note || p.notify_reporter ? (
           <>
             {note ? <Field label="修复说明">{note}</Field> : null}
-            {p.notify_reporter ? <Field label="通知">{p.notify_reporter === true ? '已在原会话通知提问人' : '未通知提问人'}</Field> : null}
+            {p.notify_reporter ? <Field label="通知">{p.notify_reporter === true ? '已请求通过项目通知渠道发送修复通知' : '未通知提问人'}</Field> : null}
           </>
         ) : undefined,
       };
@@ -759,12 +758,12 @@ export function TicketTimeline({ events }: { events: TicketEvent[] }) {
           return {
             color: info.dot,
             children: (
-              <div className={`mendora-timeline-item ${expanded ? 'mendora-timeline-item--expanded' : ''}`}>
+              <div className={`niuma-timeline-item ${expanded ? 'niuma-timeline-item--expanded' : ''}`}>
                 <div
                   role="button"
                   tabIndex={0}
                   aria-expanded={expanded}
-                  className="mendora-timeline-header"
+                  className="niuma-timeline-header"
                   onClick={() => toggle(ev.id)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' || e.key === ' ') {
@@ -776,23 +775,23 @@ export function TicketTimeline({ events }: { events: TicketEvent[] }) {
                   <Tag color={info.color} style={{ marginInlineEnd: 0 }}>
                     {info.label}
                   </Tag>
-                  <span className="mendora-timeline-actor">{info.actor}</span>
-                  <Typography.Text type="secondary" className="mendora-timeline-time">
+                  <span className="niuma-timeline-actor">{info.actor}</span>
+                  <Typography.Text type="secondary" className="niuma-timeline-time">
                     {formatTimelineTime(ev.created_at)}
                   </Typography.Text>
-                  <span className="mendora-timeline-chevron">
+                  <span className="niuma-timeline-chevron">
                     {expanded ? <DownOutlined style={{ fontSize: 10 }} /> : <RightOutlined style={{ fontSize: 10 }} />}
                   </span>
                 </div>
-                <div className="mendora-timeline-summary">{info.summary}</div>
+                <div className="niuma-timeline-summary">{info.summary}</div>
                 {expanded && (
-                  <div className="mendora-run-detail-body">
+                  <div className="niuma-run-detail-body">
                     {info.details}
                     <div>
                       <Typography.Text type="secondary" style={{ fontSize: 11.5 }}>
                         原始数据
                       </Typography.Text>
-                      <pre className="mendora-run-detail-pre">{JSON.stringify(ev.payload, null, 2)}</pre>
+                      <pre className="niuma-run-detail-pre">{JSON.stringify(ev.payload, null, 2)}</pre>
                     </div>
                   </div>
                 )}

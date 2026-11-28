@@ -16,16 +16,16 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"mendora/internal/agents/dispatcher"
-	"mendora/internal/auth"
-	"mendora/internal/channel"
-	"mendora/internal/channel/dingtalk"
-	"mendora/internal/conversation"
-	"mendora/internal/domain"
-	"mendora/internal/harness/llm"
-	"mendora/internal/notify"
-	"mendora/internal/store"
-	"mendora/internal/ticket"
+	"niuma/internal/agents/dispatcher"
+	"niuma/internal/auth"
+	"niuma/internal/channel"
+	"niuma/internal/channel/dingtalk"
+	"niuma/internal/conversation"
+	"niuma/internal/domain"
+	"niuma/internal/harness/llm"
+	"niuma/internal/notify"
+	"niuma/internal/store"
+	"niuma/internal/ticket"
 )
 
 type dingtalkSession struct {

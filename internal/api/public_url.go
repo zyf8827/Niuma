@@ -3,7 +3,7 @@ package api
 import (
 	"strings"
 
-	"mendora/internal/config"
+	"niuma/internal/config"
 )
 
 func (s *Server) publicBaseURL() string {

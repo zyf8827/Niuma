@@ -3,7 +3,7 @@ package dispatcher
 import (
 	"time"
 
-	"mendora/internal/channel"
+	"niuma/internal/channel"
 )
 
 // TrimWindow keeps messages inside the lookback age, then the newest maxN.

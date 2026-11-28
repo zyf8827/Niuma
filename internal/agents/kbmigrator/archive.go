@@ -13,7 +13,7 @@ import (
 	"sort"
 	"strings"
 
-	"mendora/internal/domain"
+	"niuma/internal/domain"
 )
 
 var (

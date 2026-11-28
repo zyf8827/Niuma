@@ -9,12 +9,12 @@ import (
 	"testing"
 	"time"
 
-	"mendora/internal/auth"
-	"mendora/internal/config"
-	"mendora/internal/domain"
-	"mendora/internal/harness/memory"
-	"mendora/internal/knowledge/builtin"
-	"mendora/internal/store"
+	"niuma/internal/auth"
+	"niuma/internal/config"
+	"niuma/internal/domain"
+	"niuma/internal/harness/memory"
+	"niuma/internal/knowledge/builtin"
+	"niuma/internal/store"
 )
 
 func TestCurateClosedTicket_WritesKBAndSkipsQuickOrTimeout(t *testing.T) {

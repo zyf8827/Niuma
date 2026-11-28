@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 
-	"mendora/internal/domain"
+	"niuma/internal/domain"
 )
 
 type humanCollaborationSummary struct {

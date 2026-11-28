@@ -11,19 +11,19 @@ import (
 	"syscall"
 	"time"
 
-	"mendora/internal/api"
-	"mendora/internal/app"
-	"mendora/internal/auth"
-	"mendora/internal/config"
-	"mendora/internal/harness/memory"
-	"mendora/internal/harness/sandbox"
-	"mendora/internal/knowledge/builtin"
-	"mendora/internal/scheduler"
-	"mendora/internal/store"
+	"niuma/internal/api"
+	"niuma/internal/app"
+	"niuma/internal/auth"
+	"niuma/internal/config"
+	"niuma/internal/harness/memory"
+	"niuma/internal/harness/sandbox"
+	"niuma/internal/knowledge/builtin"
+	"niuma/internal/scheduler"
+	"niuma/internal/store"
 )
 
 func main() {
-	cfgPath := flag.String("config", "", "path to mendora YAML config file")
+	cfgPath := flag.String("config", "", "path to niuma YAML config file")
 	flag.Parse()
 
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -48,7 +48,7 @@ func main() {
 		logger.Info("using PostgreSQL store (migrations applied)")
 	} else {
 		st = store.NewMemoryStore()
-		logger.Info("using in-memory store (set MENDORA_DATABASE_URL for PostgreSQL)")
+		logger.Info("using in-memory store (set NIUMA_DATABASE_URL for PostgreSQL)")
 	}
 	authSvc := auth.NewService(st)
 	memMgr := memory.NewManager(cfg.Storage.DataDir)
@@ -100,6 +100,7 @@ func main() {
 	}
 	sched.Add("repo_fetch", repoFetchInterval, srv.SyncAllProjectRepos)
 	sched.Add("worktree_cleanup", 6*time.Hour, srv.CleanupClosedWorktrees)
+	sched.Add("agent_events_cleanup", 24*time.Hour, srv.CleanupAgentEvents)
 	sched.Add("memory_reflect", 24*time.Hour, srv.ReflectAllProjectMemories)
 	pollInterval := 30 * time.Second
 	if cfg.Channel.DingTalkPollIntervalSec > 0 {
@@ -127,7 +128,7 @@ func main() {
 	}
 
 	go func() {
-		logger.Info("mendora server listening", "addr", cfg.Server.Addr)
+		logger.Info("niuma server listening", "addr", cfg.Server.Addr)
 		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Error("server error", "error", err)
 			os.Exit(1)
@@ -138,7 +139,7 @@ func main() {
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 	<-stop
 
-	logger.Info("shutting down mendora server...")
+	logger.Info("shutting down niuma server...")
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	schedCancel()

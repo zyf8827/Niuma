@@ -8,9 +8,9 @@ import (
 	"sync"
 	"unicode/utf8"
 
-	"mendora/internal/domain"
-	"mendora/internal/harness/tool"
-	"mendora/internal/store"
+	"niuma/internal/domain"
+	"niuma/internal/harness/tool"
+	"niuma/internal/store"
 )
 
 type ticketSearchTool struct {

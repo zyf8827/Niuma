@@ -12,10 +12,10 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"mendora/internal/config"
-	"mendora/internal/domain"
-	"mendora/internal/notify"
-	"mendora/internal/store"
+	"niuma/internal/config"
+	"niuma/internal/domain"
+	"niuma/internal/notify"
+	"niuma/internal/store"
 )
 
 func applyAssistTargets(old, updated *[]domain.TechAssistTarget) (*[]domain.TechAssistTarget, error) {

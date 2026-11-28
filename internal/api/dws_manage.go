@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"mendora/internal/channel/dingtalk"
+	"niuma/internal/channel/dingtalk"
 )
 
 func (s *Server) handleGetDwsStatus(w http.ResponseWriter, r *http.Request) {

@@ -13,10 +13,10 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"mendora/internal/auth"
-	"mendora/internal/domain"
-	"mendora/internal/harness/sandbox"
-	"mendora/internal/store"
+	"niuma/internal/auth"
+	"niuma/internal/domain"
+	"niuma/internal/harness/sandbox"
+	"niuma/internal/store"
 )
 
 func (s *Server) handleTicketDuplicates(w http.ResponseWriter, r *http.Request) {

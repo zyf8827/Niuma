@@ -11,9 +11,9 @@ import (
 
 	"github.com/go-ldap/ldap/v3"
 
-	"mendora/internal/config"
-	"mendora/internal/domain"
-	"mendora/internal/store"
+	"niuma/internal/config"
+	"niuma/internal/domain"
+	"niuma/internal/store"
 )
 
 var ErrLDAPUnavailable = errors.New("LDAP authentication unavailable")

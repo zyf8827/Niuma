@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"mendora/internal/auth"
-	"mendora/internal/config"
-	"mendora/internal/domain"
-	"mendora/internal/store"
+	"niuma/internal/auth"
+	"niuma/internal/config"
+	"niuma/internal/domain"
+	"niuma/internal/store"
 )
 
 func TestDwsManageEndpoints_DeviceLoginPollCancelAndLogout(t *testing.T) {
@@ -40,7 +40,7 @@ func TestDwsManageEndpoints_DeviceLoginPollCancelAndLogout(t *testing.T) {
 set -e
 if [ "$1" = "auth" ] && [ "$2" = "status" ]; then
   if [ -f "$DWS_CONFIG_DIR/.authed" ]; then
-    echo '{"authenticated":true,"corp_name":"MendoraCorp","user_name":"Assistant","version_check":{"current":"v1.0.69"}}'
+    echo '{"authenticated":true,"corp_name":"NiuMaCorp","user_name":"Assistant","version_check":{"current":"v1.0.69"}}'
   else
     echo '{"authenticated":false,"message":"未登录"}'
   fi

@@ -398,14 +398,14 @@ export function TicketDetailPage() {
                       <Space wrap size={6}>
                         <Tag>{e.type}</Tag>
                         {e.repo && (
-                          <Tag className="mendora-tag-wrap" color="default">
+                          <Tag className="niuma-tag-wrap" color="default">
                             {e.repo}/{e.path}:{e.lines}@{e.commit}
                           </Tag>
                         )}
-                        {e.file_id && <Tag className="mendora-tag-wrap">file:{e.file_id} ({e.lines})</Tag>}
+                        {e.file_id && <Tag className="niuma-tag-wrap">file:{e.file_id} ({e.lines})</Tag>}
                       </Space>
                       {e.excerpt && (
-                        <div style={{ color: 'var(--mendora-muted)', fontSize: 12, marginTop: 2 }}>{e.excerpt}</div>
+                        <div style={{ color: 'var(--niuma-muted)', fontSize: 12, marginTop: 2 }}>{e.excerpt}</div>
                       )}
                     </li>
                   ))}
@@ -530,9 +530,9 @@ export function TicketDetailPage() {
                                   key={file.name}
                                   style={{
                                     padding: 10,
-                                    border: '1px solid var(--mendora-border)',
+                                    border: '1px solid var(--niuma-border)',
                                     borderRadius: 8,
-                                    background: 'var(--mendora-surface-subtle)',
+                                    background: 'var(--niuma-surface-subtle)',
                                   }}
                                 >
                                   <Space wrap>
@@ -571,7 +571,7 @@ export function TicketDetailPage() {
                                     ) : textPreview.error instanceof Error ? (
                                       <Typography.Text type="danger">{textPreview.error.message}</Typography.Text>
                                     ) : (
-                                      <pre className="mendora-json-pre">{textPreview.data}</pre>
+                                      <pre className="niuma-json-pre">{textPreview.data}</pre>
                                     )
                                   )}
                                 </div>
@@ -655,7 +655,7 @@ export function TicketDetailPage() {
                 </Typography.Text>
                 <Space direction="vertical" size={6} style={{ width: '100%' }}>
                   {ticket.repo_snapshots.map((s, i) => (
-                    <Tag key={i} className="mendora-tag-wrap" style={{ marginInlineEnd: 0 }}>
+                    <Tag key={i} className="niuma-tag-wrap" style={{ marginInlineEnd: 0 }}>
                       {s.repo_name} ({s.branch}@{s.commit_sha})
                     </Tag>
                   ))}
@@ -727,7 +727,7 @@ export function TicketDetailPage() {
             <CodeEditor placeholder="说明原因和修复内容" />
           </Form.Item>
           <Form.Item name="notify_reporter" valuePropName="checked" initialValue={false}>
-            <Checkbox>在原群通知提问人</Checkbox>
+            <Checkbox>通过项目通知渠道发送修复通知（Webhook / 邮箱）</Checkbox>
           </Form.Item>
         </Form>
       </Modal>

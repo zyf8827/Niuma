@@ -29,7 +29,7 @@ import {
 } from 'antd';
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
-import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Link, Navigate, NavLink, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { api } from '../api/client';
 import { CodeEditor } from '../components/CodeEditor';
 import { ProjectQARecords } from '../components/ProjectQARecords';
@@ -45,7 +45,9 @@ import {
   type TechAssistTargetForm,
 } from '../components/TechAssistTargetsField';
 import {
+  PROJECT_SETTINGS_SECTIONS,
   isProjectSection,
+  isProjectSettingsSection,
   parseProjectSectionPath,
   projectSectionPath,
   type ProjectSection,
@@ -285,11 +287,13 @@ export function ProjectDetailPage() {
       </div>
     ) : null;
 
+  const settingsSection = isProjectSettingsSection(section) ? section : undefined;
+
   return (
     <>
       {pane('tickets', (
-        <Card size="small" className="mendora-table-card" styles={{ body: { padding: 0 } }}>
-          <div className="mendora-toolbar">
+        <Card size="small" className="niuma-table-card niuma-table-card--with-toolbar" styles={{ body: { padding: 0 } }}>
+          <div className="niuma-toolbar">
             <Space wrap style={{ flex: '1 1 280px' }}>
               <Input.Search
                 allowClear
@@ -320,11 +324,12 @@ export function ProjectDetailPage() {
               新建工单
             </Button>
           </div>
+          {/* Column widths include the 16px cell padding of .niuma-table-card--with-toolbar. */}
           <Table<Ticket>
             size="small"
             rowKey="id"
             tableLayout="fixed"
-            scroll={{ x: 720 }}
+            scroll={{ x: 832 }}
             loading={ticketsLoading}
             dataSource={ticketsData?.items ?? []}
             onRow={(record) => ({
@@ -332,13 +337,13 @@ export function ProjectDetailPage() {
               style: { cursor: 'pointer' },
             })}
             columns={[
-              { title: '编号', dataIndex: 'number', width: 100, ellipsis: true, render: (v: string) => <Typography.Text strong>{v}</Typography.Text> },
+              { title: '编号', dataIndex: 'number', width: 116, ellipsis: true, render: (v: string) => <Typography.Text strong>{v}</Typography.Text> },
               { title: '标题', dataIndex: 'title', ellipsis: true },
-              { title: '状态', dataIndex: 'status', width: 110, render: (s) => <TicketStatusTag status={s} /> },
-              { title: '模式', dataIndex: 'handling_mode', width: 92, render: (m) => <HandlingModeTag mode={m} /> },
-              { title: '类型', dataIndex: 'issue_kind', width: 84, render: (k) => <IssueKindTag kind={k} /> },
-              { title: '优先级', dataIndex: 'priority', width: 80, render: (v: string) => <PriorityTag priority={v} /> },
-              { title: '上报人', dataIndex: 'reporter_name', width: 110, ellipsis: true, render: (v: string) => v || '-' },
+              { title: '状态', dataIndex: 'status', width: 126, render: (s) => <TicketStatusTag status={s} /> },
+              { title: '模式', dataIndex: 'handling_mode', width: 108, render: (m) => <HandlingModeTag mode={m} /> },
+              { title: '类型', dataIndex: 'issue_kind', width: 100, render: (k) => <IssueKindTag kind={k} /> },
+              { title: '优先级', dataIndex: 'priority', width: 96, render: (v: string) => <PriorityTag priority={v} /> },
+              { title: '上报人', dataIndex: 'reporter_name', width: 126, ellipsis: true, render: (v: string) => v || '-' },
             ]}
           />
         </Card>
@@ -360,7 +365,27 @@ export function ProjectDetailPage() {
 
       {pane('repos', <ProjectReposPanel projectId={projectId} readonly={!isSuperAdmin} />)}
 
-      {pane('dingtalk', (
+      {/* Settings sections share a persistent left menu, like the system settings page. The
+          wrapper stays mounted on object sections (hidden) so visited panes keep unsaved
+          edits, matching the pane() behavior above. */}
+      <div hidden={settingsSection === undefined}>
+        <div className={settingsSection ? 'niuma-settings-layout' : undefined}>
+          {settingsSection && (
+            <nav className="niuma-settings-menu" aria-label="项目设置">
+              {PROJECT_SETTINGS_SECTIONS.map((item) => (
+                <NavLink
+                  key={item.key}
+                  to={projectSectionPath(projectId, item.key)}
+                  className={`niuma-settings-menu-item${item.key === settingsSection ? ' is-active' : ''}`}
+                  aria-current={item.key === settingsSection ? 'page' : undefined}
+                >
+                  {item.label}
+                </NavLink>
+              ))}
+            </nav>
+          )}
+          <div className="niuma-settings-body">
+            {pane('dingtalk', (
         <Card title="钉钉接入" styles={{ body: { padding: '18px 20px 20px' } }}>
           <ProjectDingTalkGroupsCard
             project={project}
@@ -414,7 +439,7 @@ export function ProjectDetailPage() {
                 style={{ marginBottom: 16 }}
                 message={
                   <span>
-                    下面按 Agent 分开。模型档位在 <Link to="/system">系统设置 → 模型配置</Link> 维护。沙箱资源、上下文压缩和单次模型调用超时对调度、工单、知识库迁移共用，在{' '}
+                    下面按 Agent 分开。模型档位在 <Link to="/system">系统设置 → 模型配置</Link> 维护。上下文压缩和单次模型调用超时对调度、工单、知识库迁移共用；沙箱资源对工单和知识库迁移共用，均在{' '}
                     <Link to="/system">系统设置 → 执行与运行</Link>。
                   </span>
                 }
@@ -832,6 +857,9 @@ export function ProjectDetailPage() {
           </Space>
         </Card>
       ))}
+          </div>
+        </div>
+      </div>
 
       {section === null && (
         <Card>

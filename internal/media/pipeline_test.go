@@ -4,14 +4,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"mendora/internal/config"
 )
 
 func TestPlanAudioSegments_TruncatesLongAudio(t *testing.T) {
-	cfg := config.MediaConfig{AudioMaxMinutes: 10, AudioSegmentSeconds: 180}
 	// 18-minute audio (1080s) -> truncated to 10 minutes (600s) -> 4 segments (180, 180, 180, 60)
-	plan := PlanAudioSegments(1080, cfg)
+	plan := PlanAudioSegments(1080, 10, 180)
 	if !plan.Truncated || plan.EffectiveSec != 600 || len(plan.Segments) != 4 {
 		t.Fatalf("unexpected audio plan: %+v", plan)
 	}
@@ -20,14 +17,22 @@ func TestPlanAudioSegments_TruncatesLongAudio(t *testing.T) {
 	}
 
 	// Short 2-minute audio -> not truncated, 1 segment
-	short := PlanAudioSegments(120, cfg)
+	short := PlanAudioSegments(120, 10, 180)
 	if short.Truncated || len(short.Segments) != 1 || short.Segments[0].DurationSec != 120 {
 		t.Fatalf("unexpected short audio plan: %+v", short)
 	}
 }
 
+func TestPlanAudioSegments_ZeroValuesUseDefaults(t *testing.T) {
+	plan := PlanAudioSegments(1080, 0, 0)
+	if !plan.Truncated || plan.EffectiveSec != 600 || len(plan.Segments) != 4 {
+		t.Fatalf("zero values should fall back to 10 minutes / 180 seconds: %+v", plan)
+	}
+}
+
 func TestVideoKeyframeArgs(t *testing.T) {
-	args := BuildSceneKeyframeArgs("/tmp/v.mp4", "/tmp/f_%03d.jpg", config.Default().Media)
+	// Zero values fall back to a 0.15 threshold, a 2 second interval and 16 frames.
+	args := BuildSceneKeyframeArgs("/tmp/v.mp4", "/tmp/f_%03d.jpg", 0, 0, 0)
 	if !slices.Contains(args, "16") {
 		t.Fatalf("expected max keyframes 16 in %v", args)
 	}

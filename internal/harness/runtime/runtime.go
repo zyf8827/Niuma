@@ -7,9 +7,9 @@ import (
 	"sync"
 	"time"
 
-	"mendora/internal/domain"
-	"mendora/internal/harness/llm"
-	"mendora/internal/harness/tool"
+	"niuma/internal/domain"
+	"niuma/internal/harness/llm"
+	"niuma/internal/harness/tool"
 )
 
 type Limits struct {

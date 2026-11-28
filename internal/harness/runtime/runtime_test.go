@@ -6,9 +6,9 @@ import (
 	"errors"
 	"testing"
 
-	"mendora/internal/domain"
-	"mendora/internal/harness/llm"
-	"mendora/internal/harness/tool"
+	"niuma/internal/domain"
+	"niuma/internal/harness/llm"
+	"niuma/internal/harness/tool"
 )
 
 func TestValidateConclusion_EvidenceGuard(t *testing.T) {

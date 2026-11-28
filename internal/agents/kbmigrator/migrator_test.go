@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"mendora/internal/domain"
-	"mendora/internal/harness/llm"
-	"mendora/internal/knowledge/builtin"
-	"mendora/internal/store"
+	"niuma/internal/domain"
+	"niuma/internal/harness/llm"
+	"niuma/internal/knowledge/builtin"
+	"niuma/internal/store"
 )
 
 func createTestZip(t *testing.T, entries map[string][]byte) string {

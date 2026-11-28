@@ -10,11 +10,11 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
-	"mendora/internal/domain"
-	"mendora/internal/store"
+	"niuma/internal/domain"
+	"niuma/internal/store"
 )
 
-const CookieName = "mendora_session"
+const CookieName = "niuma_session"
 
 type ctxKey struct{}
 

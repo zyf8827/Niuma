@@ -7,7 +7,7 @@ import (
 	"sort"
 	"strings"
 
-	"mendora/internal/harness/llm"
+	"niuma/internal/harness/llm"
 )
 
 // Structured compaction prompt adapted from pi's durable/src/harness/compaction.ts & coding-agent/compaction/utils.ts.

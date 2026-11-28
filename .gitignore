@@ -1,7 +1,7 @@
 # Binaries & build artifacts
 /bin/
 /dist/
-/mendora
+/niuma
 *.exe
 *.test
 *.out
@@ -13,7 +13,7 @@ coverage.txt
 /dws/
 .env
 .env.local
-mendora.yaml
+niuma.yaml
 
 # Frontend
 web/node_modules/

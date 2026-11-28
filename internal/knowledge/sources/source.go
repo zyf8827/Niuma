@@ -3,7 +3,7 @@ package sources
 import (
 	"context"
 
-	"mendora/internal/harness/tool"
+	"niuma/internal/harness/tool"
 )
 
 type Mode string

@@ -14,8 +14,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"mendora/internal/config"
-	"mendora/internal/domain"
+	"niuma/internal/config"
+	"niuma/internal/domain"
 )
 
 // ErrStreamIdleTimeout is returned when an LLM request produces no bytes within the idle deadline.
@@ -210,24 +210,29 @@ func ResolveCapability(kind config.ModelKind, proj domain.ProjectModelConfig, sy
 
 // OpenAICompatGateway calls OpenAI-compatible endpoints (DashScope/Qwen, DeepSeek, Kimi, GLM).
 type OpenAICompatGateway struct {
-	cfg         config.LLMConfig
-	http        *http.Client
-	streamHTTP  *http.Client
-	idleTimeout time.Duration
-	redactor    Redactor
-	usage       UsageRecorder
+	cfg           config.LLMConfig
+	http          *http.Client
+	streamHTTP    *http.Client
+	idleTimeout   time.Duration
+	retryAttempts int
+	redactor      Redactor
+	usage         UsageRecorder
 }
+
+// defaultRetryAttempts is the number of tries per chat call when no explicit retry cap is set.
+const defaultRetryAttempts = 3
 
 func NewGateway(cfg config.LLMConfig, redactor Redactor) *OpenAICompatGateway {
 	if redactor == nil {
 		redactor = NoopRedactor{}
 	}
 	return &OpenAICompatGateway{
-		cfg:         cfg,
-		http:        &http.Client{Timeout: 120 * time.Second},
-		streamHTTP:  &http.Client{},
-		idleTimeout: 120 * time.Second,
-		redactor:    redactor,
+		cfg:           cfg,
+		http:          &http.Client{Timeout: 120 * time.Second},
+		streamHTTP:    &http.Client{},
+		idleTimeout:   120 * time.Second,
+		retryAttempts: defaultRetryAttempts,
+		redactor:      redactor,
 	}
 }
 
@@ -236,6 +241,13 @@ func (g *OpenAICompatGateway) SetHTTPTimeout(d time.Duration) {
 	if d > 0 {
 		g.http.Timeout = d
 		g.idleTimeout = d
+	}
+}
+
+// SetRetryAttempts caps tries per chat call. Values below 1 keep the built-in default of 3.
+func (g *OpenAICompatGateway) SetRetryAttempts(n int) {
+	if n >= 1 {
+		g.retryAttempts = n
 	}
 }
 
@@ -300,7 +312,10 @@ func (g *OpenAICompatGateway) resolveFallbackProfile(fb string, primary config.M
 }
 
 func (g *OpenAICompatGateway) chatWithRetry(ctx context.Context, prof config.ModelProfile, prov config.ProviderConfig, req ChatRequest) (*ChatResponse, error) {
-	const maxAttempts = 3
+	maxAttempts := g.retryAttempts
+	if maxAttempts < 1 {
+		maxAttempts = defaultRetryAttempts
+	}
 	var lastErr error
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		if attempt > 0 {

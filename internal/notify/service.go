@@ -150,7 +150,7 @@ func (s *Service) sendWebhook(ctx context.Context, t Target, msg Message) error 
 	if t.Secret != "" {
 		mac := hmac.New(sha256.New, []byte(t.Secret))
 		mac.Write(body)
-		req.Header.Set("X-Mendora-Signature", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+		req.Header.Set("X-NiuMa-Signature", "sha256="+hex.EncodeToString(mac.Sum(nil)))
 	}
 	resp, err := s.httpClient.Do(req)
 	if err != nil {

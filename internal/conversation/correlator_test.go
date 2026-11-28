@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"mendora/internal/domain"
+	"niuma/internal/domain"
 )
 
 func TestCorrelator_Rules(t *testing.T) {

@@ -7,10 +7,10 @@ import (
 	"strings"
 	"time"
 
-	"mendora/internal/channel"
-	"mendora/internal/domain"
-	"mendora/internal/harness/llm"
-	"mendora/internal/store"
+	"niuma/internal/channel"
+	"niuma/internal/domain"
+	"niuma/internal/harness/llm"
+	"niuma/internal/store"
 )
 
 func (s *Server) processSymptomJob(ctx context.Context) error {

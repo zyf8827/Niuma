@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="864" height="192" viewBox="0 0 144 32" shape-rendering="crispEdges">
+  <title>牛馬 · NiuMa</title>
+  <defs>
+    <pattern id="dots" width="3" height="3" patternUnits="userSpaceOnUse">
+      <rect width="1" height="1" fill="#d9dbc9"/>
+    </pattern>
+  </defs>
+  <path fill="#f6f4e6" d="M1 0h142v1h1v30h-1v1H1v-1H0V1h1Z"/>
+  <path fill="url(#dots)" d="M3 3h27v3h-6v3h-6v3h-6v3H3zm138 26h-27v-3h6v-3h6v-3h6v-3h9z"/>
+  <g transform="translate(49 8)">
+    <path fill="#112f35" d="M1 0h14v1h1v14h-1v1H1v-1H0V1h1Z"/>
+    <path fill="#f6f4de" d="M9 2h1v2h1v1h1v2h1v1h1v1h1v2h-1v1h-2v-1h-2v-1H9v2H8v2H7v1H2v-2h1v-2h1V9H3V8h1V7H3V6h2V5h1V4h2V3h1Z"/>
+    <path fill="#ffad64" d="M2 2h1v2h1v1h2v1h2v2H5V7H4V6H3V5H2Z"/>
+    <path fill="#112f35" d="M10 6h1v1h-1zm3 3h1v1h-1z"/>
+  </g>
+  <g fill="#112f35">
+    <path d="M71 10H72V12H75V10H76V12H80V13H76V16H81V17H76V21H75V17H70V16H75V13H72V14H71ZM70 14H71V15H70Z"/>
+    <path d="M85 10H93V11H90V12H93V13H90V14H93V15H90V16H94V20H93V17H85ZM86 11V12H89V11ZM86 13V14H89V13ZM86 15V16H89V15ZM84 18H85V20H84ZM86 18H87V20H86ZM88 18H89V20H88ZM90 18H91V20H90ZM83 20H84V21H83ZM91 20H93V21H91Z"/>
+  </g>
+</svg>

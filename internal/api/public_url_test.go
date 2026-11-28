@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"mendora/internal/config"
+	"niuma/internal/config"
 )
 
 func TestSystemSettings_PublicBaseURL(t *testing.T) {
@@ -22,25 +22,25 @@ func TestSystemSettings_PublicBaseURL(t *testing.T) {
 		return resp
 	}
 
-	resp := put(`{"server":{"public_base_url":"https://mendora.example.com/"}}`)
+	resp := put(`{"server":{"public_base_url":"https://niuma.example.com/"}}`)
 	if resp.Code != http.StatusOK {
 		t.Fatalf("status %d, want 200: %s", resp.Code, resp.Body.String())
 	}
 	if strings.Contains(resp.Body.String(), "super-secret") {
 		t.Fatalf("response leaked session secret")
 	}
-	if cfg.Server.PublicBaseURL != "https://mendora.example.com" {
+	if cfg.Server.PublicBaseURL != "https://niuma.example.com" {
 		t.Fatalf("stored %q", cfg.Server.PublicBaseURL)
 	}
-	if !strings.Contains(resp.Body.String(), `"public_base_url":"https://mendora.example.com"`) {
+	if !strings.Contains(resp.Body.String(), `"public_base_url":"https://niuma.example.com"`) {
 		t.Fatalf("response missing public base: %s", resp.Body.String())
 	}
 
-	resp = put(`{"server":{"public_base_url":"https://mendora.example.com/api"}}`)
+	resp = put(`{"server":{"public_base_url":"https://niuma.example.com/api"}}`)
 	if resp.Code != http.StatusBadRequest {
 		t.Fatalf("status %d, want 400: %s", resp.Code, resp.Body.String())
 	}
-	if cfg.Server.PublicBaseURL != "https://mendora.example.com" {
+	if cfg.Server.PublicBaseURL != "https://niuma.example.com" {
 		t.Fatalf("rejected update changed stored value to %q", cfg.Server.PublicBaseURL)
 	}
 
@@ -49,7 +49,7 @@ func TestSystemSettings_PublicBaseURL(t *testing.T) {
 	if reset.Code != http.StatusOK {
 		t.Fatalf("reset status %d: %s", reset.Code, reset.Body.String())
 	}
-	if cfg.Server.PublicBaseURL != "https://mendora.example.com" {
+	if cfg.Server.PublicBaseURL != "https://niuma.example.com" {
 		t.Fatalf("reset cleared public base: %q", cfg.Server.PublicBaseURL)
 	}
 

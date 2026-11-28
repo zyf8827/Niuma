@@ -12,10 +12,10 @@ import (
 	"strings"
 	"testing"
 
-	"mendora/internal/auth"
-	"mendora/internal/config"
-	"mendora/internal/domain"
-	"mendora/internal/store"
+	"niuma/internal/auth"
+	"niuma/internal/config"
+	"niuma/internal/domain"
+	"niuma/internal/store"
 )
 
 func TestTechAssistFiles_ReadsOldAndUniqueNames(t *testing.T) {

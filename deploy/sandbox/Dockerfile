@@ -1,6 +1,6 @@
-# Mendora 默认 Agent 执行沙箱镜像（参考 dt-deploy-platform/docker/ai-agent-runtime）
+# NiuMa 默认 Agent 执行沙箱镜像（参考 dt-deploy-platform/docker/ai-agent-runtime）
 # 在可联网构建机上构建（APT / PyPI / Node.js / npm 均使用国内镜像源），内网主机通过 docker save/load 导入；运行时断网不拉取镜像。
-# 构建：docker build -t mendora-agent-runtime:3.12 deploy/sandbox
+# 构建：docker build -t niuma-agent-runtime:3.12 deploy/sandbox
 
 ARG PYTHON_IMAGE=python:3.12-slim
 FROM ${PYTHON_IMAGE}

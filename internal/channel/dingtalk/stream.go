@@ -17,7 +17,7 @@ import (
 
 const (
 	streamCallbackBotTopic       = "/v1.0/im/bot/messages/get"
-	streamDefaultUA              = "mendora-dingtalk-stream/1.0"
+	streamDefaultUA              = "niuma-dingtalk-stream/1.0"
 	streamDefaultPingInterval    = 20 * time.Second
 	streamDefaultReadTimeout     = 45 * time.Second
 	streamDefaultInitialBackoff  = 1 * time.Second
@@ -332,7 +332,7 @@ func (s *StreamClient) connectAndServe(ctx context.Context, isReconnect bool, co
 				case <-connCtx.Done():
 					return
 				case <-ticker.C:
-					if err := ws.WritePing([]byte("mendora-ping")); err != nil {
+					if err := ws.WritePing([]byte("niuma-ping")); err != nil {
 						_ = ws.Close()
 						return
 					}

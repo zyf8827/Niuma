@@ -9,11 +9,11 @@ import (
 	"strings"
 	"testing"
 
-	"mendora/internal/auth"
-	"mendora/internal/config"
-	"mendora/internal/domain"
-	"mendora/internal/harness/memory"
-	"mendora/internal/store"
+	"niuma/internal/auth"
+	"niuma/internal/config"
+	"niuma/internal/domain"
+	"niuma/internal/harness/memory"
+	"niuma/internal/store"
 )
 
 func TestMemoryReflection_UpdatesOnlyProjectRoleMemory(t *testing.T) {

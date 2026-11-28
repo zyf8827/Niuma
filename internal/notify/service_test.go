@@ -15,18 +15,18 @@ func TestNotify_OmitsEmptyWebLink(t *testing.T) {
 	if strings.Contains(md, "点击前往") || strings.Contains(md, "](") {
 		t.Fatalf("empty web url should omit the link: %s", md)
 	}
-	mail := emailBody("mendora@corp.com", []string{"a@corp.com"}, msg)
+	mail := emailBody("niuma@corp.com", []string{"a@corp.com"}, msg)
 	if strings.Contains(mail, "链接:") {
 		t.Fatalf("empty web url should omit the email link: %s", mail)
 	}
 
-	msg.WebURL = "https://mendora.example.com/tickets/tkt_1"
+	msg.WebURL = "https://niuma.example.com/tickets/tkt_1"
 	md = dingTalkMarkdown(msg)
-	if !strings.Contains(md, "[点击前往 Web 处理](https://mendora.example.com/tickets/tkt_1)") {
+	if !strings.Contains(md, "[点击前往 Web 处理](https://niuma.example.com/tickets/tkt_1)") {
 		t.Fatalf("expected ticket link, got %s", md)
 	}
-	mail = emailBody("mendora@corp.com", []string{"a@corp.com"}, msg)
-	if !strings.Contains(mail, "链接: https://mendora.example.com/tickets/tkt_1\n") {
+	mail = emailBody("niuma@corp.com", []string{"a@corp.com"}, msg)
+	if !strings.Contains(mail, "链接: https://niuma.example.com/tickets/tkt_1\n") {
 		t.Fatalf("expected email link, got %s", mail)
 	}
 }
@@ -36,7 +36,7 @@ func TestNotify_WebhookSignatureAndDedupe(t *testing.T) {
 	var hits int
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits++
-		gotSig = r.Header.Get("X-Mendora-Signature")
+		gotSig = r.Header.Get("X-NiuMa-Signature")
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer ts.Close()

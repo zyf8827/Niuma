@@ -10,9 +10,9 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"mendora/internal/auth"
-	"mendora/internal/domain"
-	"mendora/internal/store"
+	"niuma/internal/auth"
+	"niuma/internal/domain"
+	"niuma/internal/store"
 )
 
 func requireMemoryRole(next http.Handler) http.Handler {

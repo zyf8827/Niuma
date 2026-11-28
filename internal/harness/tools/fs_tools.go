@@ -15,8 +15,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"mendora/internal/harness/sandbox"
-	"mendora/internal/harness/tool"
+	"niuma/internal/harness/sandbox"
+	"niuma/internal/harness/tool"
 )
 
 const (
@@ -35,6 +35,8 @@ type FSBridge struct {
 	Sandbox            *sandbox.Manager // Optional
 	BashDefaultTimeout time.Duration    // 0 uses 120s
 	BashMaxTimeout     time.Duration    // 0 uses 600s
+	InlineMaxBytes     int              // 0 uses sandbox.MaxInlineOutputBytes
+	InlineMaxLines     int              // 0 uses sandbox.MaxInlineOutputLines
 	mu                 sync.Mutex
 	fileLocks          map[string]*sync.Mutex
 }
@@ -46,6 +48,12 @@ func NewFSBridge(mounts sandbox.MountSpec, containerName string, sbx *sandbox.Ma
 		Sandbox:       sbx,
 		fileLocks:     make(map[string]*sync.Mutex),
 	}
+}
+
+// truncate applies the bridge's inline output limits to a tool result, spilling the full
+// output into the workspace when either limit is exceeded.
+func (b *FSBridge) truncate(output string) string {
+	return sandbox.TruncateOrSpillWith(output, b.Mounts.WorkspaceDir, b.InlineMaxBytes, b.InlineMaxLines)
 }
 
 func (b *FSBridge) lockFile(p string) func() {
@@ -503,9 +511,9 @@ func (t *GrepTool) Run(ctx context.Context, args json.RawMessage, _ *tool.Env) (
 		if len(out) == 0 {
 			out = []byte(err.Error())
 		}
-		return tool.Result{Output: sandbox.TruncateOrSpill(string(out), t.bridge.Mounts.WorkspaceDir), IsError: true}, nil
+		return tool.Result{Output: t.bridge.truncate(string(out)), IsError: true}, nil
 	}
-	return tool.Result{Output: sandbox.TruncateOrSpill(string(out), t.bridge.Mounts.WorkspaceDir)}, nil
+	return tool.Result{Output: t.bridge.truncate(string(out))}, nil
 }
 
 // --- 5. BashTool (pi-style tail retention + spill path + structured exitCode) ---

@@ -6,7 +6,7 @@ import (
 	"sort"
 	"time"
 
-	"mendora/internal/domain"
+	"niuma/internal/domain"
 )
 
 func qaRunID(event *domain.TicketEvent) string {

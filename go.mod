@@ -1,4 +1,4 @@
-module mendora
+module niuma
 
 go 1.26.0
 

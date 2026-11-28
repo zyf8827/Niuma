@@ -17,10 +17,10 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"mendora/internal/channel"
-	"mendora/internal/domain"
-	"mendora/internal/store"
-	"mendora/internal/ticket"
+	"niuma/internal/channel"
+	"niuma/internal/domain"
+	"niuma/internal/store"
+	"niuma/internal/ticket"
 )
 
 func loadTicketLinkKey(dataDir string) ([]byte, error) {

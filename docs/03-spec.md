@@ -468,7 +468,7 @@ models:                      # 每项均可留空（inherit），按：Project �
   asr: null
   rerank: null
 sandbox:
-  image: null                # 留空继承系统默认镜像（mendora-agent-runtime:3.12）
+  image: null                # 留空继承系统默认镜像（niuma-agent-runtime:3.12）
   run_as: "10001:10001"
   cpu: 2
   memory_mb: 4096
@@ -519,7 +519,7 @@ role_default_profiles:            # 系统级按角色可选默认（留空则�
   asr: asr
   embedding: embed
   rerank: rerank
-default_sandbox_image: "mendora-agent-runtime:3.12"
+default_sandbox_image: "niuma-agent-runtime:3.12"
 model_profiles:
   fast:   {provider: dashscope, model: "<快速模型>", max_context: 128000}
   strong: {provider: deepseek,  model: "<强推理模型>", max_context: 128000, fallback: [moonshot/<模型>]}

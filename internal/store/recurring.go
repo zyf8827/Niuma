@@ -7,7 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"mendora/internal/domain"
+	"niuma/internal/domain"
 )
 
 type TicketKBProposal struct {

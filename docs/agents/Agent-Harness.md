@@ -105,7 +105,7 @@ type Tool interface {
 ```
 
 - `BuildRunArgs` 生成的 `docker run` 参数是**唯一**的容器创建入口：`--network=none --read-only --tmpfs /tmp --user <run_as> --cpus --memory --pids-limit 512 -w /workspace`。安全参数不接受来自模型或调用方的输入，新增参数时保持这个原则。
-- 容器名是 `mendora-<PROJECT_KEY>-<AgentID>`。`StartContainer` 发现同名容器已存在就直接 `docker start`，不会应用新的挂载或资源配置。
+- 容器名是 `niuma-<PROJECT_KEY>-<AgentID>`。`StartContainer` 发现同名容器已存在就直接 `docker start`，不会应用新的挂载或资源配置。
 - `ValidateWorkspaceWritePath` 是写路径的唯一校验：绝对路径必须在 `/workspace` 下，相对路径按 `/workspace` 解析。
 - `Manager.Exec` 即 `docker exec <容器> bash -lc <命令>`，超时默认 120 秒、上限 600 秒。
 - `TruncateOrSpill`：输出超过 16KB 或 400 行时，把完整输出写到 `<workspace>/.out/out_<id>.txt`，只回传头 4KB、尾 4KB 和落盘路径。截断按完整行与 UTF-8 边界对齐，不会切断中文字符。
@@ -125,7 +125,7 @@ type Tool interface {
 - 容器模式（`Sandbox` 与 `ContainerName` 都设置）：`bash` 通过 `docker exec` 在容器内运行，输出走 `TruncateOrSpill`（头尾各 4KB 加落盘路径）。
 - 主机回退模式：`bash` 直接在**宿主机**上执行 `bash -lc`，工作目录是工作区目录——没有断网、只读根、资源限制；输出保留尾部 2000 行 / 50KB，完整输出落到 `.out/bash_<时间戳>.txt`。单测依赖这个模式；生产装配必须走容器模式。
 
-无论哪种模式，`read / write / edit / grep` 都由 mendora 进程在**主机侧**直接读写——`FSBridge` 把容器路径映射成主机路径，不进入容器。因此：
+无论哪种模式，`read / write / edit / grep` 都由 niuma 进程在**主机侧**直接读写——`FSBridge` 把容器路径映射成主机路径，不进入容器。因此：
 
 - `grep` 依赖宿主机装有 `rg`。
 - 容器路径与主机路径的对应关系只存在于 `FSBridge.ResolveReadPath`，新增挂载点要同步改它。

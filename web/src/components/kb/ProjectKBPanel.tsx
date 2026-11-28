@@ -667,7 +667,7 @@ export function ProjectKBPanel({ projectId }: { projectId: string }) {
                 />
               ) : (
                 <DirectoryTree
-                  className="mendora-kb-tree"
+                  className="niuma-kb-tree"
                   virtual={false}
                   blockNode
                   treeData={treeData}
@@ -675,7 +675,7 @@ export function ProjectKBPanel({ projectId }: { projectId: string }) {
                   expandedKeys={expandedKeys}
                   titleRender={(node) => (
                     <Tooltip title={String(node.title)} placement="right" mouseEnterDelay={0.2}>
-                      <span className="mendora-kb-tree-label">{String(node.title)}</span>
+                      <span className="niuma-kb-tree-label">{String(node.title)}</span>
                     </Tooltip>
                   )}
                   onExpand={(keys) => setExpandedKeys(keys.map(String))}

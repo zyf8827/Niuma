@@ -9,16 +9,20 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"mendora/internal/config"
-	"mendora/internal/domain"
-	"mendora/internal/harness/llm"
-	"mendora/internal/harness/runtime"
-	"mendora/internal/store"
+	"niuma/internal/config"
+	"niuma/internal/domain"
+	"niuma/internal/harness/llm"
+	"niuma/internal/harness/runtime"
+	"niuma/internal/store"
 )
 
 func (s *Server) llmGateway(cfg config.LLMConfig) *llm.OpenAICompatGateway {
 	gw := llm.NewGateway(cfg, nil)
 	gw.SetHTTPTimeout(s.llmHTTPTimeout())
+	s.cfgMu.RLock()
+	retryMax := s.cfg.Harness.LLMRetryMax
+	s.cfgMu.RUnlock()
+	gw.SetRetryAttempts(retryMax)
 	gw.SetUsageRecorder(s)
 	return gw
 }

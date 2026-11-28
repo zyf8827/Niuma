@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"time"
 
-	"mendora/internal/domain"
-	"mendora/internal/notify"
-	"mendora/internal/store"
-	"mendora/internal/ticket"
+	"niuma/internal/domain"
+	"niuma/internal/notify"
+	"niuma/internal/store"
+	"niuma/internal/ticket"
 )
 
 // TimeoutNotifyFunc is invoked when a timeout triggers a notification (escalation or reminder).

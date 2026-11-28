@@ -12,7 +12,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"mendora/internal/store"
+	"niuma/internal/store"
 )
 
 // ExportZip packs a ticket's full context (ticket.json, README.md, timeline.jsonl, agent runs/events, and attachments)

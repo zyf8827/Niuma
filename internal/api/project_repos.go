@@ -10,8 +10,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"mendora/internal/domain"
-	"mendora/internal/store"
+	"niuma/internal/domain"
+	"niuma/internal/store"
 )
 
 type projectRepoPayload struct {

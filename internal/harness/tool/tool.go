@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"mendora/internal/harness/llm"
+	"niuma/internal/harness/llm"
 )
 
 type Permission string

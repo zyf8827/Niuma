@@ -34,6 +34,10 @@ export function isProjectSection(key: string | null | undefined): key is Project
   return !!key && metaByKey.has(key as ProjectSection);
 }
 
+export function isProjectSettingsSection(key: string | null | undefined): key is ProjectSection {
+  return !!key && PROJECT_SETTINGS_SECTIONS.some((item) => item.key === key);
+}
+
 export function projectSectionMeta(key: ProjectSection): ProjectSectionMeta {
   return metaByKey.get(key)!;
 }

@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"mendora/internal/channel"
-	"mendora/internal/domain"
+	"niuma/internal/channel"
+	"niuma/internal/domain"
 )
 
 func TestParseBotCallback_RichTextAndReply(t *testing.T) {
@@ -90,7 +90,7 @@ func TestBotSender_ConclusionCardUsesPublicURL(t *testing.T) {
 		t.Fatalf("empty public url must not emit a ticket link: %s", raw)
 	}
 
-	const page = "https://mendora.example.com/public/tickets/tkt_1/signature"
+	const page = "https://niuma.example.com/public/tickets/tkt_1/signature"
 	if err := sender.SendConclusionCard(context.Background(), ts.URL, tk, page); err != nil {
 		t.Fatal(err)
 	}
@@ -257,7 +257,7 @@ func TestBotCallbackAndMentions_AlignedWithDingTalkDevtools(t *testing.T) {
 		},
 		AIConclusion: &domain.Conclusion{UserAdvice: "请刷新重试。"},
 	}
-	if err := sender.SendConclusionCard(context.Background(), ts.URL, tk, "https://mendora.example.com"); err != nil {
+	if err := sender.SendConclusionCard(context.Background(), ts.URL, tk, "https://niuma.example.com"); err != nil {
 		t.Fatalf("SendConclusionCard failed: %v", err)
 	}
 

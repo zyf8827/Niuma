@@ -6,10 +6,10 @@ import (
 	"strings"
 	"time"
 
-	"mendora/internal/agents/curator"
-	"mendora/internal/domain"
-	"mendora/internal/harness/llm"
-	"mendora/internal/store"
+	"niuma/internal/agents/curator"
+	"niuma/internal/domain"
+	"niuma/internal/harness/llm"
+	"niuma/internal/store"
 )
 
 // CurateClosedTicket extracts reusable public knowledge from a closed ticket when Curator is configured.

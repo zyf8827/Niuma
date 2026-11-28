@@ -15,8 +15,8 @@ import (
 	"strings"
 	"time"
 
-	"mendora/internal/channel"
-	"mendora/internal/domain"
+	"niuma/internal/channel"
+	"niuma/internal/domain"
 )
 
 type richSegment struct {

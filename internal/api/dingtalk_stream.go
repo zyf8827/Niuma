@@ -8,8 +8,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"mendora/internal/channel/dingtalk"
-	"mendora/internal/domain"
+	"niuma/internal/channel/dingtalk"
+	"niuma/internal/domain"
 )
 
 func (s *Server) dingtalkOpenAPIClient() *dingtalk.OpenAPIClient {

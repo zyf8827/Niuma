@@ -9,14 +9,14 @@ import (
 	"sync"
 	"time"
 
-	"mendora/internal/channel"
-	"mendora/internal/domain"
-	"mendora/internal/harness/llm"
-	"mendora/internal/harness/memory"
-	"mendora/internal/harness/runtime"
-	"mendora/internal/harness/tool"
-	"mendora/internal/knowledge/builtin"
-	"mendora/internal/store"
+	"niuma/internal/channel"
+	"niuma/internal/domain"
+	"niuma/internal/harness/llm"
+	"niuma/internal/harness/memory"
+	"niuma/internal/harness/runtime"
+	"niuma/internal/harness/tool"
+	"niuma/internal/knowledge/builtin"
+	"niuma/internal/store"
 )
 
 const NoAnswer = "目前没有找到适用于这个问题的可靠说明。"

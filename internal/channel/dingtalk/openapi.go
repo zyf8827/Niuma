@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"mendora/internal/domain"
+	"niuma/internal/domain"
 )
 
 const defaultOpenAPIBase = "https://api.dingtalk.com"

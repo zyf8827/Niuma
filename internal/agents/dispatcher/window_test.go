@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"mendora/internal/channel"
+	"niuma/internal/channel"
 )
 
 func TestTrimWindow_DropsOldAndKeepsNewest(t *testing.T) {

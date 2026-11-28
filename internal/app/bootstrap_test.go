@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"mendora/internal/auth"
-	"mendora/internal/domain"
-	"mendora/internal/store"
+	"niuma/internal/auth"
+	"niuma/internal/domain"
+	"niuma/internal/store"
 )
 
 func TestEnsureBootstrapAdmin_CreatesOnce(t *testing.T) {

@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"mendora/internal/domain"
+	"niuma/internal/domain"
 )
 
 func TestMemoryStore_SumLLMUsage_TicketAgentAndRunsBeforeCalls(t *testing.T) {

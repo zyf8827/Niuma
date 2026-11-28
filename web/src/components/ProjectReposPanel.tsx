@@ -291,7 +291,7 @@ export function ProjectReposPanel({ projectId, readonly = false }: ProjectReposP
         <Alert type="error" showIcon style={{ marginBottom: 12 }} message={repos.error.message || '无法读取代码仓库'} />
       ) : null}
 
-      <Card size="small" className="mendora-table-card" styles={{ body: { padding: 0 } }}>
+      <Card size="small" className="niuma-table-card" styles={{ body: { padding: 0 } }}>
         <Table<ProjectRepo>
           rowKey="id"
           size="small"

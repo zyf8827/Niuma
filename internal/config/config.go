@@ -17,23 +17,10 @@ type Config struct {
 	Storage   StorageConfig   `yaml:"storage" json:"storage"`
 	Sandbox   SandboxConfig   `yaml:"sandbox" json:"sandbox"`
 	LLM       LLMConfig       `yaml:"llm" json:"llm"`
-	Media     MediaConfig     `yaml:"media" json:"media"`
 	Channel   ChannelConfig   `yaml:"channel" json:"channel"`
 	Harness   HarnessConfig   `yaml:"harness" json:"harness"`
 	Notify    NotifyConfig    `yaml:"notify" json:"notify"`
 	Retention RetentionConfig `yaml:"retention" json:"retention"`
-}
-
-// MediaConfig controls multimodal preprocessing, long-audio truncation/chunking, and video keyframe extraction.
-type MediaConfig struct {
-	AutoPreprocessEnabled    bool    `yaml:"auto_preprocess_enabled" json:"auto_preprocess_enabled"`
-	ImageVLMDescEnabled      bool    `yaml:"image_vlm_desc_enabled" json:"image_vlm_desc_enabled"`
-	MultimodalEmbedEnabled   bool    `yaml:"multimodal_embed_enabled" json:"multimodal_embed_enabled"`
-	AudioMaxMinutes          int     `yaml:"audio_max_minutes" json:"audio_max_minutes"`                     // Truncate audio longer than N minutes (default 10)
-	AudioSegmentSeconds      int     `yaml:"audio_segment_seconds" json:"audio_segment_seconds"`             // Chunk length sent to vLLM/OpenAI ASR (default 180s)
-	VideoSceneThreshold      float64 `yaml:"video_scene_threshold" json:"video_scene_threshold"`             // ffmpeg scene change threshold (default 0.15)
-	VideoFallbackIntervalSec int     `yaml:"video_fallback_interval_sec" json:"video_fallback_interval_sec"` // Guaranteed frame interval (default 2s)
-	VideoMaxKeyframes        int     `yaml:"video_max_keyframes" json:"video_max_keyframes"`                 // Max keyframes extracted on ingest (default 16)
 }
 
 type ServerConfig struct {
@@ -51,7 +38,7 @@ func NormalizePublicBaseURL(raw string) (string, error) {
 	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil {
-		return "", fmt.Errorf("对外地址须是 http 或 https 根地址，例如 https://mendora.example.com")
+		return "", fmt.Errorf("对外地址须是 http 或 https 根地址，例如 https://niuma.example.com")
 	}
 	if u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
 		return "", fmt.Errorf("对外地址不能带路径、参数或锚点")
@@ -104,7 +91,6 @@ type SandboxConfig struct {
 	DefaultCPU                int    `yaml:"default_cpu" json:"default_cpu"`
 	DefaultMemoryMB           int    `yaml:"default_memory_mb" json:"default_memory_mb"`
 	DefaultPidsLimit          int    `yaml:"default_pids_limit" json:"default_pids_limit"`
-	WorkspaceQuotaMB          int    `yaml:"workspace_quota_mb" json:"workspace_quota_mb"`
 	BashDefaultTimeoutSec     int    `yaml:"bash_default_timeout_sec" json:"bash_default_timeout_sec"`
 	BashMaxTimeoutSec         int    `yaml:"bash_max_timeout_sec" json:"bash_max_timeout_sec"`
 	ContainerKeepDaysOnClose  int    `yaml:"container_keep_days_on_close" json:"container_keep_days_on_close"`
@@ -121,8 +107,6 @@ type ChannelConfig struct {
 	DwsConfigDir                string `yaml:"dws_config_dir" json:"dws_config_dir"`
 	DingTalkPollIntervalSec     int    `yaml:"dingtalk_poll_interval_sec" json:"dingtalk_poll_interval_sec"`
 	MentionImmediatePullTimeout int    `yaml:"mention_immediate_pull_timeout_sec" json:"mention_immediate_pull_timeout_sec"`
-	UnattributedRetentionDays   int    `yaml:"unattributed_retention_days" json:"unattributed_retention_days"`
-	BotDisconnectAlertMinutes   int    `yaml:"bot_disconnect_alert_minutes" json:"bot_disconnect_alert_minutes"`
 	MaxArchiveExtractMB         int    `yaml:"max_archive_extract_mb" json:"max_archive_extract_mb"`
 	MaxArchiveExtractFiles      int    `yaml:"max_archive_extract_files" json:"max_archive_extract_files"`
 	MaxArchiveCompressionRatio  int    `yaml:"max_archive_compression_ratio" json:"max_archive_compression_ratio"`
@@ -134,7 +118,6 @@ type HarnessConfig struct {
 	CompactionKeepRecentTokens int     `yaml:"compaction_keep_recent_tokens" json:"compaction_keep_recent_tokens"`
 	MaxInlineOutputKB          int     `yaml:"max_inline_output_kb" json:"max_inline_output_kb"`
 	MaxInlineOutputLines       int     `yaml:"max_inline_output_lines" json:"max_inline_output_lines"`
-	ToolRetryMax               int     `yaml:"tool_retry_max" json:"tool_retry_max"`
 	LLMRetryMax                int     `yaml:"llm_retry_max" json:"llm_retry_max"`
 	LLMTimeoutSec              int     `yaml:"llm_timeout_sec" json:"llm_timeout_sec"`
 }
@@ -152,7 +135,6 @@ type NotifyConfig struct {
 
 type RetentionConfig struct {
 	AgentEventsDays int `yaml:"agent_events_days" json:"agent_events_days"`
-	AuditLogsDays   int `yaml:"audit_logs_days" json:"audit_logs_days"`
 }
 
 const EmbeddingRole = "embedding"
@@ -296,18 +278,17 @@ func Default() *Config {
 		Server: ServerConfig{
 			Addr:          ":18487",
 			DevSeed:       true,
-			SessionSecret: "mendora-dev-session-secret",
+			SessionSecret: "niuma-dev-session-secret",
 		},
 		Storage: StorageConfig{
 			DataDir: "./data",
 		},
 		Sandbox: SandboxConfig{
-			DefaultImage:              "mendora-agent-runtime:3.12",
+			DefaultImage:              "niuma-agent-runtime:3.12",
 			RunAs:                     "10001:10001",
 			DefaultCPU:                2,
 			DefaultMemoryMB:           4096,
 			DefaultPidsLimit:          512,
-			WorkspaceQuotaMB:          5120,
 			BashDefaultTimeoutSec:     120,
 			BashMaxTimeoutSec:         600,
 			ContainerKeepDaysOnClose:  7,
@@ -318,8 +299,6 @@ func Default() *Config {
 			DingTalkOpenAPIBase:         "https://api.dingtalk.com",
 			DingTalkPollIntervalSec:     30,
 			MentionImmediatePullTimeout: 3,
-			UnattributedRetentionDays:   30,
-			BotDisconnectAlertMinutes:   5,
 			MaxArchiveExtractMB:         1024,
 			MaxArchiveExtractFiles:      5000,
 			MaxArchiveCompressionRatio:  100,
@@ -328,9 +307,8 @@ func Default() *Config {
 		Harness: HarnessConfig{
 			CompactionTriggerRatio:     0.70,
 			CompactionKeepRecentTokens: 20000,
-			MaxInlineOutputKB:          32,
-			MaxInlineOutputLines:       800,
-			ToolRetryMax:               2,
+			MaxInlineOutputKB:          16,
+			MaxInlineOutputLines:       400,
 			LLMRetryMax:                3,
 			LLMTimeoutSec:              120,
 		},
@@ -342,17 +320,6 @@ func Default() *Config {
 		},
 		Retention: RetentionConfig{
 			AgentEventsDays: 180,
-			AuditLogsDays:   365,
-		},
-		Media: MediaConfig{
-			AutoPreprocessEnabled:    true,
-			ImageVLMDescEnabled:      true,
-			MultimodalEmbedEnabled:   true,
-			AudioMaxMinutes:          10,
-			AudioSegmentSeconds:      180,
-			VideoSceneThreshold:      0.15,
-			VideoFallbackIntervalSec: 2,
-			VideoMaxKeyframes:        16,
 		},
 		LLM: LLMConfig{
 			DefaultModelProfile: "strong",
@@ -393,10 +360,10 @@ func Load(path string) (*Config, error) {
 			return nil, fmt.Errorf("parse config %s: %w", path, err)
 		}
 	}
-	if v := os.Getenv("MENDORA_ADDR"); v != "" {
+	if v := os.Getenv("NIUMA_ADDR"); v != "" {
 		cfg.Server.Addr = v
 	}
-	if v := os.Getenv("MENDORA_PUBLIC_BASE_URL"); v != "" {
+	if v := os.Getenv("NIUMA_PUBLIC_BASE_URL"); v != "" {
 		cfg.Server.PublicBaseURL = v
 	}
 	publicBase, err := NormalizePublicBaseURL(cfg.Server.PublicBaseURL)
@@ -404,34 +371,34 @@ func Load(path string) (*Config, error) {
 		return nil, err
 	}
 	cfg.Server.PublicBaseURL = publicBase
-	if v := os.Getenv("MENDORA_DATABASE_URL"); v != "" {
+	if v := os.Getenv("NIUMA_DATABASE_URL"); v != "" {
 		cfg.Database.URL = v
 	}
-	if v := os.Getenv("MENDORA_DATA_DIR"); v != "" {
+	if v := os.Getenv("NIUMA_DATA_DIR"); v != "" {
 		cfg.Storage.DataDir = v
 	}
-	if v := os.Getenv("MENDORA_SANDBOX_IMAGE"); v != "" {
+	if v := os.Getenv("NIUMA_SANDBOX_IMAGE"); v != "" {
 		cfg.Sandbox.DefaultImage = v
 	}
-	if v := os.Getenv("MENDORA_SESSION_SECRET"); v != "" {
+	if v := os.Getenv("NIUMA_SESSION_SECRET"); v != "" {
 		cfg.Server.SessionSecret = v
 	}
-	if v := os.Getenv("MENDORA_DWS_CONFIG_DIR"); v != "" {
+	if v := os.Getenv("NIUMA_DWS_CONFIG_DIR"); v != "" {
 		cfg.Channel.DwsConfigDir = v
 	}
-	if v := os.Getenv("MENDORA_DINGTALK_BOT_MODE"); v != "" {
+	if v := os.Getenv("NIUMA_DINGTALK_BOT_MODE"); v != "" {
 		cfg.Channel.DingTalkBotMode = v
 	}
-	if v := os.Getenv("MENDORA_DINGTALK_APP_KEY"); v != "" {
+	if v := os.Getenv("NIUMA_DINGTALK_APP_KEY"); v != "" {
 		cfg.Channel.DingTalkAppKey = v
 	}
-	if v := os.Getenv("MENDORA_DINGTALK_APP_SECRET"); v != "" {
+	if v := os.Getenv("NIUMA_DINGTALK_APP_SECRET"); v != "" {
 		cfg.Channel.DingTalkAppSecret = v
 	}
-	if v := os.Getenv("MENDORA_DINGTALK_ROBOT_CODE"); v != "" {
+	if v := os.Getenv("NIUMA_DINGTALK_ROBOT_CODE"); v != "" {
 		cfg.Channel.DingTalkRobotCode = v
 	}
-	if v := os.Getenv("MENDORA_DINGTALK_OPENAPI_BASE"); v != "" {
+	if v := os.Getenv("NIUMA_DINGTALK_OPENAPI_BASE"); v != "" {
 		cfg.Channel.DingTalkOpenAPIBase = v
 	}
 	if strings.TrimSpace(cfg.Channel.DingTalkBotMode) == "" {
@@ -452,7 +419,7 @@ func Load(path string) (*Config, error) {
 		m.Kind = inferKind(k, cfg.LLM.RoleDefaultProfiles, m)
 		cfg.LLM.ModelProfiles[k] = m
 	}
-	if password := os.Getenv("MENDORA_LDAP_BIND_PASSWORD"); password != "" {
+	if password := os.Getenv("NIUMA_LDAP_BIND_PASSWORD"); password != "" {
 		cfg.LDAP.BindPassword = password
 	}
 	if err := cfg.LDAP.Validate(); err != nil {

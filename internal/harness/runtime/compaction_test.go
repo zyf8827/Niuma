@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"mendora/internal/harness/llm"
+	"niuma/internal/harness/llm"
 )
 
 type compactStubProvider struct{}

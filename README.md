@@ -1,8 +1,8 @@
 <div align="center">
 
-<h1>Mendora</h1>
+<h1><img src="docs/assets/niuma-header.svg" alt="牛馬 · NiuMa" width="864"></h1>
 
-<p><strong>Mend</strong>（修复）+ <strong>Ora</strong>（诊断）· 智能诊断与修复</p>
+<p><strong>牛</strong>（俯首实干）+ <strong>马</strong>（昼夜奔忙）· 任劳任怨的智能技术支持</p>
 
 <p><strong>基于多 Agent 架构的私有化智能技术支持系统</strong></p>
 
@@ -30,11 +30,11 @@
 
 ## 项目简介
 
-**Mendora** 由 **Mend** 与 **Ora** 合成，意思是「智能诊断与修复」。**Mend** 来自英语 *mend*，指修补、修复：找到原因之后，把问题修回去。**Ora** 取自 *oracle*（神谕），指作出判断、指出症结，在这里就是诊断：先看清现场到底发生了什么。两段合在一起，就是这套系统要做的事——依据证据完成诊断，再推动修复。
+**NiuMa（牛马）** 取自「牛」与「马」这两类任劳任怨的役畜。**牛** 指俯首实干、一步一个脚印：在隔离沙箱里翻代码、查日志，把每一条证据核实到位。**马** 指昼夜奔忙、随叫随到：IM 群里一有 @ 就接单，持续跟进直到问题闭环。合在一起，就是这套系统对自己的定位——把重复琐碎的排障工作交给 AI 这头「牛马」，让人只处理真正需要判断的部分。
 
-**Mendora** 面向需要**私有化部署**的研发与技术支持团队，解决一线 IM 群聊/单聊中海量重复咨询、现场日志/截图/视频排障耗时、人工转接上下文丢失以及排查经验难以沉淀的痛点。
+**NiuMa** 面向需要**私有化部署**的研发与技术支持团队，解决一线 IM 群聊/单聊中海量重复咨询、现场日志/截图/视频排障耗时、人工转接上下文丢失以及排查经验难以沉淀的痛点。
 
-与传统的单轮问答机器人不同，Mendora 采用**多 Agent 职责分离 + 离线隔离沙箱 + 强守卫约束**的工程化设计：
+与传统的单轮问答机器人不同，NiuMa 采用**多 Agent 职责分离 + 离线隔离沙箱 + 强守卫约束**的工程化设计：
 
 - **不瞎猜（Evidence-First）**：所有结论必须绑定客观证据（日志片段、代码行号、知识库文档、工具输出），禁止编造路径或低置信度直接答复。
 - **不泄密（Non-Technical Outbound）**：面向用户的 IM 回复由调度 Agent 统一出口并经 `OutboundGuard` 校验，不暴露源码路径、SQL 或内部堆栈。
@@ -78,49 +78,9 @@
 
 ### 总体架构
 
-![Mendora 多 Agent 协作架构。调度 Agent 受理钉钉消息并统一回复，工单 Agent 在隔离沙箱内排障，策展 Agent 将结案经验沉淀到知识库，技术人员通过工作台协助或接管。](docs/assets/mendora-architecture.png)
+![牛马运行架构。钉钉消息由调度 Agent 分流到知识问答或工单排障。工作台也可建单、补充证据或接管。工单任务由 Go 进程内的调度器认领，结论须经证据核验。](docs/assets/niuma-architecture.png)
 
-图中展示的是产品目标架构。技术人员可在工作台补充证据，交由工单 Agent 继续排查，也可以直接接管工单，接管后 AI 保持静默。各能力的接线情况见[项目现状与边界](docs/agents/项目现状与边界.md)。
-
-```mermaid
-flowchart TB
-    subgraph Channels["IM 与通知渠道"]
-        DT["钉钉群聊 / 单聊<br/>(Bot Callback / Stream + dws 拉取)"]
-        Notify["多渠道通知<br/>(钉钉 / SMTP / Webhook / 站内信)"]
-    end
-
-    subgraph Core["Mendora Core (Go 单二进制 + 内嵌 React SPA)"]
-        API["HTTP API / SSE 实时流 / RBAC 鉴权"]
-        Corr["会话归因器 (Correlator)"]
-        Disp["Dispatcher Agent<br/>(唯一 IM 出口 · OutboundGuard)"]
-        TA["Ticket Agent 池<br/>(每工单独立 · EvidenceGuard)"]
-        Cur["Curator & Reflection Agent<br/>(KB 策展 · 私有记忆反思)"]
-        Harness["Agent Harness<br/>(双收件箱 · 并行工具 · 结构化压缩)"]
-        Media["多模态管道<br/>(RapidOCR / 抽帧 / 长音频切片 ASR / 视觉向量)"]
-        LLM["分级 LLM 网关<br/>(Chat / Vision / OCR / ASR / Embed / Rerank)"]
-    end
-
-    subgraph Runtime["执行与存储底座"]
-        SBX["离线 Docker 沙箱<br/>(/workspace:rw · /readonly/*:ro · --network=none)"]
-        PG["PostgreSQL 16 + pgvector<br/>(工单 / 事件 / 向量 / 审计)"]
-        FS["本地磁盘 + Git<br/>(内置 KB / 角色记忆 / 代码 Worktree / 附件)"]
-        Ext["外部只读源<br/>(只读 SQL / MCP / 钉钉文档)"]
-    end
-
-    DT <--> API
-    API --> Corr --> Disp
-    Disp <--> TA
-    TA --> Notify
-    TA --> Cur
-    Disp & TA & Cur --> Harness
-    Harness --> LLM
-    Harness --> Media --> LLM
-    Harness --> SBX
-    SBX -.只读挂载.-> FS
-    Core --> PG
-    Core --> FS
-    Harness --> Ext
-```
+调度 Agent 统一回复钉钉消息，知识问答可以直接答复，也可以转成工单。工单 Agent 按事件排查，技术人员在工作台补充证据后可继续由 AI 跟进，人工接管后 AI 静默。符合条件的工单关闭后，策展 Agent 会将可复用的经验写入项目知识库。[查看接线细节与运行边界](docs/agents/项目现状与边界.md)
 
 ### 工单状态机
 
@@ -182,12 +142,12 @@ make dev
 # 安装前端依赖（首次）
 cd web && pnpm install && cd ..
 
-# 构建前端并将 dist 嵌入 Go 二进制 -> bin/mendora
+# 构建前端并将 dist 嵌入 Go 二进制 -> bin/niuma
 make build
 
 # 使用配置文件运行
-cp deploy/mendora.example.yaml mendora.yaml
-./bin/mendora -config mendora.yaml
+cp deploy/niuma.example.yaml niuma.yaml
+./bin/niuma -config niuma.yaml
 ```
 
 打开浏览器访问 `http://localhost:18487` 即可进入管理台，健康检查端点为 `GET /healthz`。库里还没有超级管理员时，首次启动会创建 `admin` / `admin123`；已经有超级管理员则不会覆盖密码。生产环境请把配置里的 `server.dev_seed` 改为 `false`，否则还会写入演示项目和工单。
@@ -195,10 +155,10 @@ cp deploy/mendora.example.yaml mendora.yaml
 ### 方式三：Docker Compose 私有化部署
 
 ```bash
-# 1. 构建全能离线沙箱镜像（默认标签 mendora-agent-runtime:3.12）
+# 1. 构建全能离线沙箱镜像（默认标签 niuma-agent-runtime:3.12）
 make sandbox-image
 
-# 2. 启动 PostgreSQL (pgvector) 与 Mendora 服务
+# 2. 启动 PostgreSQL (pgvector) 与 NiuMa 服务
 cd deploy
 PG_PASSWORD=your_strong_password docker compose up -d --build
 ```
@@ -209,17 +169,17 @@ PG_PASSWORD=your_strong_password docker compose up -d --build
 
 ## 配置说明
 
-Mendora 支持通过 YAML 配置文件（`-config /path/to/mendora.yaml`）、环境变量以及 Web「系统设置」页面进行配置。完整配置模板见 [deploy/mendora.example.yaml](deploy/mendora.example.yaml)。
+NiuMa 支持通过 YAML 配置文件（`-config /path/to/niuma.yaml`）、环境变量以及 Web「系统设置」页面进行配置。完整配置模板见 [deploy/niuma.example.yaml](deploy/niuma.example.yaml)。
 
 ### 常用环境变量
 
 | 环境变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `MENDORA_ADDR` | `:18487` | HTTP 监听地址 |
-| `MENDORA_DATABASE_URL` | `""`（空则用内存存储） | PostgreSQL 连接串，例如 `postgres://mendora:pass@localhost:15487/mendora?sslmode=disable` |
-| `MENDORA_DATA_DIR` | `./data` | 本地数据根目录（KB 仓库、角色记忆、附件、沙箱工作区、代码 Worktree） |
-| `MENDORA_SANDBOX_IMAGE` | `mendora-agent-runtime:3.12` | 离线 Docker 沙箱镜像名 |
-| `MENDORA_SESSION_SECRET` | `change-me-in-production` | 会话签名密钥（生产环境务必修改） |
+| `NIUMA_ADDR` | `:18487` | HTTP 监听地址 |
+| `NIUMA_DATABASE_URL` | `""`（空则用内存存储） | PostgreSQL 连接串，例如 `postgres://niuma:pass@localhost:15487/niuma?sslmode=disable` |
+| `NIUMA_DATA_DIR` | `./data` | 本地数据根目录（KB 仓库、角色记忆、附件、沙箱工作区、代码 Worktree） |
+| `NIUMA_SANDBOX_IMAGE` | `niuma-agent-runtime:3.12` | 离线 Docker 沙箱镜像名 |
+| `NIUMA_SESSION_SECRET` | `change-me-in-production` | 会话签名密钥（生产环境务必修改） |
 | `DASHSCOPE_API_KEY` / `DEEPSEEK_API_KEY` | - | 在模型 Provider 中通过 `api_key_env` 引用的 API Key |
 
 ### 统一模型与多模态接入
@@ -249,8 +209,8 @@ Mendora 支持通过 YAML 配置文件（`-config /path/to/mendora.yaml`）、�
 ## 项目结构
 
 ```text
-Mendora/
-├── cmd/mendora/                # 主程序入口（CLI 参数解析、Store/Scheduler/HTTP 生命周期）
+NiuMa/
+├── cmd/niuma/                  # 主程序入口（CLI 参数解析、Store/Scheduler/HTTP 生命周期）
 ├── internal/
 │   ├── agents/                 # 三类核心 Agent 编排
 │   │   ├── dispatcher/         # 调度 Agent + OutboundGuard（非技术回复校验）
@@ -280,8 +240,8 @@ Mendora/
 │   └── ticket/                 # 工单状态机与完整上下文 Zip 导出
 ├── web/                        # React 18 + TypeScript + Vite + Ant Design 5 管理台（支持 embed）
 ├── deploy/
-│   ├── docker-compose.yml      # PostgreSQL (pgvector) + Mendora 一键编排
-│   ├── mendora.example.yaml    # 完整配置示例
+│   ├── docker-compose.yml      # PostgreSQL (pgvector) + NiuMa 一键编排
+│   ├── niuma.example.yaml      # 完整配置示例
 │   └── sandbox/                # 离线全能沙箱 Dockerfile 与 Python 依赖
 ├── docs/                       # 完整需求、架构、规格、技术方案与评审文档
 ├── Dockerfile                  # 多阶段生产镜像构建文件

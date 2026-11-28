@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 
-	"mendora/internal/domain"
-	"mendora/internal/harness/tool"
+	"niuma/internal/domain"
+	"niuma/internal/harness/tool"
 )
 
 var (

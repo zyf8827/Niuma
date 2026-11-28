@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"mendora/internal/domain"
+	"niuma/internal/domain"
 )
 
 // llmUsageFixture holds the identifiers a seeded usage scenario needs to be read back.
@@ -237,9 +237,9 @@ func TestLLMUsage_PostgresConcurrentCalls(t *testing.T) {
 // openTestPostgres returns a store on the optional test database.
 func openTestPostgres(t *testing.T) *PostgresStore {
 	t.Helper()
-	url := os.Getenv("MENDORA_TEST_DATABASE_URL")
+	url := os.Getenv("NIUMA_TEST_DATABASE_URL")
 	if url == "" {
-		t.Skip("MENDORA_TEST_DATABASE_URL is unset")
+		t.Skip("NIUMA_TEST_DATABASE_URL is unset")
 	}
 	st, err := NewPostgresStore(t.Context(), url)
 	if err != nil {

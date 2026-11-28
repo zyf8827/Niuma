@@ -8,12 +8,12 @@ import (
 	"testing"
 	"time"
 
-	"mendora/internal/auth"
-	"mendora/internal/channel"
-	"mendora/internal/config"
-	"mendora/internal/domain"
-	"mendora/internal/harness/memory"
-	"mendora/internal/store"
+	"niuma/internal/auth"
+	"niuma/internal/channel"
+	"niuma/internal/config"
+	"niuma/internal/domain"
+	"niuma/internal/harness/memory"
+	"niuma/internal/store"
 )
 
 func TestNextDispatchWait_QuietAndCap(t *testing.T) {

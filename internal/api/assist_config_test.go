@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"mendora/internal/domain"
+	"niuma/internal/domain"
 )
 
 func TestAssistTargets_PreservesSecretsAndRedactsProject(t *testing.T) {

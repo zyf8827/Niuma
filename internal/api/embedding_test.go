@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"mendora/internal/config"
+	"niuma/internal/config"
 )
 
 func TestSystemSettings_AllowEmbeddingUpdateWithWarning(t *testing.T) {

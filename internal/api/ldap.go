@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strings"
 
-	"mendora/internal/config"
+	"niuma/internal/config"
 )
 
 func (s *Server) handleLoginOptions(w http.ResponseWriter, _ *http.Request) {
@@ -56,7 +56,11 @@ func (s *Server) handleUpdateLDAP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.cfg.LDAP = cfg
+	persistErr := config.SaveRuntimeConfig(s.cfg.Storage.DataDir, s.cfg)
 	s.cfgMu.Unlock()
+	if persistErr != nil {
+		s.logger.Warn("persist ldap settings failed", "error", persistErr)
+	}
 	writeLDAPConfig(w, cfg)
 }
 
