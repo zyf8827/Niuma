@@ -75,7 +75,7 @@
 | `PUT /tickets/{id}/human-conclusion` | 写入非空人工结论。处理结果卡片优先显示人工结论 |
 | `GET /tickets/{id}/export` | 流式返回 zip（`ticket.json`、`README.md`、`timeline.jsonl`、`agent/`、`attachments/`） |
 | `GET /agent-runtime` | 已登录。按项目返回运行拓扑：钉钉 IM、Web 建单、调度 Agent、问答 Agent，以及未关闭工单上的工单 Agent、知识库迁移、知识整理和记忆反思。状态来自工单、最近一次运行记录和迁移任务。工单卡片另带该工单工单 Agent 的输入、输出和调用次数 |
-| `GET /live` | 已登录。SSE。工单、Agent 运行或知识库迁移写入提交后推送 `event: status`；模型调用写入后按运行节流推送 `kind=usage`。缓冲满时改推 `kind=refresh`。心跳 15 秒并复查会话 |
+| `GET /live` | 已登录。SSE。工单、Agent 运行或知识库迁移写入提交后推送 `event: status`；模型调用写入后按运行节流推送 `kind=usage`。另推送 `event: flow` 表示实时消息交接。心跳 15 秒并复查会话 |
 | `GET /tickets/{id}/agent/runs` | 工单的 Agent 运行记录 |
 | `GET /tickets/{id}/model-usage` | 已登录。该工单工单 Agent 的模型用量（输入、输出、调用次数，按模型汇总）。调度 Agent 不计入。响应另含按北京时间聚合的 `days`、`weeks`、`months`，工单页不展示 |
 | `GET /system/model-usage` | 仅超管。全部 Agent 的模型用量，按模型和角色汇总，并按北京时间给出 `days`（`YYYY-MM-DD`，每天另含 `models`）、`weeks`（周一 `YYYY-MM-DD`）、`months`（`YYYY-MM`）。没有调用的时段不出现 |
@@ -109,6 +109,8 @@
 
 `GET /live` 推送状态变化，不推每一步进度。`store.SetChangeNotifier` 在工单、Agent 运行、知识库迁移写入提交后调用；模型调用不走它，`api` 对每个运行每 5 秒至多发一条 `kind=usage`，客户端收到后只刷新用量视图。事件是 `event: status`，`data` 为 `{kind, project_id, ticket_id, run_id}`。`kind` 取 `ticket`、`run`、`usage`、`kb_import`。订阅缓冲 8 条，满了丢掉一条并改发 `kind=refresh`，让客户端整页重拉。连接先发 `event: ready`。每 15 秒心跳并复查会话。
 
+同一连接上的 `event: flow` 携带 `{kind, project_id, from, to}`，端点为角色标识、入口标识或工单 ID。钉钉消息交给调度、成功发出的自动回复、问答往返、工单任务交接、结果交给调度以及调度关单后实际启动知识整理时推送。事件不含消息正文与会话标识，不落库、不补发，订阅缓冲满时可以丢弃。
+
 `SSEBroker` 按 `run_id` 订阅运行步骤；事件格式是 `id: <事件ID>`、`event: <类型>`、`data: <JSON>`。每个订阅的缓冲是 32 条，满了直接丢弃。两类 Agent 落库后调用 `Publish`。SSE 支持 `Last-Event-ID`，缓冲缺口从 Store 补齐，并在心跳时重新检查会话。
 
 ## 6. Web 前端（`web/`）
@@ -120,16 +122,20 @@ web/src/
 ├── api/client.ts          # 唯一的 HTTP 封装：request<T>() 与 api.* 方法
 ├── types/domain.ts        # 与 Go 结构体一一对应的类型（snake_case）
 ├── App.tsx                # QueryClient、路由表、AuthGate（未登录显示 LoginPage）
-├── layouts/AppLayout.tsx  # 侧边栏加顶栏外壳
-├── components/            # CodeEditor（CodeMirror 6）、AccountsPanel、ProjectReposPanel、ProjectRuntimePanel、ProjectDingTalkGroupsCard、DingTalkMessageDebug、AgentExecutionRecords、TicketTimeline、kb/ProjectKBPanel、TicketBadges、LDAPSettingsButton
+├── layouts/               # AppLayout（顶栏加作用域栏的外壳）、ProjectScopeBar、TicketScopeBar、projectSections（项目分区的路径映射）、navigation（顶栏入口）
+├── components/            # PageHead、CommandPalette（⌘K 搜索）、CodeEditor（CodeMirror 6）、AccountsPanel、ProjectReposPanel、ProjectRuntimePanel、ProjectDingTalkGroupsCard、DingTalkMessageDebug、AgentExecutionRecords、TicketTimeline、kb/ProjectKBPanel、TicketBadges、LDAPSettingsButton
 └── pages/                 # Dashboard、TicketDetail、Projects、ProjectDetail、SystemSettings、Login
 ```
 
-路由：`/`、`/tickets/:id`、`/projects`、`/projects/:projectId`、`/system`（`/agents`、`/tickets`、`/knowledge` 重定向至 `/projects`）。项目详情顶部可切换项目。工单在「项目工单」，运行拓扑在「运行状态」，一次只看当前项目。
+路由：`/`、`/projects`、`/tickets/:id`、`/system`（`/agents`、`/tickets`、`/knowledge` 重定向至 `/projects`），以及项目分区 `/projects/:projectId/{section}`。对象分区是 `tickets`（工单）、`qa`（问答记录）、`runtime`（运行状态）、`knowledge`（知识库）、`repos`（代码仓库）；配置分区在 `settings/` 下，有 `dingtalk`、`profile`、`agents`、`memory`。`/projects/:projectId` 跳转到 `tickets`，旧的 `?tab=<分区键>` 链接跳转到对应路径，分区键不变。分区与路径的对应关系只在 `layouts/projectSections.ts` 定义，作用域栏、命令面板和页面都从那里取。一次只看当前项目。
 
 约定：
 
 - 页面是具名导出的函数组件（`export function XxxPage`），没有默认导出，也没有状态管理库。
+- 外壳没有侧边栏。`AppLayout` 是一条顶栏（工作台、项目、系统设置，以及搜索、待协助角标和账号菜单），下面按路由挂一条作用域栏：项目内是返回、项目切换器、对象分区和「项目设置」菜单，工单页是返回加所属项目的面包屑。顶栏、作用域栏和页面内容共用 `.mendora-frame`，左右边缘对齐；两者整体吸顶。待协助角标与工作台共用 `['tickets', 'all']` 查询，随 `/live` 刷新。
+- `overflow-x` 只能设在 `html` 上。设在 `body` 或 `#root` 上会让它们变成滚动容器，吸顶随之失效。
+- 项目页是一个组件按路由分区渲染。访问过的分区保持挂载、只隐藏，切换分区时未保存的表单和编辑器内容不会丢；「运行状态」例外，每次进入都重新挂载以重放入场动画。切换分区会回到页面顶部。
+- ⌘K / Ctrl K 打开命令面板（`CommandPalette`），可以跳转页面或项目，也可以按编号、标题搜索工单。顶栏的「搜索」和账号菜单里另有入口。
 - 服务端状态一律走 TanStack Query 的 `useQuery` / `useMutation`，`queryKey` 以资源名开头；全局配置 `retry: false`、`refetchOnWindowFocus: false`。
 - 所有请求经 `api/client.ts`，带 `credentials: 'include'`（Cookie 会话）；`FormData` 请求不设 `Content-Type`。接口报错时抛出 `Error(data.error)`。
 - **新增或修改后端字段时同步改 `types/domain.ts`**，它是手写维护的，没有代码生成。
@@ -139,7 +145,7 @@ web/src/
 - 界面文案中文，全局 `ConfigProvider locale={zhCN}`。
 - `web/` 没有 ESLint / Prettier 配置，质量门禁只有 `tsc -b`（`noUnusedLocals` 与 `noUnusedParameters` 开启，未使用的变量会让构建失败）。
 - 钉钉机器人回复和结论卡片打开 `/public/tickets/{id}/{signature}`。公开页只读，使用独立的响应式布局。持有链接即可查看，签名使用存储目录中的 `ticket-link.key`，部署时需持久化该目录，多实例需共用签名密钥。
-- 已登录页面通过 `GET /live` 在状态变化时刷新运行拓扑、工单列表和工单详情，不再定时轮询。工单详情在最近一次运行进入 `running` 时另订阅该运行的步骤 SSE。
+- 已登录页面通过 `GET /live` 在状态变化时刷新运行拓扑、工单列表和工单详情。打开「运行状态」时卡片淡入。所有运行中的 Agent 卡片高亮并显示流动边缘，记忆反思采用实际运行记录。光球由 `flow` 事件触发，从源卡片飞向目标卡片。未关闭工单保留卡片，以显示结束后的结果交接。系统设置为减少动态效果时停用这些动画。工单详情在最近一次运行进入 `running` 时另订阅该运行的步骤 SSE。
 - 登录页的演示账号文案只在 Vite 开发服务器渲染，并且 `GET /auth/login-options` 的 `dev_seed` 为 true。生产构建会把这段文案编译掉。
 
 ### 内嵌构建
