@@ -11,16 +11,18 @@ import (
 )
 
 type Candidate struct {
-	TicketID          string
-	TicketNumber      string
-	Status            domain.TicketStatus
-	ReporterID        string
-	ParticipantIDs    map[string]bool
-	AssigneePlatform  string
-	LastSenderMsgAt   map[string]time.Time
-	WaitingInfoAsked  *time.Time
-	WaitingInfoTarget string
-	LinkedMsgIDs      map[string]bool
+	TicketID             string
+	TicketNumber         string
+	Status               domain.TicketStatus
+	ReporterID           string
+	ParticipantIDs       map[string]bool
+	AssigneePlatform     string
+	LastSenderMsgAt      map[string]time.Time
+	LastGroupActivityAt  time.Time
+	WaitingInfoAsked     *time.Time
+	WaitingInfoTarget    string
+	WaitingInfoQuestions []string
+	LinkedMsgIDs         map[string]bool
 }
 
 type MessageInput struct {
@@ -53,7 +55,11 @@ type Decision struct {
 	Candidates []Score
 }
 
-var ticketNumRe = regexp.MustCompile(`\b([A-Z][A-Z0-9]{1,9}-\d+)\b`)
+var ticketNumRe = regexp.MustCompile(`\b[A-Z0-9][A-Z0-9_-]*-\d+\b`)
+
+func MentionedTicketNumbers(text string) []string {
+	return ticketNumRe.FindAllString(strings.ToUpper(text), -1)
+}
 
 // Evaluate scores an inbound message against open ticket candidates (03-spec §6).
 func Evaluate(msg MessageInput, candidates []Candidate, cfg Config) Decision {
@@ -68,8 +74,8 @@ func Evaluate(msg MessageInput, candidates []Candidate, cfg Config) Decision {
 	}
 
 	explicit := make(map[string]bool)
-	for _, m := range ticketNumRe.FindAllStringSubmatch(strings.ToUpper(msg.Text), -1) {
-		explicit[m[1]] = true
+	for _, m := range MentionedTicketNumbers(msg.Text) {
+		explicit[m] = true
 	}
 
 	// Count how many candidates this sender recently interacted with (for N1 ambiguity penalty).

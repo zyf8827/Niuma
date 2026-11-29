@@ -160,7 +160,7 @@ func TestIMDispatcher_TextTransport(t *testing.T) {
 	msg := channel.InboundMessage{AccountID: "text-account", ProjectID: p.ID, Channel: "text", ConvType: channel.ConvDirect,
 		ConvPlatformID: "conversation", SenderID: "reporter", PlatformMsgID: "message", Text: "无法登录", SentAt: time.Now().UTC()}
 	sender := &textIMSender{}
-	action, id, err := s.runChannelDispatcher(t.Context(), p, msg, "direct", nil, []channel.InboundMessage{msg}, conversation.Decision{}, false, sender, nil)
+	action, id, err := s.runChannelDispatcher(t.Context(), p, msg, "direct", nil, []channel.InboundMessage{msg}, conversation.Decision{}, false, sender, nil, nil)
 	if action != "created" || err != nil || sender.text == "" {
 		t.Fatalf("dispatch result=%q outbound=%q err=%v", action, sender.text, err)
 	}

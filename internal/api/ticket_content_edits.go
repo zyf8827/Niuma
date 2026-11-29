@@ -81,7 +81,7 @@ func (s *Server) editTicketFinding(w http.ResponseWriter, r *http.Request) {
 		writeStoreErr(w, err)
 		return
 	}
-	mounts := s.ticketEvidenceMounts(tk)
+	mounts := s.ticketEvidenceMounts(prj, tk)
 	for _, e := range body.Evidence {
 		if e.Type == "reported_observation" {
 			valid := false
@@ -115,14 +115,14 @@ func (s *Server) editTicketFinding(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 201, event)
 }
 
-func (s *Server) ticketEvidenceMounts(tk *domain.Ticket) sandbox.MountSpec {
+func (s *Server) ticketEvidenceMounts(prj *domain.Project, tk *domain.Ticket) sandbox.MountSpec {
 	s.cfgMu.RLock()
 	dir := s.cfg.Storage.DataDir
 	s.cfgMu.RUnlock()
 	var mounts sandbox.MountSpec
 	mounts.AttachDir = filepath.Join(dir, "attachments", tk.ID)
 	if s.repos != nil {
-		mounts.ReposDir = s.repos.WorktreeRoot(tk.Number)
+		mounts.ReposDir = s.repos.WorktreeRoot(prj.Key)
 	}
 	return mounts
 }

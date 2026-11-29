@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -24,7 +25,13 @@ var (
 	ErrMemoryChanged  = errors.New("memory changed during reflection")
 	ErrPinnedModified = errors.New("automated reflection cannot modify or delete the Pinned section")
 	ErrExceedsMaxSize = errors.New("memory content exceeds max_chars budget")
+	ErrInvalidCommit  = errors.New("commit must be a hex object name")
+	ErrCommitNotFound = errors.New("commit not found in memory repository")
 )
+
+// commitPattern accepts only hex object names, so a caller cannot pass a
+// revision range, a ref name or a git option where a commit is expected.
+var commitPattern = regexp.MustCompile(`^[0-9a-f]{4,40}$`)
 
 type Sections struct {
 	Frontmatter string
@@ -207,6 +214,42 @@ func (m *Manager) History(projectKey string, role domain.AgentRole, limit int) (
 		}
 	}
 	return records, nil
+}
+
+// CommitDiff is the change one commit made to a role's MEMORY.md.
+type CommitDiff struct {
+	CommitRecord
+	Diff string `json:"diff"` // unified diff; empty when the commit left the file untouched
+}
+
+// Diff returns the unified diff a commit applied to the role's MEMORY.md.
+func (m *Manager) Diff(ctx context.Context, projectKey string, role domain.AgentRole, commitSHA string) (CommitDiff, error) {
+	if !commitPattern.MatchString(commitSHA) {
+		return CommitDiff{}, ErrInvalidCommit
+	}
+	dir := m.repoDir(projectKey)
+	if _, err := os.Stat(filepath.Join(dir, ".git")); errors.Is(err, os.ErrNotExist) {
+		return CommitDiff{}, ErrCommitNotFound
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", "show", "--format=%h|%aI|%an|%s", "--no-color", "--no-ext-diff",
+		"--unified=3", commitSHA, "--", filepath.Join(string(role), "MEMORY.md"))
+	cmd.Dir = dir
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return CommitDiff{}, ctx.Err()
+		}
+		return CommitDiff{}, fmt.Errorf("%w: %s", ErrCommitNotFound, strings.TrimSpace(stderr.String()))
+	}
+	head, diff, _ := strings.Cut(stdout.String(), "\n\n")
+	var rec CommitRecord
+	if parts := strings.SplitN(head, "|", 4); len(parts) == 4 {
+		rec = CommitRecord{Commit: parts[0], Date: parts[1], Author: parts[2], Message: parts[3]}
+	}
+	return CommitDiff{CommitRecord: rec, Diff: strings.TrimSpace(diff)}, nil
 }
 
 // Rollback reverts a specific commit in the project's memory Git repository.

@@ -273,6 +273,7 @@ func buildSystemPrompt(prj *domain.Project) string {
    - 必须提炼结构化内容：清晰区分「现象/症状（symptoms）」「适用模块（modules）」「排查步骤/根因」「解决方案/规避建议」。
    - 严格去重与合并：如果源包里有多篇零散文档讲同一主题，应合并成一篇高质量结构化条目；如果与目标知识库已有条目重叠，请先用 read_target_kb 阅读原条目，再通过 write_kb_doc 合并更新，不要丢失原有有效信息。
    - 忠于事实，禁止编造源文档中不存在的错误码、配置项或命令；对存疑、过时或缺少上下文的内容，降低 confidence（medium 或 low）并在 warnings 中提醒人工核实。
+   - 正文不写引用原导入包的出处：导入包在任务结束后即删除，出处/来源章节、素材编号、源文件路径、原包链接对知识库读者毫无意义；源文档自带的这类说明不要照搬，提炼自哪些源文件只通过 source_files 参数上报。已有条目里指向代码仓或外部文档的来源说明不属于此类，合并时照常保留。
    - 过滤无迁移价值的杂项（如空白占位文件、纯目录索引、与技术支持无关的行政公告等），记录到 skipped_items。
 
 ## 标准工作流（务必分批读、分批写，切勿一次把所有文件读完再写）
@@ -310,6 +311,7 @@ func buildWorkspaceSystemPrompt(prj *domain.Project) string {
    - 必须提炼结构化内容：清晰区分「现象/症状（symptoms）」「适用模块（modules）」「排查步骤/根因」「解决方案/规避建议」。
    - 严格去重与合并：多篇零散文档讲同一主题时合并成一篇；与 /readonly/kb 已有条目重叠时，先用 read 读取原条目再经 write_kb_doc 合并更新。
    - 忠于事实，禁止编造源文档中不存在的错误码、配置项或命令；对存疑或过时内容降低 confidence 并在 warnings 中提醒。
+   - 正文不写引用原导入包的出处：导入包在任务结束后即删除，出处/来源章节、素材编号、源文件路径、原包链接对知识库读者毫无意义；源文档自带的这类说明不要照搬，提炼自哪些源文件只通过 source_files 参数上报。已有条目里指向代码仓或外部文档的来源说明不属于此类，合并时照常保留。
    - 过滤无迁移价值的杂项（如纯图片资源文件、空白占位、纯目录索引），记录到 skipped_items。
 
 ## 工作台分批迁移铁律（极其重要）
@@ -569,7 +571,7 @@ func (t *writeKBDocTool) Schema() json.RawMessage {
 			"symptoms":{"type":"array","items":{"type":"string"},"description":"常见现象/报错关键词，有助于检索召回"},
 			"confidence":{"type":"string","enum":["high","medium","low"]},
 			"source_files":{"type":"array","items":{"type":"string"},"description":"本条目提炼自哪些源文件路径"},
-			"body_md":{"type":"string","description":"正文 Markdown（不要再手写 YAML frontmatter）"},
+			"body_md":{"type":"string","description":"正文 Markdown（不要再手写 YAML frontmatter；不要写「出处」「来源」等引用原导入包的章节，源文件只通过 source_files 上报）"},
 			"reason":{"type":"string","description":"本次新建或合并更新的简短原因"}
 		},
 		"required":["path","type","title","body_md","reason"]
@@ -617,10 +619,12 @@ func (t *writeKBDocTool) Run(_ context.Context, args json.RawMessage, _ *tool.En
 	op := "created"
 	var existingID string
 	var existingSources []string
-	if _, existingMeta, err := t.kb.Read(t.state.projectKey, cleanPath); err == nil {
+	var existingBody string
+	if raw, existingMeta, err := t.kb.Read(t.state.projectKey, cleanPath); err == nil {
 		op = "updated"
 		existingID = existingMeta.ID
 		existingSources = existingMeta.Sources
+		_, existingBody = builtin.ParseFrontmatter(raw)
 	}
 
 	docID := existingID
@@ -647,6 +651,10 @@ func (t *writeKBDocTool) Run(_ context.Context, args json.RawMessage, _ *tool.En
 	_, cleanBody := builtin.ParseFrontmatter(in.BodyMD)
 	if strings.TrimSpace(cleanBody) == "" {
 		cleanBody = strings.TrimSpace(in.BodyMD)
+	}
+	cleanBody, strippedSections := stripProvenanceSections(cleanBody, existingBody)
+	if strings.TrimSpace(cleanBody) == "" {
+		return tool.Result{Output: "body_md 只有出处章节，请写入知识内容本身，不要引用原导入包", IsError: true}, nil
 	}
 	rendered, err := RenderKBDoc(meta, cleanBody)
 	if err != nil {
@@ -677,12 +685,17 @@ func (t *writeKBDocTool) Run(_ context.Context, args json.RawMessage, _ *tool.En
 		t.onProgress()
 	}
 
-	out, _ := json.Marshal(map[string]any{
+	result := map[string]any{
 		"op":         op,
 		"path":       cleanPath,
 		"git_commit": commit,
 		"id":         docID,
-	})
+	}
+	if len(strippedSections) > 0 {
+		result["note"] = fmt.Sprintf("已剥离正文中的出处章节（%s）：知识库条目不保留对原导入包的引用，后续写入不要再写",
+			strings.Join(strippedSections, "、"))
+	}
+	out, _ := json.Marshal(result)
 	return tool.Result{Output: string(out)}, nil
 }
 
@@ -770,4 +783,108 @@ func mergeUniqueSources(existing []string, jobID string, sourceFiles []string) [
 		}
 	}
 	return out
+}
+
+// provenanceHeadings lists body section titles that only restate where imported
+// material came from. The import directory is deleted when the job ends, so the
+// references under such a title lead nowhere for readers of the knowledge base.
+var provenanceHeadings = map[string]bool{
+	"出处":         true,
+	"原文出处":       true,
+	"原始出处":       true,
+	"素材出处":       true,
+	"来源":         true,
+	"素材来源":       true,
+	"信息来源":       true,
+	"参考来源":       true,
+	"文档来源":       true,
+	"source":     true,
+	"sources":    true,
+	"provenance": true,
+}
+
+// stripProvenanceSections drops the provenance sections of body and returns the
+// titles it removed. A title the existing document already carried was written
+// by a human or another agent on purpose (for example code paths of the product
+// repositories), so a section with that title is kept as is.
+func stripProvenanceSections(body, existingBody string) (string, []string) {
+	keep := make(map[string]bool)
+	for _, line := range strings.Split(existingBody, "\n") {
+		if _, title, ok := atxHeading(line); ok && provenanceHeadings[title] {
+			keep[title] = true
+		}
+	}
+	var kept, stripped []string
+	skipLevel := 0
+	var fence struct {
+		open bool
+		char byte
+		n    int
+	}
+	for _, line := range strings.Split(body, "\n") {
+		if c, n, ok := fenceMarker(line); ok {
+			if fence.open && c == fence.char && n >= fence.n {
+				fence.open = false
+			} else if !fence.open {
+				fence.open, fence.char, fence.n = true, c, n
+			}
+		} else if !fence.open {
+			if level, title, isHeading := atxHeading(line); isHeading {
+				if skipLevel > 0 && level <= skipLevel {
+					skipLevel = 0
+				}
+				if skipLevel > 0 {
+					continue
+				}
+				if provenanceHeadings[title] && !keep[title] {
+					skipLevel = level
+					stripped = append(stripped, title)
+					continue
+				}
+			} else if skipLevel > 0 {
+				continue
+			}
+		}
+		if skipLevel == 0 {
+			kept = append(kept, line)
+		}
+	}
+	if len(stripped) == 0 {
+		return body, nil
+	}
+	return strings.TrimSpace(strings.Join(kept, "\n")), stripped
+}
+
+// atxHeading reports the level and normalized (lower-cased, colon-free) title of
+// an ATX heading line. Headings inside a code fence are the caller's job to skip.
+func atxHeading(line string) (int, string, bool) {
+	trimmed := strings.TrimSpace(line)
+	n := 0
+	for n < len(trimmed) && trimmed[n] == '#' {
+		n++
+	}
+	if n == 0 || n > 6 || (n < len(trimmed) && trimmed[n] != ' ' && trimmed[n] != '\t') {
+		return 0, "", false
+	}
+	title := strings.TrimSpace(trimmed[n:])
+	if i := strings.LastIndexAny(title, " \t"); i >= 0 && strings.Trim(title[i+1:], "#") == "" {
+		title = title[:i]
+	}
+	return n, strings.ToLower(strings.TrimSpace(strings.TrimRight(strings.TrimSpace(title), ":："))), true
+}
+
+// fenceMarker reports the character and length of a Markdown code fence line.
+func fenceMarker(line string) (byte, int, bool) {
+	trimmed := strings.TrimLeft(line, " \t")
+	if len(trimmed) < 3 || (trimmed[0] != '`' && trimmed[0] != '~') {
+		return 0, 0, false
+	}
+	n := 1
+	for n < len(trimmed) && trimmed[n] == trimmed[0] {
+		n++
+	}
+	if n < 3 {
+		return 0, 0, false
+	}
+	return trimmed[0], n, true
 }

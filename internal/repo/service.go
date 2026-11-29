@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -46,13 +46,9 @@ func (s *Service) mirrorPath(projectKey, repoName string) string {
 	return filepath.Join(s.dataDir, "repos", strings.ToUpper(projectKey), repoName+".git")
 }
 
-// WorktreeRoot returns the host root directory holding all checked-out repo worktrees for a ticket.
-func (s *Service) WorktreeRoot(ticketNumber string) string {
-	return filepath.Join(s.dataDir, "worktrees", ticketNumber)
-}
-
-func (s *Service) worktreePath(ticketNumber, repoName string) string {
-	return filepath.Join(s.WorktreeRoot(ticketNumber), repoName)
+// WorktreeRoot returns the host directory holding the shared worktrees of a project's repositories.
+func (s *Service) WorktreeRoot(projectKey string) string {
+	return filepath.Join(s.dataDir, "worktrees", strings.ToUpper(projectKey))
 }
 
 // SyncMirror clones a bare mirror if missing or fetches latest refs with prune.
@@ -137,48 +133,128 @@ func (s *Service) Snapshot(ctx context.Context, projectKey string, cfg Config) (
 	return sha, err
 }
 
-// CreateWorktree checks out a detached read-only worktree pinned to the ticket's snapshot commit.
-func (s *Service) CreateWorktree(ctx context.Context, projectKey, ticketNumber, repoName, commitSHA string) (string, error) {
+// EnsureWorktree returns the shared worktree of one repository: it is created when missing and moved to
+// the branch tip when behind. Every ticket of the project reads this single checkout, so nothing else may
+// write to it. It returns the absolute host path and the commit that is checked out.
+func (s *Service) EnsureWorktree(ctx context.Context, projectKey, repoName, branch string) (string, string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	mirror := s.mirrorPath(projectKey, repoName)
-	wt := s.worktreePath(ticketNumber, repoName)
-	if info, err := os.Lstat(wt); err == nil {
-		if !info.IsDir() {
-			return "", fmt.Errorf("existing worktree path is not a directory: %s", wt)
-		}
+	tip, err := mirrorCommit(ctx, mirror, branch)
+	if err != nil {
+		return "", "", err
+	}
+	wt := filepath.Join(s.WorktreeRoot(projectKey), repoName)
+	info, statErr := os.Lstat(wt)
+	switch {
+	case statErr == nil && !info.IsDir():
+		return "", "", fmt.Errorf("existing worktree path is not a directory: %s", wt)
+	case statErr != nil && !os.IsNotExist(statErr):
+		return "", "", statErr
+	}
+	if statErr == nil {
 		head, verifyErr := runGit(ctx, wt, "rev-parse", "--verify", "HEAD")
-		if verifyErr != nil || strings.TrimSpace(head) != commitSHA {
-			return "", fmt.Errorf("existing worktree %s does not match snapshot %s", wt, commitSHA)
+		switch {
+		case verifyErr != nil:
+			// The checkout went stale (mirror rebuilt, creation interrupted): discard it and check out again.
+			_, _ = runGit(ctx, mirror, "worktree", "remove", "--force", wt)
+			if err := os.RemoveAll(wt); err != nil {
+				return "", "", err
+			}
+			_, _ = runGit(ctx, mirror, "worktree", "prune")
+		case strings.TrimSpace(head) == tip:
+			return wt, tip, nil
+		default:
+			if _, err := runGit(ctx, wt, "checkout", "--force", "--detach", tip); err != nil {
+				return "", "", fmt.Errorf("worktree checkout %s@%s: %w", repoName, tip, err)
+			}
+			return wt, tip, nil
 		}
-		return wt, nil
-	} else if !os.IsNotExist(err) {
-		return "", err
 	}
 	if err := os.MkdirAll(filepath.Dir(wt), 0o755); err != nil {
-		return "", err
+		return "", "", err
 	}
-	if _, err := runGit(ctx, mirror, "worktree", "add", "--detach", wt, commitSHA); err != nil {
-		return "", fmt.Errorf("worktree add %s@%s: %w", repoName, commitSHA, err)
+	if _, err := runGit(ctx, mirror, "worktree", "add", "--detach", wt, tip); err != nil {
+		return "", "", fmt.Errorf("worktree add %s@%s: %w", repoName, tip, err)
 	}
-	return wt, nil
+	return wt, tip, nil
 }
 
-func (s *Service) RemoveWorktree(ctx context.Context, projectKey, ticketNumber, repoName string) error {
+// PruneWorktrees removes every worktree that keep does not claim. The per-ticket worktrees of earlier
+// versions are named after a ticket instead of a project key, so they are swept the same way. Only
+// directories holding a git worktree are considered; anything else under the worktree root is left alone.
+func (s *Service) PruneWorktrees(ctx context.Context, keep func(projectKey, repoName string) bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	mirror := s.mirrorPath(projectKey, repoName)
-	wt := s.worktreePath(ticketNumber, repoName)
-	_, err := runGit(ctx, mirror, "worktree", "remove", "--force", wt)
-	return err
+	root := filepath.Join(s.dataDir, "worktrees")
+	projects, err := os.ReadDir(root)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, project := range projects {
+		if !project.IsDir() {
+			continue
+		}
+		key := project.Name()
+		repos, err := os.ReadDir(filepath.Join(root, key))
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		for _, repo := range repos {
+			if err := ctx.Err(); err != nil {
+				return errors.Join(append(errs, err)...)
+			}
+			wt := filepath.Join(root, key, repo.Name())
+			if !repo.IsDir() || !isWorktree(wt) || keep(key, repo.Name()) {
+				continue
+			}
+			// A legacy worktree is registered in another project's mirror, so fall back to deleting the directory.
+			if _, err := runGit(ctx, s.mirrorPath(key, repo.Name()), "worktree", "remove", "--force", wt); err != nil {
+				if err := os.RemoveAll(wt); err != nil {
+					errs = append(errs, err)
+					continue
+				}
+			}
+		}
+		_ = os.Remove(filepath.Join(root, key))
+	}
+	// Drop the registrations left behind by the worktrees removed above or deleted by hand.
+	mirrors, _ := os.ReadDir(filepath.Join(s.dataDir, "repos"))
+	for _, project := range mirrors {
+		if !project.IsDir() {
+			continue
+		}
+		entries, err := os.ReadDir(filepath.Join(s.dataDir, "repos", project.Name()))
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			if !entry.IsDir() || !strings.HasSuffix(entry.Name(), ".git") {
+				continue
+			}
+			if _, err := runGit(ctx, filepath.Join(s.dataDir, "repos", project.Name(), entry.Name()), "worktree", "prune"); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errors.Join(errs...)
 }
 
-func (s *Service) ReadGuideFile(worktreePath, guidePath string) string {
-	if guidePath == "" {
-		guidePath = "AGENTS.md"
-	}
+func isWorktree(dir string) bool {
+	info, err := os.Lstat(filepath.Join(dir, ".git"))
+	return err == nil && info.Mode().IsRegular()
+}
+
+// AgentGuidePath returns the repository-relative guide path when it resolves to a regular file inside the worktree.
+func (s *Service) AgentGuidePath(worktreePath string) string {
+	const guidePath = "AGENTS.md"
 	root, err := os.OpenRoot(worktreePath)
 	if err != nil {
 		return ""
@@ -188,16 +264,7 @@ func (s *Service) ReadGuideFile(worktreePath, guidePath string) string {
 	if err != nil || !info.Mode().IsRegular() {
 		return ""
 	}
-	f, err := root.Open(guidePath)
-	if err != nil {
-		return ""
-	}
-	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, 16<<10))
-	if err != nil {
-		return ""
-	}
-	return string(b)
+	return guidePath
 }
 
 func gitAuthEnv(cfg Config) []string {

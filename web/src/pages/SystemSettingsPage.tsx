@@ -170,6 +170,7 @@ export function SystemSettingsPage() {
     form.setFieldsValue({
       llm_default: data.llm.default_model_profile,
       role_dispatcher: data.llm.role_default_profiles?.dispatcher ?? '',
+      role_dws_correlation: data.llm.role_default_profiles?.dws_correlation ?? '',
       role_ticket: data.llm.role_default_profiles?.ticket ?? '',
       role_curator: data.llm.role_default_profiles?.curator ?? '',
       role_memory_reflect: data.llm.role_default_profiles?.memory_reflect ?? '',
@@ -256,6 +257,7 @@ export function SystemSettingsPage() {
         default_model_profile: v.llm_default ?? '',
         role_default_profiles: {
           dispatcher: v.role_dispatcher ?? '',
+          dws_correlation: v.role_dws_correlation ?? '',
           ticket: v.role_ticket ?? '',
           curator: v.role_curator ?? '',
           memory_reflect: v.role_memory_reflect ?? '',
@@ -818,6 +820,11 @@ export function SystemSettingsPage() {
                         </Form.Item>
                       </Col>
                       <Col xs={24} sm={12} md={8}>
+                        <Form.Item name="role_dws_correlation" label="DWS 消息关联 Agent">
+                          <Select options={llmOptionalOpts} />
+                        </Form.Item>
+                      </Col>
+                      <Col xs={24} sm={12} md={8}>
                         <Form.Item name="role_ticket" label="工单排查 Agent">
                           <Select options={llmOptionalOpts} />
                         </Form.Item>
@@ -928,15 +935,6 @@ export function SystemSettingsPage() {
                     <Col xs={24} sm={12} lg={6}>
                       <Form.Item name={['sandbox', 'bash_max_timeout_sec']} label="命令最大超时 (秒)">
                         <InputNumber min={60} max={1800} style={{ width: '100%' }} />
-                      </Form.Item>
-                    </Col>
-                    <Col xs={24} sm={12} lg={6}>
-                      <Form.Item
-                        name={['sandbox', 'container_keep_days_on_close']}
-                        label="工单关闭后代码快照保留天数"
-                        extra="工单关闭超过该天数后，自动清理其代码快照与工作树。"
-                      >
-                        <InputNumber min={1} max={90} style={{ width: '100%' }} />
                       </Form.Item>
                     </Col>
                     <Col xs={24} sm={12} lg={6}>

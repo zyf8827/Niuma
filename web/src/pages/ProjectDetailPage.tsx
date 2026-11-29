@@ -1,6 +1,5 @@
 import {
   PlusOutlined,
-  RollbackOutlined,
   SaveOutlined,
   SyncOutlined,
 } from '@ant-design/icons';
@@ -14,9 +13,7 @@ import {
   Form,
   Input,
   InputNumber,
-  List,
   Modal,
-  Popconfirm,
   Row,
   Select,
   Space,
@@ -32,6 +29,8 @@ import type { ReactNode } from 'react';
 import { Link, Navigate, NavLink, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { api } from '../api/client';
 import { CodeEditor } from '../components/CodeEditor';
+import { MemoryChangeHistory } from '../components/MemoryChangeHistory';
+import { ProjectLifecycleSettings } from '../components/ProjectLifecycleSettings';
 import { ProjectQARecords } from '../components/ProjectQARecords';
 import { ProjectReposPanel } from '../components/ProjectReposPanel';
 import { HandlingModeTag, IssueKindTag, PriorityTag, TicketSourceTag, TicketStatusTag, priorityLevels } from '../components/TicketBadges';
@@ -56,6 +55,7 @@ import type { AgentRole, ModelKind, ProjectAgentConfig, Ticket } from '../types/
 
 const ROLE_LABELS: Record<AgentRole, string> = {
   dispatcher: '调度 Agent',
+  dws_correlation: 'DWS 消息关联 Agent',
   ticket: '工单 Agent',
   curator: '总结 Agent',
   memory_reflect: '记忆反思',
@@ -146,20 +146,38 @@ export function ProjectDetailPage() {
   const [profileMD, setProfileMD] = useState('');
   const [cfgForm] = Form.useForm<ProjectAgentConfig>();
 
+  const savedProfile = detail?.project.profile_md;
+  const savedAgentConfig = detail?.project.agent_config;
   useEffect(() => {
-    if (detail?.project) {
-      setProfileMD(detail.project.profile_md || '');
-      const cfg = detail.project.agent_config;
+    setProfileMD(savedProfile || '');
+  }, [projectId, savedProfile]);
+  useEffect(() => {
+    if (savedAgentConfig) {
+      const cfg = savedAgentConfig;
       const targets = (cfg.notify_policy as { tech_assist_targets?: TechAssistTargetForm[] }).tech_assist_targets;
       cfgForm.setFieldsValue({
         ...cfg,
+        // Unset slots are omitted by the API (omitempty). '' selects the inherit option instead of a blank box.
+        models: {
+          default: cfg.models?.default ?? '',
+          dispatcher: cfg.models?.dispatcher ?? '',
+          dws_correlation: cfg.models?.dws_correlation ?? '',
+          ticket: cfg.models?.ticket ?? '',
+          curator: cfg.models?.curator ?? '',
+          memory_reflect: cfg.models?.memory_reflect ?? '',
+          kb_migrator: cfg.models?.kb_migrator ?? '',
+          vision: cfg.models?.vision ?? '',
+          ocr: cfg.models?.ocr ?? '',
+          asr: cfg.models?.asr ?? '',
+          rerank: cfg.models?.rerank ?? '',
+        },
         notify_policy: {
           ...cfg.notify_policy,
           tech_assist_targets: Array.isArray(targets) ? blankTechAssistTargetSecrets(targets) : undefined,
         },
       });
     }
-  }, [detail, cfgForm]);
+  }, [projectId, savedAgentConfig, cfgForm]);
 
   const saveProfileMut = useMutation({
     mutationFn: () => api.updateProjectProfile(projectId, profileMD),
@@ -185,6 +203,7 @@ export function ProjectDetailPage() {
       return api.updateAgentConfig(projectId, {
         ...detail?.project.agent_config,
         ...vals,
+        models: { ...savedAgentConfig?.models, ...vals.models },
         notify_policy: notify,
       });
     },
@@ -203,11 +222,6 @@ export function ProjectDetailPage() {
   const { data: memData } = useQuery({
     queryKey: ['agent-memory', projectId, memRole],
     queryFn: () => api.getAgentMemory(projectId, memRole),
-    enabled: !!projectId && section === 'memory',
-  });
-  const { data: memChanges } = useQuery({
-    queryKey: ['agent-memory-changes', projectId, memRole],
-    queryFn: () => api.listMemoryChanges(projectId, memRole),
     enabled: !!projectId && section === 'memory',
   });
 
@@ -392,27 +406,30 @@ export function ProjectDetailPage() {
             ))}
 
       {pane('profile', (
-        <Card
-          title="项目档案"
-          extra={
-            isSuperAdmin ? (
-              <Button type="primary" icon={<SaveOutlined />} loading={saveProfileMut.isPending} onClick={() => saveProfileMut.mutate()}>
-                保存项目档案
-              </Button>
-            ) : undefined
-          }
-        >
-          <Typography.Paragraph type="secondary" style={{ marginBottom: 12 }}>
-            记录本项目的业务简介、模块划分、术语和部署说明，供排查与总结时参考。
-          </Typography.Paragraph>
-          <CodeEditor
-            language="markdown"
-            minHeight={360}
-            value={profileMD}
-            readOnly={!isSuperAdmin}
-            onChange={setProfileMD}
-          />
-        </Card>
+        <Space direction="vertical" size="large" style={{ width: '100%' }}>
+          <Card
+            title="项目档案"
+            extra={
+              isSuperAdmin ? (
+                <Button type="primary" icon={<SaveOutlined />} loading={saveProfileMut.isPending} onClick={() => saveProfileMut.mutate()}>
+                  保存项目档案
+                </Button>
+              ) : undefined
+            }
+          >
+            <Typography.Paragraph type="secondary" style={{ marginBottom: 12 }}>
+              记录本项目的业务简介、模块划分、术语和部署说明，供排查与总结时参考。
+            </Typography.Paragraph>
+            <CodeEditor
+              language="markdown"
+              minHeight={360}
+              value={profileMD}
+              readOnly={!isSuperAdmin}
+              onChange={setProfileMD}
+            />
+          </Card>
+          {isSuperAdmin && <ProjectLifecycleSettings key={detail.project.id} project={detail.project} />}
+        </Space>
       ))}
 
       {pane('config', (
@@ -469,9 +486,9 @@ export function ProjectDetailPage() {
                             <Select options={optionsForKind('llm', false, '继承项目默认')} />
                           </Form.Item>
                         </Col>
-                        <AgentSectionTitle title="回溯与合并" hint="同一会话里连续发言会合成一轮再调用模型。合并等待填 0 则立即运行。" />
+                        <AgentSectionTitle title="调度上下文回溯" hint="主动 @ 机器人或私聊时读取近期消息，默认回看 60 分钟、最多 200 条。" />
                         <Col xs={24} sm={12} md={8}>
-                          <Form.Item name={['dispatcher', 'lookback_minutes']} label="@ 触发回溯时间窗 (分钟)">
+                          <Form.Item name={['dispatcher', 'lookback_minutes']} label="回溯时间窗 (分钟)">
                             <InputNumber min={5} max={1440} style={{ width: '100%' }} />
                           </Form.Item>
                         </Col>
@@ -520,6 +537,19 @@ export function ProjectDetailPage() {
                         <Col span={24}>
                           <Form.Item name={['dispatcher', 'extra_prompt']} label="调度附加提示词">
                             <CodeEditor minHeight={120} readOnly={!isSuperAdmin} placeholder="补充本项目的受理规范或话术要求..." />
+                          </Form.Item>
+                        </Col>
+                      </Row>
+                    ),
+                  },
+                  {
+                    key: 'dws_correlation',
+                    label: 'DWS 消息关联',
+                    children: (
+                      <Row gutter={16}>
+                        <Col xs={24} md={12}>
+                          <Form.Item name={['models', 'dws_correlation']} label="模型档位" extra="用于启用 DWS 的钉钉群。关联候选窗口为工单 4 小时、问答 1 小时。">
+                            <Select options={optionsForKind('llm', false, '继承项目默认')} />
                           </Form.Item>
                         </Col>
                       </Row>
@@ -705,7 +735,7 @@ export function ProjectDetailPage() {
                             <Select options={optionsForKind('llm', false, '继承项目默认')} />
                           </Form.Item>
                         </Col>
-                        <AgentSectionTitle title="角色记忆" hint="打开后每 24 小时更新调度、问答、工单和总结角色的 Learned 区块。不读取下面的 Cron。" />
+                        <AgentSectionTitle title="角色记忆" hint="打开后按下面的 Cron 更新调度、问答、工单和总结角色的 Learned 区块。" />
                         <Col xs={24} sm={12} lg={6}>
                           <Form.Item name={['memory', 'auto_reflect_enabled']} label="启用自动记忆反思" valuePropName="checked">
                             <Switch />
@@ -717,7 +747,7 @@ export function ProjectDetailPage() {
                           </Form.Item>
                         </Col>
                         <Col xs={24} sm={12} md={8}>
-                          <Form.Item name={['memory', 'reflect_cron']} label="记忆反思定时 (Cron)" extra="尚未使用，当前固定每 24 小时">
+                          <Form.Item name={['memory', 'reflect_cron']} label="记忆反思定时 (Cron)" extra="五段式，按服务器时区，留空为 0 3 * * *；可用 TZ=Asia/Shanghai 前缀指定时区">
                             <Input placeholder="0 3 * * *" />
                           </Form.Item>
                         </Col>
@@ -729,9 +759,14 @@ export function ProjectDetailPage() {
                     label: '知识库迁移',
                     children: (
                       <Row gutter={16}>
+                        <Col xs={24} md={12}>
+                          <Form.Item name={['models', 'kb_migrator']} label="模型档位" extra="留空时沿用总结 Agent 的档位。">
+                            <Select options={optionsForKind('llm', false, '沿用总结 Agent')} />
+                          </Form.Item>
+                        </Col>
                         <AgentSectionTitle
                           title="导入运行预算"
-                          hint="上传知识库压缩包时使用，模型档位跟总结 Agent。解压体积和文件数在系统设置 → 接入与通知。"
+                          hint="上传知识库压缩包时使用。解压体积和文件数在系统设置 → 接入与通知。"
                         />
                         <Col xs={24} sm={12} md={8}>
                           <Form.Item name={['kb_migrator', 'max_steps_per_run']} label="单次最大步数">
@@ -808,37 +843,13 @@ export function ProjectDetailPage() {
               </Row>
             )}
 
-            <Card size="small" title="变更历史">
-              <List
-                size="small"
-                dataSource={memChanges?.items ?? []}
-                renderItem={(c) => (
-                  <List.Item
-                    actions={
-                      isSuperAdmin && c.git_commit
-                        ? [
-                            <Popconfirm
-                              key="rb"
-                              title={`确定回滚提交 ${c.git_commit} 吗？`}
-                              onConfirm={() => rollbackMemMut.mutate(c.git_commit)}
-                            >
-                              <Button size="small" icon={<RollbackOutlined />}>
-                                回滚
-                              </Button>
-                            </Popconfirm>,
-                          ]
-                        : undefined
-                    }
-                  >
-                    <Space>
-                      <Tag>{c.git_commit || 'init'}</Tag>
-                      <span>{c.summary}</span>
-                      <Typography.Text type="secondary">{c.actor}</Typography.Text>
-                    </Space>
-                  </List.Item>
-                )}
-              />
-            </Card>
+            <MemoryChangeHistory
+              projectId={project.id}
+              role={memRole}
+              canRollback={isSuperAdmin}
+              rollingBackCommit={rollbackMemMut.isPending ? rollbackMemMut.variables : undefined}
+              onRollback={(commit) => rollbackMemMut.mutate(commit)}
+            />
           </Space>
         </Card>
       ))}

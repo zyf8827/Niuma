@@ -12,6 +12,7 @@ import (
 	"niuma/internal/auth"
 	"niuma/internal/config"
 	"niuma/internal/domain"
+	"niuma/internal/scheduler"
 	"niuma/internal/store"
 )
 
@@ -138,12 +139,24 @@ func TestAgentRuntime_RequiresLoginAndReturnsSnapshot(t *testing.T) {
 	}
 }
 
-type stubScheduleLookup map[string]time.Time
+type stubScheduleLookup struct {
+	nextRuns map[string]time.Time
+	cronRuns map[string]time.Time
+}
 
 func (s stubScheduleLookup) NextRun(name string) (time.Time, bool) {
-	t, ok := s[name]
+	t, ok := s.nextRuns[name]
 	return t, ok
 }
+
+func (stubScheduleLookup) CronDue(string, string, time.Time) bool { return false }
+
+func (s stubScheduleLookup) NextCronRun(key, _ string, _ time.Time) (time.Time, bool) {
+	t, ok := s.cronRuns[key]
+	return t, ok
+}
+
+func (stubScheduleLookup) ForgetCron(string) {}
 
 func TestAgentRuntime_EnrichesFactsScheduleImportSummaryAndLiveAction(t *testing.T) {
 	ctx := context.Background()
@@ -229,8 +242,8 @@ func TestAgentRuntime_EnrichesFactsScheduleImportSummaryAndLiveAction(t *testing
 	nextCurate := now.Add(10 * time.Minute)
 	nextReflect := now.Add(24 * time.Hour)
 	srv.SetScheduler(stubScheduleLookup{
-		"autoclose_answered": nextCurate,
-		"memory_reflect":     nextReflect,
+		nextRuns: map[string]time.Time{"autoclose_answered": nextCurate},
+		cronRuns: map[string]time.Time{"prj_1": nextReflect},
 	})
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/agent-runtime", nil)
@@ -302,12 +315,44 @@ func TestAgentRuntime_EnrichesFactsScheduleImportSummaryAndLiveAction(t *testing
 	if ref.NextRunAt == nil || !ref.NextRunAt.Equal(nextReflect) {
 		t.Fatalf("expected memory_reflect next_run_at=%v, got %v", nextReflect, ref.NextRunAt)
 	}
+	if got := factValue(ref.Facts, "执行周期"); got != "Cron 0 3 * * *" {
+		t.Fatalf("expected the reflect cron as the period, got %q", got)
+	}
+}
+
+func TestAgentRuntime_UnparsableReflectCronHasNoNextRun(t *testing.T) {
+	prj := &domain.Project{ID: "prj_bad", Key: "BAD"}
+	prj.AgentConfig.Memory.AutoReflectEnabled = true
+	prj.AgentConfig.Memory.ReflectCron = "every day at three"
+	view := ProjectAgentRuntime{Agents: []RuntimeNode{buildMemoryReflectNode(prj, nil)}}
+
+	enrichModelAndSchedule(&view, prj, config.LLMConfig{}, scheduler.New(nil))
+
+	node := view.Agents[0]
+	if node.NextRunAt != nil {
+		t.Fatalf("unparsable cron reported a next run: %v", node.NextRunAt)
+	}
+	if factValue(node.Facts, "执行周期") != "Cron every day at three" || factTone(node.Facts, "执行周期") != "warning" {
+		t.Fatalf("expected the invalid cron flagged as a warning, got %+v", node.Facts)
+	}
+	if !containsSubstr(node.ScheduleHint, "无效") {
+		t.Fatalf("expected the hint to call out the invalid cron, got %q", node.ScheduleHint)
+	}
 }
 
 func factValue(facts []RuntimeFact, label string) string {
 	for _, f := range facts {
 		if f.Label == label {
 			return f.Value
+		}
+	}
+	return ""
+}
+
+func factTone(facts []RuntimeFact, label string) string {
+	for _, f := range facts {
+		if f.Label == label {
+			return f.Tone
 		}
 	}
 	return ""

@@ -22,6 +22,8 @@ import (
 	"niuma/internal/store"
 )
 
+const testRepoGuideText = "请重点检查 cmd/app.go 中的导出逻辑。"
+
 func initTestGitRepo(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -36,7 +38,7 @@ func initTestGitRepo(t *testing.T) string {
 	run("init", "-b", "main")
 	run("config", "user.email", "test@niuma.local")
 	run("config", "user.name", "Test")
-	if err := os.WriteFile(filepath.Join(dir, "AGENTS.md"), []byte("请重点检查 cmd/app.go 中的导出逻辑。"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "AGENTS.md"), []byte(testRepoGuideText), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Join(dir, "cmd"), 0o755); err != nil {
@@ -89,16 +91,36 @@ func TestRepoWiring_SnapshotWorktreeGuideAndCodeEvidence(t *testing.T) {
 		if toolNames["bash"] {
 			t.Errorf("host-fallback bash must not be mounted when sandbox is nil")
 		}
-		if !strings.Contains(req.Messages[1].Content, "代码库导览") || !strings.Contains(req.Messages[1].Content, "请重点检查 cmd/app.go") {
-			t.Errorf("expected AGENTS.md guide injected into prompt, got %s", req.Messages[1].Content)
+		const guidePath = "/readonly/repos/backend/AGENTS.md"
+		if system := req.Messages[0].Content; !strings.Contains(system, guidePath) ||
+			!strings.Contains(system, "先用 read 读取该路径，再用 grep、read 或 bash 查看源码") {
+			t.Errorf("expected guide path and read-first rule in the system prompt, got %s", system)
+		}
+		for _, msg := range req.Messages {
+			if strings.Contains(msg.Content, testRepoGuideText) && (step <= 2 || msg.Role != "tool") {
+				t.Error("guide content must only appear in the requested read result")
+			}
 		}
 
 		var name, args string
 		switch step {
 		case 1:
+			name = "request_tech_assist"
+			args = `{"questions":["请确认是哪端导出报错"]}`
+		case 2:
+			if !strings.Contains(req.Messages[len(req.Messages)-1].Content, "已确认服务端导出报错") {
+				t.Error("expected tech assist reply in resumed run")
+			}
+			name = "read"
+			args = `{"path":"` + guidePath + `"}`
+		case 3:
+			last := req.Messages[len(req.Messages)-1]
+			if last.Role != "tool" || !strings.Contains(last.Content, testRepoGuideText) {
+				t.Errorf("expected AGENTS.md read result before inspecting source, got %+v", last)
+			}
 			name = "read"
 			args = `{"path":"/readonly/repos/backend/cmd/app.go"}`
-		case 2:
+		case 4:
 			last := req.Messages[len(req.Messages)-1]
 			if last.Role != "tool" || !strings.Contains(last.Content, "export failed: nil writer") {
 				t.Errorf("expected read tool output from worktree, got %+v", last)
@@ -180,6 +202,17 @@ func TestRepoWiring_SnapshotWorktreeGuideAndCodeEvidence(t *testing.T) {
 		t.Fatalf("expected repo snapshot recorded on ticket creation, got %+v", tk.RepoSnapshots)
 	}
 
+	if err := s.ProcessTicketAgentEvent(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	assistReq := httptest.NewRequest(http.MethodPost, "/api/v1/tickets/"+tk.ID+"/tech-assist", strings.NewReader(`{"content_md":"已确认服务端导出报错"}`))
+	assistReq.Header.Set("Content-Type", "application/json")
+	assistReq.AddCookie(&http.Cookie{Name: auth.CookieName, Value: token})
+	assistResponse := httptest.NewRecorder()
+	router.ServeHTTP(assistResponse, assistReq)
+	if assistResponse.Code != http.StatusOK {
+		t.Fatalf("submit tech assist reply failed: %d %s", assistResponse.Code, assistResponse.Body)
+	}
 	if err := s.ProcessTicketAgentEvent(context.Background()); err != nil {
 		t.Fatal(err)
 	}

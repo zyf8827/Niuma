@@ -26,6 +26,7 @@ const roleLabelMap: Record<string, string> = {
   dispatcher: '调度 Agent',
   curator: '总结 Agent',
   memory_reflect: '记忆反思',
+  dws_correlation: 'DWS 消息关联 Agent',
   kb_migrator: '知识迁移',
 };
 

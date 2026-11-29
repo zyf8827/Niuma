@@ -46,6 +46,37 @@ func TestResolveModel_Inheritance(t *testing.T) {
 	}
 }
 
+func TestResolveModel_KnowledgeMigrationFollowsCuratorUntilOverridden(t *testing.T) {
+	sys := config.Default().LLM
+
+	// 1. The project's kb_migrator slot wins
+	res, err := ResolveModel(domain.AgentRoleKBMigrator, domain.ProjectModelConfig{
+		Curator:    "fast",
+		KBMigrator: "strong",
+	}, sys)
+	if err != nil || res.ProfileName != "strong" || res.Source != "project_role" {
+		t.Fatalf("expected project_role strong, got %+v err=%v", res, err)
+	}
+
+	// 2. Empty, it resolves to whatever the curator gets: here the curator's project slot
+	res, err = ResolveModel(domain.AgentRoleKBMigrator, domain.ProjectModelConfig{Curator: "fast"}, sys)
+	if err != nil || res.ProfileName != "fast" || res.Source != "project_role" {
+		t.Fatalf("expected the curator's fast, got %+v err=%v", res, err)
+	}
+
+	// 3. ... there the project default
+	res, err = ResolveModel(domain.AgentRoleKBMigrator, domain.ProjectModelConfig{Default: "strong"}, sys)
+	if err != nil || res.ProfileName != "strong" || res.Source != "project_default" {
+		t.Fatalf("expected project_default strong, got %+v err=%v", res, err)
+	}
+
+	// 4. ... and with nothing set, the system default
+	res, err = ResolveModel(domain.AgentRoleKBMigrator, domain.ProjectModelConfig{}, sys)
+	if err != nil || res.ProfileName != "strong" || res.Source != "system_default" {
+		t.Fatalf("expected system_default strong, got %+v err=%v", res, err)
+	}
+}
+
 func TestResolveCapability_DefaultFallbacks(t *testing.T) {
 	sys := config.Default().LLM
 	proj := domain.ProjectModelConfig{}

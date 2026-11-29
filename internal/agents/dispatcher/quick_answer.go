@@ -70,13 +70,27 @@ func qaAttachmentKinds(msg channel.InboundMessage) string {
 	return strings.Join(tags, "")
 }
 
-func (o *Orchestrator) handleQA(ctx context.Context, create *createTicketTool, profile string, selected []string, check func(context.Context) (bool, error), deadline time.Time) (tool.Result, error) {
+func (o *Orchestrator) handleQA(ctx context.Context, create *createTicketTool, profile string, selected []string, check func(context.Context) (bool, error), deadline time.Time, previous *domain.QARecord) (tool.Result, error) {
 	question := qa.Text(create.inbound.Text, 2000)
 	related := qaContext(create.inbound, create.window, selected)
 	var input strings.Builder
-	fmt.Fprintf(&input, "当前问题：%s %s\n", qaAttachmentKinds(create.inbound), question)
-	for _, msg := range related {
-		fmt.Fprintf(&input, "相关对话：%s %s\n", qaAttachmentKinds(msg), qa.Text(msg.Text, 600))
+	if previous != nil {
+		question = qa.Text(previous.Question, 2000)
+		fmt.Fprintf(&input, "原问题：%s\n上轮问答输入：%s\n上轮答复：%s\n", question,
+			qa.Text(previous.ConversationInput, 3000), qa.Text(previous.Conclusion, 800))
+		for _, msg := range append([]channel.InboundMessage{create.inbound}, related...) {
+			fmt.Fprintf(&input, "补充消息：%s %s\n", qaAttachmentKinds(msg), qa.Text(msg.Text, 600))
+			for _, file := range msg.Attachments[:min(4, len(msg.Attachments))] {
+				if name := qa.Text(file.FileName, 120); name != "" {
+					fmt.Fprintf(&input, "附件名称：%s\n", name)
+				}
+			}
+		}
+	} else {
+		fmt.Fprintf(&input, "当前问题：%s %s\n", qaAttachmentKinds(create.inbound), question)
+		for _, msg := range related {
+			fmt.Fprintf(&input, "相关对话：%s %s\n", qaAttachmentKinds(msg), qa.Text(msg.Text, 600))
+		}
 	}
 	record := domain.QARecord{
 		ID: domain.NewID("qa"), ProjectID: create.prj.ID, Question: question,
@@ -122,7 +136,9 @@ func (o *Orchestrator) handleQA(ctx context.Context, create *createTicketTool, p
 			title = "需要进一步排查的问题"
 		}
 		create.window = related
-		create.inbound.Text = question
+		if previous == nil {
+			create.inbound.Text = question
+		}
 		var participants []string
 		for _, msg := range related {
 			participants = append(participants, msg.SenderID)
@@ -139,13 +155,14 @@ func (o *Orchestrator) handleQA(ctx context.Context, create *createTicketTool, p
 		return result, nil
 	}
 	if create.replyTool != nil {
-		if record.Status == domain.QAAnswered {
+		canContinue := record.Status == domain.QAAnswered || record.Status == domain.QAClarify
+		if canContinue {
 			create.replyTool.qaRecordID = record.ID
 			defer func() { create.replyTool.qaRecordID = "" }()
 		}
 		args, _ := json.Marshal(map[string]any{"text": record.Conclusion, "mention_ids": []string{create.inbound.SenderID}})
 		result, err := create.replyTool.Run(ctx, args, nil)
-		if err == nil && !result.IsError && record.Status == domain.QAAnswered && strings.HasPrefix(result.Output, "sent:") {
+		if err == nil && !result.IsError && canContinue && strings.HasPrefix(result.Output, "sent:") {
 			record.Delivered = true
 			record.AnswerMessageID = strings.TrimPrefix(result.Output, "sent:")
 			return result, save()

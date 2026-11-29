@@ -104,6 +104,8 @@ type ResolvedCapability struct {
 
 // ResolveModel resolves the effective LLM profile with 4-tier inheritance:
 // Project Role > Project Default > System Role Default > System Global Default.
+// Knowledge migration has no default tier of its own: when its project slot is empty it
+// resolves to whatever the curator gets.
 func ResolveModel(role domain.AgentRole, proj domain.ProjectModelConfig, sys config.LLMConfig) (ResolvedModel, error) {
 	pick := func(name, source string) (ResolvedModel, bool, error) {
 		if name == "" {
@@ -123,15 +125,22 @@ func ResolveModel(role domain.AgentRole, proj domain.ProjectModelConfig, sys con
 	switch role {
 	case domain.AgentRoleDispatcher:
 		projRole = proj.Dispatcher
+	case domain.AgentRoleDwsCorrelation:
+		projRole = proj.DwsCorrelation
 	case domain.AgentRoleTicket:
 		projRole = proj.Ticket
 	case domain.AgentRoleCurator:
 		projRole = proj.Curator
 	case domain.AgentRoleMemoryReflect:
 		projRole = proj.MemoryReflect
+	case domain.AgentRoleKBMigrator:
+		projRole = proj.KBMigrator
 	}
 	if res, ok, err := pick(projRole, "project_role"); ok || err != nil {
 		return res, err
+	}
+	if role == domain.AgentRoleKBMigrator {
+		return ResolveModel(domain.AgentRoleCurator, proj, sys)
 	}
 	if res, ok, err := pick(proj.Default, "project_default"); ok || err != nil {
 		return res, err

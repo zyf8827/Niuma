@@ -2,11 +2,11 @@ package api
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"niuma/internal/domain"
 	"niuma/internal/repo"
-	"niuma/internal/store"
 )
 
 func toRepoConfig(r *domain.ProjectRepo) repo.Config {
@@ -107,43 +107,32 @@ func (s *Server) syncConfiguredRepo(ctx context.Context, projectKey, projectID, 
 	}
 }
 
-// CleanupClosedWorktrees removes detached worktrees for tickets closed longer than the configured retention days.
-func (s *Server) CleanupClosedWorktrees(ctx context.Context) error {
+// PruneWorktrees removes shared worktrees whose repository is no longer configured, including the
+// per-ticket worktrees left by earlier versions. Nothing is deleted unless the live set could be read.
+func (s *Server) PruneWorktrees(ctx context.Context) error {
 	if s.repos == nil {
 		return nil
 	}
-	s.cfgMu.RLock()
-	keepDays := s.cfg.Sandbox.ContainerKeepDaysOnClose
-	s.cfgMu.RUnlock()
-	if keepDays <= 0 {
-		keepDays = 7
-	}
-	cutoff := time.Now().UTC().Add(-time.Duration(keepDays) * 24 * time.Hour)
-
 	projects, err := s.store.ListProjects(ctx)
 	if err != nil {
 		return err
 	}
-	projKeys := make(map[string]string, len(projects))
-	for _, p := range projects {
-		projKeys[p.ID] = p.Key
-	}
-
-	closed, err := s.store.ListTickets(ctx, store.TicketFilter{Status: domain.TicketStatusClosed})
-	if err != nil {
-		return err
-	}
-	for _, tk := range closed {
-		if tk.ClosedAt == nil || tk.ClosedAt.After(cutoff) || len(tk.RepoSnapshots) == 0 {
+	// A project key absent from the map keeps every worktree under it: an unreadable repo list must not delete code.
+	live := make(map[string]map[string]bool, len(projects))
+	for _, prj := range projects {
+		repos, err := s.store.ListProjectRepos(ctx, prj.ID)
+		if err != nil {
+			s.logger.Warn("list project repos for worktree cleanup failed", "project_id", prj.ID, "error", err)
 			continue
 		}
-		key := projKeys[tk.ProjectID]
-		if key == "" {
-			continue
+		names := make(map[string]bool, len(repos))
+		for _, r := range repos {
+			names[r.Name] = true
 		}
-		for _, snap := range tk.RepoSnapshots {
-			_ = s.repos.RemoveWorktree(ctx, key, tk.Number, snap.RepoName)
-		}
+		live[strings.ToUpper(prj.Key)] = names
 	}
-	return nil
+	return s.repos.PruneWorktrees(ctx, func(projectKey, repoName string) bool {
+		names, known := live[projectKey]
+		return !known || names[repoName]
+	})
 }

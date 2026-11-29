@@ -228,6 +228,7 @@ type RunOptions struct {
 	SilentFollowUp bool
 	LinkedTicketID string
 	CheckQALink    func(context.Context) (bool, error)
+	PreviousQA     *domain.QARecord
 }
 
 type Orchestrator struct {
@@ -327,7 +328,7 @@ func (o *Orchestrator) RunOnce(
 	var replyTool *GuardedReplyTool
 	if o.sender != nil {
 		mentionSenderID := ""
-		if inbound.ConvType != channel.ConvDirect && inbound.MentionsBot {
+		if inbound.ConvType != channel.ConvDirect && (inbound.MentionsBot || opts.PreviousQA != nil) {
 			mentionSenderID = inbound.SenderID
 		}
 		replyTool = &GuardedReplyTool{
@@ -365,7 +366,7 @@ func (o *Orchestrator) RunOnce(
 			qaHandled = true
 			var result tool.Result
 			qaDeadline := now.Add(time.Duration(limits.MaxSecondsPerRun)*time.Second - 3*time.Second)
-			result, qaErr = o.handleQA(ctx, createTool, profileName, selected, opts.CheckQALink, qaDeadline)
+			result, qaErr = o.handleQA(ctx, createTool, profileName, selected, opts.CheckQALink, qaDeadline, nil)
 			return tool.Result{Output: result.Output, Yields: true}, nil
 		}})
 	}
@@ -443,7 +444,17 @@ func (o *Orchestrator) RunOnce(
 	workbenchInput := BuildWorkbenchInput(activeTickets, windowMessages, inbound.ConvType, trigger)
 	var res *runtime.RunResult
 	var err error
-	if !opts.SilentFollowUp && opts.LinkedTicketID == "" {
+	if opts.PreviousQA != nil {
+		qaHandled = true
+		if !hasHumanTicket {
+			selected := make([]string, 0, len(windowMessages))
+			for _, msg := range windowMessages {
+				selected = append(selected, msg.PlatformMsgID)
+			}
+			qaDeadline := now.Add(time.Duration(limits.MaxSecondsPerRun)*time.Second - 3*time.Second)
+			_, err = o.handleQA(ctx, createTool, profileName, selected, opts.CheckQALink, qaDeadline, opts.PreviousQA)
+		}
+	} else if !opts.SilentFollowUp && opts.LinkedTicketID == "" {
 		qaHandled, err = o.handleQAFeedback(ctx, createTool, appendTool)
 	}
 	if err == nil && !qaHandled && trigger != "im.qa_feedback" {

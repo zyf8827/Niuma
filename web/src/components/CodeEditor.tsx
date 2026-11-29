@@ -68,11 +68,26 @@ export function CodeEditor({
         borderRight: '1px solid #f0f0f0',
         paddingRight: '4px',
       },
+      // CodeMirror paints the selection layer below the content, so an opaque active-line
+      // background hides any selection made on that line. Keep it a translucent neutral tint:
+      // the selection layer shows through, and indigo (the app's primary color) stays
+      // exclusive to the selection and its matches.
       '.cm-activeLine': {
-        backgroundColor: '#f5f9ff',
+        backgroundColor: 'rgba(15, 23, 42, 0.04)',
       },
       '.cm-activeLineGutter': {
-        backgroundColor: '#f5f9ff',
+        backgroundColor: 'rgba(15, 23, 42, 0.04)',
+      },
+      '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground': {
+        backgroundColor: 'rgba(79, 70, 229, 0.3)',
+      },
+      '.cm-selectionMatch': {
+        backgroundColor: 'rgba(79, 70, 229, 0.08)',
+        outline: '1px solid rgba(79, 70, 229, 0.35)',
+      },
+      '.cm-searchMatch .cm-selectionMatch': {
+        backgroundColor: 'transparent',
+        outline: 'none',
       },
       '.cm-placeholder': {
         color: 'rgba(0, 0, 0, 0.25)',

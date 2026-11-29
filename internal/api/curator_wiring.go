@@ -137,50 +137,70 @@ func (s *Server) triggerCurateClosedTicket(ticketID, source string) {
 	}()
 }
 
-// ReflectAllProjectMemories periodically updates the Learned section of role memories
-// for projects with AutoReflectEnabled set.
-func (s *Server) ReflectAllProjectMemories(ctx context.Context) error {
+// RunDueMemoryReflections is the minute tick behind memory.reflect_cron: it reflects the
+// projects whose cron slot fell due and leaves the others alone.
+func (s *Server) RunDueMemoryReflections(ctx context.Context) error {
+	return s.runDueMemoryReflections(ctx, time.Now().UTC())
+}
+
+func (s *Server) runDueMemoryReflections(ctx context.Context, now time.Time) error {
 	if s.mem == nil {
+		return nil
+	}
+	s.cfgMu.RLock()
+	sched := s.scheduler
+	s.cfgMu.RUnlock()
+	if sched == nil {
 		return nil
 	}
 	projects, err := s.store.ListProjects(ctx)
 	if err != nil {
 		return err
 	}
+	for _, prj := range projects {
+		if !prj.AgentConfig.Memory.AutoReflectEnabled {
+			// Re-enabling waits for the next slot rather than catching up on the disabled time.
+			sched.ForgetCron(prj.ID)
+			continue
+		}
+		if sched.CronDue(prj.ID, prj.AgentConfig.Memory.ReflectCronSpec(), now) {
+			s.reflectProjectMemories(ctx, prj)
+		}
+	}
+	return nil
+}
+
+// reflectProjectMemories updates the Learned section of a project's QA, dispatcher, ticket and
+// curator memories.
+func (s *Server) reflectProjectMemories(ctx context.Context, prj *domain.Project) {
 	s.cfgMu.RLock()
 	llmCfg := s.cfg.LLM
 	s.cfgMu.RUnlock()
 
-	for _, prj := range projects {
-		if !prj.AgentConfig.Memory.AutoReflectEnabled {
-			continue
-		}
-		resolved, err := llm.ResolveModel(domain.AgentRoleMemoryReflect, prj.AgentConfig.Models, llmCfg)
-		if err != nil || strings.TrimSpace(llmCfg.Providers[resolved.Profile.Provider].APIKey) == "" {
-			continue
-		}
-		c := curator.New(s.store, s.kb, s.mem, s.llmGateway(llmCfg))
-		qaCtx, cancelQA := context.WithTimeout(ctx, 2*time.Minute)
-		if _, err := s.reflectRoleMemory(qaCtx, c, prj, domain.AgentRoleQA, nil, resolved.ProfileName); err != nil && !errors.Is(err, store.ErrNotFound) {
-			s.logger.Warn("scheduled QA memory reflection failed", "project_id", prj.ID, "error", err)
-		}
-		cancelQA()
-		samples, err := s.store.ListTickets(ctx, store.TicketFilter{ProjectID: prj.ID})
-		if err != nil || len(samples) == 0 {
-			continue
-		}
-		if len(samples) > 20 {
-			samples = samples[:20]
-		}
-		for _, role := range []domain.AgentRole{domain.AgentRoleDispatcher, domain.AgentRoleTicket, domain.AgentRoleCurator} {
-			rCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-			if _, err := s.reflectRoleMemory(rCtx, c, prj, role, samples, resolved.ProfileName); err != nil {
-				s.logger.Warn("scheduled memory reflection failed", "project_id", prj.ID, "role", role, "error", err)
-			}
-			cancel()
-		}
+	resolved, err := llm.ResolveModel(domain.AgentRoleMemoryReflect, prj.AgentConfig.Models, llmCfg)
+	if err != nil || strings.TrimSpace(llmCfg.Providers[resolved.Profile.Provider].APIKey) == "" {
+		return
 	}
-	return nil
+	c := curator.New(s.store, s.kb, s.mem, s.llmGateway(llmCfg))
+	qaCtx, cancelQA := context.WithTimeout(ctx, 2*time.Minute)
+	if _, err := s.reflectRoleMemory(qaCtx, c, prj, domain.AgentRoleQA, nil, resolved.ProfileName); err != nil && !errors.Is(err, store.ErrNotFound) {
+		s.logger.Warn("scheduled QA memory reflection failed", "project_id", prj.ID, "error", err)
+	}
+	cancelQA()
+	samples, err := s.store.ListTickets(ctx, store.TicketFilter{ProjectID: prj.ID})
+	if err != nil || len(samples) == 0 {
+		return
+	}
+	if len(samples) > 20 {
+		samples = samples[:20]
+	}
+	for _, role := range []domain.AgentRole{domain.AgentRoleDispatcher, domain.AgentRoleTicket, domain.AgentRoleCurator} {
+		rCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		if _, err := s.reflectRoleMemory(rCtx, c, prj, role, samples, resolved.ProfileName); err != nil {
+			s.logger.Warn("scheduled memory reflection failed", "project_id", prj.ID, "role", role, "error", err)
+		}
+		cancel()
+	}
 }
 
 func (s *Server) reflectRoleMemory(ctx context.Context, c *curator.Curator, prj *domain.Project, role domain.AgentRole, samples []*domain.Ticket, profile string) (string, error) {

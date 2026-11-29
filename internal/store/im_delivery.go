@@ -27,6 +27,9 @@ func (m *MemoryStore) AcceptIMInbound(_ context.Context, in domain.IMInbound) er
 			if row.State == "context" && in.State != "context" {
 				row.State, row.Payload, row.NextAt = "pending", bytes.Clone(in.Payload), in.NextAt
 				m.imInbox[id] = row
+			} else if row.State == "done" && row.Result == domain.IMContextOnly && in.State == "context" && isDwsPayload(in.Payload) {
+				row.State, row.Payload, row.NextAt, row.Result, row.Attempts = "context", bytes.Clone(in.Payload), in.NextAt, "", 0
+				m.imInbox[id] = row
 			}
 			return nil
 		}
@@ -71,8 +74,9 @@ func insertIMInbound(ctx context.Context, q imExecutor, in domain.IMInbound) err
 		in.State = "pending"
 	}
 	_, err := q.Exec(ctx, `INSERT INTO im_inbox(id,dedupe_key,session_key,payload,next_at,state)
-	VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(dedupe_key) DO UPDATE SET state=EXCLUDED.state,payload=EXCLUDED.payload,next_at=EXCLUDED.next_at
-    WHERE im_inbox.state='context' AND EXCLUDED.state='pending'`, in.ID, in.DedupeKey, in.SessionKey, in.Payload, in.NextAt, in.State)
+	VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(dedupe_key) DO UPDATE SET state=EXCLUDED.state,payload=EXCLUDED.payload,next_at=EXCLUDED.next_at,result='',attempts=0
+    WHERE (im_inbox.state='context' AND EXCLUDED.state='pending')
+       OR (im_inbox.state='done' AND im_inbox.result=$7 AND EXCLUDED.state='context' AND EXCLUDED.payload->>'Source'='pull')`, in.ID, in.DedupeKey, in.SessionKey, in.Payload, in.NextAt, in.State, domain.IMContextOnly)
 	return err
 }
 

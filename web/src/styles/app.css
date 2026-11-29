@@ -68,6 +68,8 @@ html {
 }
 
 .niuma-topbar {
+  --niuma-topbar-control-height: 36px;
+  --niuma-topbar-control-radius: 8px;
   height: 56px;
 }
 
@@ -144,8 +146,8 @@ html {
 .niuma-topnav-item::before {
   content: '';
   position: absolute;
-  inset: 9px 0;
-  border-radius: 8px;
+  inset: calc((100% - var(--niuma-topbar-control-height)) / 2) 0;
+  border-radius: var(--niuma-topbar-control-radius);
   background: #f1f5f9;
   opacity: 0;
   transition: opacity 0.15s ease;
@@ -266,6 +268,12 @@ html {
   margin-left: auto;
 }
 
+.niuma-topbar-actions .ant-btn,
+.niuma-user {
+  height: var(--niuma-topbar-control-height);
+  border-radius: var(--niuma-topbar-control-radius);
+}
+
 .niuma-kbd {
   display: inline-flex;
   align-items: center;
@@ -317,11 +325,9 @@ html {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  height: 36px;
   margin-inline-start: 4px;
   padding: 0 10px 0 4px;
   border: 0;
-  border-radius: 999px;
   background: transparent;
   color: var(--niuma-text);
   font: inherit;
@@ -331,7 +337,8 @@ html {
   transition: background-color 0.15s ease;
 }
 
-.niuma-user:hover {
+.niuma-user:hover,
+.niuma-topbar-actions .ant-btn.ant-btn-text:not(:disabled):not(.ant-btn-disabled):hover {
   background: #f1f5f9;
 }
 

@@ -49,12 +49,13 @@ type User struct {
 type AgentRole string
 
 const (
-	AgentRoleQA            AgentRole = "qa"
-	AgentRoleDispatcher    AgentRole = "dispatcher"
-	AgentRoleTicket        AgentRole = "ticket"
-	AgentRoleCurator       AgentRole = "curator"
-	AgentRoleMemoryReflect AgentRole = "memory_reflect"
-	AgentRoleKBMigrator    AgentRole = "kb_migrator"
+	AgentRoleQA             AgentRole = "qa"
+	AgentRoleDispatcher     AgentRole = "dispatcher"
+	AgentRoleDwsCorrelation AgentRole = "dws_correlation"
+	AgentRoleTicket         AgentRole = "ticket"
+	AgentRoleCurator        AgentRole = "curator"
+	AgentRoleMemoryReflect  AgentRole = "memory_reflect"
+	AgentRoleKBMigrator     AgentRole = "kb_migrator"
 )
 
 type Project struct {
@@ -131,15 +132,17 @@ type ProjectAgentConfig struct {
 
 // ProjectModelConfig supports per-role LLM override or inheritance (empty string = inherit).
 type ProjectModelConfig struct {
-	Default       string `json:"default,omitempty"`
-	Dispatcher    string `json:"dispatcher,omitempty"`
-	Ticket        string `json:"ticket,omitempty"`
-	Curator       string `json:"curator,omitempty"`
-	MemoryReflect string `json:"memory_reflect,omitempty"`
-	Vision        string `json:"vision,omitempty"`
-	OCR           string `json:"ocr,omitempty"`
-	ASR           string `json:"asr,omitempty"`
-	Rerank        string `json:"rerank,omitempty"`
+	Default        string `json:"default,omitempty"`
+	Dispatcher     string `json:"dispatcher,omitempty"`
+	DwsCorrelation string `json:"dws_correlation,omitempty"`
+	Ticket         string `json:"ticket,omitempty"`
+	Curator        string `json:"curator,omitempty"`
+	MemoryReflect  string `json:"memory_reflect,omitempty"`
+	KBMigrator     string `json:"kb_migrator,omitempty"`
+	Vision         string `json:"vision,omitempty"`
+	OCR            string `json:"ocr,omitempty"`
+	ASR            string `json:"asr,omitempty"`
+	Rerank         string `json:"rerank,omitempty"`
 }
 
 type ProjectSandboxConfig struct {
@@ -328,6 +331,18 @@ type AgentMemoryReflectConfig struct {
 // DefaultMemoryMaxCharsPerRole caps one role's MEMORY.md (counted in characters) when a project leaves the limit unset.
 const DefaultMemoryMaxCharsPerRole = 10000
 
+// DefaultMemoryReflectCron is the five-field schedule a project follows when it leaves reflect_cron empty.
+const DefaultMemoryReflectCron = "0 3 * * *"
+
+// ReflectCronSpec is the cron the scheduled reflection follows, read in the server's time zone
+// unless the spec carries a TZ= prefix.
+func (c AgentMemoryReflectConfig) ReflectCronSpec() string {
+	if spec := strings.TrimSpace(c.ReflectCron); spec != "" {
+		return spec
+	}
+	return DefaultMemoryReflectCron
+}
+
 type ProjectNotifyPolicy struct {
 	TechAssistTargets        *[]TechAssistTarget `json:"tech_assist_targets,omitempty"`
 	TechAssistTimeoutMinutes int                 `json:"tech_assist_timeout_minutes"`
@@ -364,7 +379,7 @@ func DefaultProjectAgentConfig() ProjectAgentConfig {
 		},
 		Memory: AgentMemoryReflectConfig{
 			AutoReflectEnabled: true,
-			ReflectCron:        "0 3 * * *",
+			ReflectCron:        DefaultMemoryReflectCron,
 			MaxCharsPerRole:    DefaultMemoryMaxCharsPerRole,
 		},
 		NotifyPolicy: ProjectNotifyPolicy{

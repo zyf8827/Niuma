@@ -31,8 +31,6 @@ sandbox:
   default_pids_limit: 512
   bash_default_timeout_sec: 120
   bash_max_timeout_sec: 600
-  # 工单关闭超过该天数后自动清理其代码快照与工作树
-  container_keep_days_on_close: 7
   max_global_concurrent_agents: 5
 
 channel:
@@ -75,6 +73,7 @@ llm:
     ticket: ""
     curator: ""
     memory_reflect: ""
+    dws_correlation: ""
     # 以下可选能力默认留空：
     # - vision / asr / rerank 当前版本未接入，配置后暂不生效
     # - ocr 留空时使用内置离线 OCR

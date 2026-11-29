@@ -86,3 +86,74 @@ func TestPromptBody_StripsFrontmatterMetadata(t *testing.T) {
 		t.Fatalf("PromptBody missing Pinned or Learned content: %q", b1)
 	}
 }
+
+// saveTwoCommits writes a role memory twice and returns both commit hashes.
+func saveTwoCommits(t *testing.T, mgr *Manager, projectKey string, role domain.AgentRole) (string, string) {
+	t.Helper()
+	ctx := context.Background()
+	day := time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)
+	first := Render(role, 4000, "- 规则 A。", "- 经验 B。", day)
+	sha1, err := mgr.SaveHuman(ctx, projectKey, role, first, "admin", "init memory")
+	if err != nil || sha1 == "" {
+		t.Fatalf("SaveHuman failed: sha=%q err=%v", sha1, err)
+	}
+	second := Render(role, 4000, "- 规则 A。", "- 经验 B。\n- 经验 C。", day)
+	sha2, err := mgr.SaveHuman(ctx, projectKey, role, second, "admin", "add experience C")
+	if err != nil || sha2 == "" || sha2 == sha1 {
+		t.Fatalf("SaveHuman failed: sha1=%q sha2=%q err=%v", sha1, sha2, err)
+	}
+	return sha1, sha2
+}
+
+func TestManager_DiffShowsChangedLines(t *testing.T) {
+	mgr := NewManager(t.TempDir())
+	const (
+		project = "ERP"
+		role    = domain.AgentRoleDispatcher
+	)
+	sha1, sha2 := saveTwoCommits(t, mgr, project, role)
+	ctx := context.Background()
+
+	// The second commit added one line and removed none.
+	diff, err := mgr.Diff(ctx, project, role, sha2)
+	if err != nil || diff.Commit != sha2 || !strings.Contains(diff.Message, "add experience C") {
+		t.Fatalf("Diff failed: %+v err=%v", diff, err)
+	}
+	if !strings.Contains(diff.Diff, "\n+- 经验 C。") || strings.Contains(diff.Diff, "\n-- 经验") {
+		t.Fatalf("expected only the added line, got:\n%s", diff.Diff)
+	}
+
+	// The first commit added the whole file.
+	diff, err = mgr.Diff(ctx, project, role, sha1)
+	if err != nil || !strings.Contains(diff.Diff, "\n+- 规则 A。") || !strings.Contains(diff.Diff, "\n+- 经验 B。") {
+		t.Fatalf("expected the whole file as added, got:\n%s err=%v", diff.Diff, err)
+	}
+
+	// The same commit left other roles untouched.
+	diff, err = mgr.Diff(ctx, project, domain.AgentRoleTicket, sha2)
+	if err != nil || diff.Diff != "" {
+		t.Fatalf("expected empty diff for another role, got %+v err=%v", diff, err)
+	}
+}
+
+func TestManager_DiffRejectsUnknownCommit(t *testing.T) {
+	mgr := NewManager(t.TempDir())
+	const (
+		project = "ERP"
+		role    = domain.AgentRoleDispatcher
+	)
+	_, sha2 := saveTwoCommits(t, mgr, project, role)
+	ctx := context.Background()
+
+	// Anything but a hex object name is refused before Git runs.
+	if _, err := mgr.Diff(ctx, project, role, "HEAD~1"); !errors.Is(err, ErrInvalidCommit) {
+		t.Fatalf("expected ErrInvalidCommit, got %v", err)
+	}
+	// A well-formed name no commit has, and a project without a repository.
+	if _, err := mgr.Diff(ctx, project, role, "abcdef0"); !errors.Is(err, ErrCommitNotFound) {
+		t.Fatalf("expected ErrCommitNotFound, got %v", err)
+	}
+	if _, err := mgr.Diff(ctx, "OTHER", role, sha2); !errors.Is(err, ErrCommitNotFound) {
+		t.Fatalf("expected ErrCommitNotFound for a missing repository, got %v", err)
+	}
+}

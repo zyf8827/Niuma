@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/robfig/cron/v3"
+
 	"niuma/internal/channel/dingtalk"
 	"niuma/internal/config"
 	"niuma/internal/domain"
@@ -230,6 +232,13 @@ func enrichModelAndSchedule(view *ProjectAgentRuntime, prj *domain.Project, llmC
 					node.NextRunAt = &t
 				}
 			}
+		case "kb_migrator":
+			if node.Model == "" {
+				node.Model = resolveName(domain.AgentRoleKBMigrator)
+			}
+			if node.Model != "" {
+				node.Facts = prependFactIfMissing(node.Facts, RuntimeFact{Label: "模型", Value: node.Model, Tone: "info"})
+			}
 		case "memory_reflect":
 			if node.Model == "" {
 				node.Model = resolveName(domain.AgentRoleMemoryReflect)
@@ -238,9 +247,8 @@ func enrichModelAndSchedule(view *ProjectAgentRuntime, prj *domain.Project, llmC
 				node.Facts = prependFactIfMissing(node.Facts, RuntimeFact{Label: "模型", Value: node.Model, Tone: "info"})
 			}
 			if prj.AgentConfig.Memory.AutoReflectEnabled && sched != nil {
-				if nextAt, ok := sched.NextRun("memory_reflect"); ok {
-					t := nextAt
-					node.NextRunAt = &t
+				if nextAt, ok := sched.NextCronRun(prj.ID, prj.AgentConfig.Memory.ReflectCronSpec(), time.Now().UTC()); ok {
+					node.NextRunAt = &nextAt
 				}
 			}
 		}
@@ -578,10 +586,16 @@ func buildCuratorNode(prj *domain.Project, runs []*domain.AgentRun, answeredCoun
 func buildMemoryReflectNode(prj *domain.Project, runs []*domain.AgentRun) RuntimeNode {
 	node := supportNode(prj.ID, "memory_reflect", "记忆反思", "idle", "按周期反思近期工单并沉淀角色经验，也支持手动触发。", latestRoleRun(runs, prj.ID, domain.AgentRoleMemoryReflect))
 	cfg := prj.AgentConfig.Memory
+	spec := cfg.ReflectCronSpec()
+	cronTone := "info"
+	node.ScheduleHint = "自动反思已关闭 · 仅手动触发"
 	if cfg.AutoReflectEnabled {
-		node.ScheduleHint = "每 24 小时自动反思（支持手动触发）"
-	} else {
-		node.ScheduleHint = "自动反思已关闭 · 仅手动触发"
+		node.ScheduleHint = fmt.Sprintf("按 Cron %s 自动反思（支持手动触发）", spec)
+		if _, err := cron.ParseStandard(spec); err != nil {
+			// Saving rejects unparsable specs, so this only shows for values stored without that check.
+			cronTone = "warning"
+			node.ScheduleHint = "Cron 表达式无效，自动反思不会执行（支持手动触发）"
+		}
 	}
 	if node.Status == "running" && node.CurrentAction == "" {
 		node.CurrentAction = "正在反思近期工单并更新角色记忆"
@@ -594,7 +608,7 @@ func buildMemoryReflectNode(prj *domain.Project, runs []*domain.AgentRun) Runtim
 	if cfg.AutoReflectEnabled {
 		facts = append(facts,
 			RuntimeFact{Label: "自动反思", Value: "已开启", Tone: "success"},
-			RuntimeFact{Label: "执行周期", Value: "每 24 小时", Tone: "info"},
+			RuntimeFact{Label: "执行周期", Value: "Cron " + spec, Tone: cronTone},
 		)
 	} else {
 		facts = append(facts,

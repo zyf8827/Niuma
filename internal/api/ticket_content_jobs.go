@@ -101,7 +101,7 @@ func (s *Server) processFindingJob(ctx context.Context) error {
 			if e != nil {
 				err = e
 			} else {
-				mounts := s.ticketEvidenceMounts(tk)
+				mounts := s.ticketEvidenceMounts(prj, tk)
 				for _, evidence := range claim.Evidence {
 					if domain.EvidenceCanSupportFinding(evidence) && !s.verifyTicketEvidence(prj.Key, timeline, mounts, evidence) {
 						finish.Stop = true

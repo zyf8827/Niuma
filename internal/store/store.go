@@ -75,12 +75,18 @@ type Store interface {
 	CreateProject(ctx context.Context, p *domain.Project) error
 	GetProject(ctx context.Context, id string) (*domain.Project, error)
 	ListProjects(ctx context.Context) ([]*domain.Project, error)
+	// UpdateProject saves settings; RenameProject is the only display name writer.
 	UpdateProject(ctx context.Context, p *domain.Project) error
+	RenameProject(ctx context.Context, id, name string) error
+	DeleteProject(ctx context.Context, id, confirmation string) error
 
 	ListIMAccounts(ctx context.Context, projectID string) ([]domain.IMAccount, error)
 	SaveIMAccount(ctx context.Context, item *domain.IMAccount) error
 	ClaimIMGroup(ctx context.Context, projectID, conversationID, messageID, accountID string) (bool, error)
 	AcceptIMInbound(ctx context.Context, in domain.IMInbound) error
+	ListDwsMessages(ctx context.Context, session string, since time.Time, limit int) ([]domain.IMInbound, error)
+	ApplyDwsReviews(ctx context.Context, reviews []domain.DwsReview) error
+	ListDwsQA(ctx context.Context, projectID, accountID, conversationID string, since time.Time) ([]domain.QARecord, error)
 	ListIMContext(ctx context.Context, session string, before time.Time, limit int, includeDws bool) ([]json.RawMessage, error)
 	ClaimIMInbound(ctx context.Context, now, until time.Time, token string) (domain.IMInbound, error)
 	HasBlockedIMInbound(ctx context.Context, accountID string) (bool, error)
@@ -172,7 +178,11 @@ type Store interface {
 
 	// Agent Memory Changes
 	RecordMemoryChange(ctx context.Context, c *domain.AgentMemoryChange) error
-	ListMemoryChanges(ctx context.Context, projectID string, role domain.AgentRole) ([]*domain.AgentMemoryChange, error)
+	// ListMemoryChanges returns one page of changes, newest first: at most
+	// limit rows after skipping offset. CountMemoryChanges counts the rows a
+	// caller could page through for the same project and role.
+	ListMemoryChanges(ctx context.Context, projectID string, role domain.AgentRole, limit, offset int) ([]*domain.AgentMemoryChange, error)
+	CountMemoryChanges(ctx context.Context, projectID string, role domain.AgentRole) (int, error)
 
 	// Auth Sessions
 	CreateSession(ctx context.Context, token, userID string, expiresAt time.Time) error

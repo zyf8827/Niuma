@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strconv"
@@ -32,6 +34,7 @@ type MemoryStore struct {
 	mu               sync.RWMutex
 	users            map[string]*domain.User
 	sessions         map[string]authSessionRecord
+	projectKeys      map[string]struct{}
 	projects         map[string]*domain.Project
 	imAccounts       map[string]domain.IMAccount
 	imInbox          map[string]domain.IMInbound
@@ -65,6 +68,7 @@ func NewMemoryStore() *MemoryStore {
 		imInbox:       make(map[string]domain.IMInbound),
 		imOutbox:      make(map[string]domain.IMDelivery),
 		sessions:      make(map[string]authSessionRecord),
+		projectKeys:   make(map[string]struct{}),
 		projects:      make(map[string]*domain.Project),
 		projectRepos:  make(map[string]*domain.ProjectRepo),
 		agentLeases:   make(map[string]ticketAgentLease),
@@ -175,11 +179,11 @@ func (m *MemoryStore) DeleteUser(_ context.Context, id string) error {
 func (m *MemoryStore) CreateProject(_ context.Context, p *domain.Project) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for _, existing := range m.projects {
-		if strings.EqualFold(existing.Key, p.Key) {
-			return ErrConflict
-		}
+	key := strings.ToUpper(p.Key)
+	if _, exists := m.projectKeys[key]; exists || m.projects[p.ID] != nil {
+		return ErrConflict
 	}
+	m.projectKeys[key] = struct{}{}
 	cp := *p
 	m.projects[p.ID] = &cp
 	return nil
@@ -215,7 +219,82 @@ func (m *MemoryStore) UpdateProject(_ context.Context, p *domain.Project) error 
 		return ErrNotFound
 	}
 	cp := *p
+	cp.Name = m.projects[p.ID].Name
 	m.projects[p.ID] = &cp
+	return nil
+}
+
+func (m *MemoryStore) RenameProject(_ context.Context, id, name string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p := m.projects[id]
+	if p == nil {
+		return ErrNotFound
+	}
+	p.Name, p.UpdatedAt = name, time.Now().UTC()
+	return nil
+}
+
+func (m *MemoryStore) DeleteProject(_ context.Context, id, confirmation string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p := m.projects[id]
+	if p == nil {
+		return ErrNotFound
+	}
+	if confirmation != p.Key+"/"+p.Name {
+		return ErrConflict
+	}
+
+	deletedTickets := make(map[string]bool)
+	for ticketID, ticket := range m.tickets {
+		if ticket.ProjectID != id {
+			continue
+		}
+		deletedTickets[ticketID] = true
+		for _, event := range m.ticketEvents[ticketID] {
+			delete(m.agentLeases, event.ID)
+			delete(m.sourceKeys, ticketID+"\x00"+event.SourceKey)
+		}
+		delete(m.tickets, ticketID)
+		delete(m.ticketEvents, ticketID)
+		delete(m.symptoms, ticketID)
+		delete(m.kbReviews, ticketID)
+	}
+	maps.DeleteFunc(m.duplicates, func(_ string, d *domain.TicketDuplicate) bool {
+		return deletedTickets[d.TicketID] || deletedTickets[d.TargetID]
+	})
+	maps.DeleteFunc(m.assistDeliveries, func(_ string, d domain.AssistDelivery) bool { return deletedTickets[d.TicketID] })
+	maps.DeleteFunc(m.findingPubs, func(_ string, f *findingPub) bool { return deletedTickets[f.TicketID] })
+	maps.DeleteFunc(m.symptomInputs, func(_ string, input *domain.SymptomInput) bool { return deletedTickets[input.TicketID] })
+	maps.DeleteFunc(m.requests, func(key string, _ storedRequest) bool {
+		ticketID, _, _ := strings.Cut(key, "\x00")
+		return deletedTickets[ticketID]
+	})
+	for runID, run := range m.agentRuns {
+		if run.ProjectID == id {
+			delete(m.agentEvents, runID)
+			delete(m.agentRuns, runID)
+		}
+	}
+	for recordID, record := range m.qaRecords {
+		if record.ProjectID == id {
+			delete(m.qaTickets, recordID)
+			delete(m.qaRecords, recordID)
+		}
+	}
+	maps.DeleteFunc(m.projectRepos, func(_ string, repo *domain.ProjectRepo) bool { return repo.ProjectID == id })
+	maps.DeleteFunc(m.kbImportJobs, func(_ string, job *domain.KBImportJob) bool { return job.ProjectID == id })
+	m.memoryChanges = slices.DeleteFunc(m.memoryChanges, func(change *domain.AgentMemoryChange) bool { return change.ProjectID == id })
+	maps.DeleteFunc(m.imAccounts, func(_ string, account domain.IMAccount) bool { return account.ProjectID == id })
+	maps.DeleteFunc(m.imGroupClaims, func(key [3]string, _ string) bool { return key[0] == id })
+	maps.DeleteFunc(m.imInbox, func(_ string, item domain.IMInbound) bool {
+		var payload struct{ ProjectID string }
+		return json.Unmarshal(item.Payload, &payload) == nil && payload.ProjectID == id
+	})
+	maps.DeleteFunc(m.imOutbox, func(_ string, delivery domain.IMDelivery) bool { return delivery.ProjectID == id })
+	delete(m.ticketSeq, id)
+	delete(m.projects, id)
 	return nil
 }
 
@@ -727,18 +806,35 @@ func (m *MemoryStore) RecordMemoryChange(_ context.Context, c *domain.AgentMemor
 	return nil
 }
 
-func (m *MemoryStore) ListMemoryChanges(_ context.Context, projectID string, role domain.AgentRole) ([]*domain.AgentMemoryChange, error) {
+func (m *MemoryStore) ListMemoryChanges(_ context.Context, projectID string, role domain.AgentRole, limit, offset int) ([]*domain.AgentMemoryChange, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	var out []*domain.AgentMemoryChange
-	for i := len(m.memoryChanges) - 1; i >= 0; i-- {
+	out := make([]*domain.AgentMemoryChange, 0)
+	for i := len(m.memoryChanges) - 1; i >= 0 && len(out) < limit; i-- {
 		c := m.memoryChanges[i]
-		if c.ProjectID == projectID && (role == "" || c.Role == role) {
-			cp := *c
-			out = append(out, &cp)
+		if c.ProjectID != projectID || (role != "" && c.Role != role) {
+			continue
 		}
+		if offset > 0 {
+			offset--
+			continue
+		}
+		cp := *c
+		out = append(out, &cp)
 	}
 	return out, nil
+}
+
+func (m *MemoryStore) CountMemoryChanges(_ context.Context, projectID string, role domain.AgentRole) (int, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	total := 0
+	for _, c := range m.memoryChanges {
+		if c.ProjectID == projectID && (role == "" || c.Role == role) {
+			total++
+		}
+	}
+	return total, nil
 }
 
 func cloneKBImportJob(j *domain.KBImportJob) *domain.KBImportJob {

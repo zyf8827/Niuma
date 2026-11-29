@@ -99,10 +99,11 @@ func main() {
 		repoFetchInterval = time.Duration(cfg.Channel.RepoFetchIntervalMinutes) * time.Minute
 	}
 	sched.Add("repo_fetch", repoFetchInterval, srv.SyncAllProjectRepos)
-	sched.Add("worktree_cleanup", 6*time.Hour, srv.CleanupClosedWorktrees)
+	sched.Add("worktree_cleanup", 6*time.Hour, srv.PruneWorktrees)
 	sched.Add("agent_events_cleanup", 24*time.Hour, srv.CleanupAgentEvents)
-	sched.Add("memory_reflect", 24*time.Hour, srv.ReflectAllProjectMemories)
+	sched.Add("memory_reflect", time.Minute, srv.RunDueMemoryReflections)
 	sched.Add("dingtalk_poll", time.Second, srv.PollDingTalkGroups)
+	sched.Add("dws_correlation", 10*time.Second, srv.CorrelateDwsMessages)
 	sched.Add("im_dispatch", time.Second, srv.ProcessIMInbound)
 	sched.Add("im_delivery", time.Second, srv.ProcessIMDelivery)
 	sched.Add("ticket_agent", time.Second, srv.DispatchTicketAgents)
@@ -114,6 +115,11 @@ func main() {
 	go func() {
 		if err := srv.SyncAllProjectRepos(schedCtx); err != nil && schedCtx.Err() == nil {
 			logger.Warn("initial repo sync failed", "error", err)
+		}
+		// The scheduled cleanup only fires after its first interval; run it once so the per-ticket
+		// worktrees of earlier versions release their disk space right after an upgrade.
+		if err := srv.PruneWorktrees(schedCtx); err != nil && schedCtx.Err() == nil {
+			logger.Warn("initial worktree cleanup failed", "error", err)
 		}
 	}()
 	srv.SetScheduler(sched)

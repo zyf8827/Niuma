@@ -29,20 +29,32 @@ type IMAccount struct {
 	Revision       int64    `json:"revision"`
 }
 
+const IMContextOnly = "context_only"
+
+type DwsReview struct {
+	ID          string
+	PreviousKey string
+	Key         string
+	// Payload promotes the message to the normal dispatch queue when present.
+	Payload  json.RawMessage
+	Consumed bool
+}
+
 type IMInbound struct {
-	ID         string
-	DedupeKey  string
-	GroupClaim [4]string
-	SessionKey string
-	Payload    json.RawMessage
-	State      string
-	Result     string
-	NextAt     time.Time
-	LeaseUntil time.Time
-	LeaseToken string
-	Attempts   int
-	TicketID   string
-	ReplyID    string
+	ID           string
+	DedupeKey    string
+	GroupClaim   [4]string
+	SessionKey   string
+	Payload      json.RawMessage
+	State        string
+	Result       string
+	NextAt       time.Time
+	LeaseUntil   time.Time
+	LeaseToken   string
+	Attempts     int
+	TicketID     string
+	ReplyID      string
+	DwsReviewKey string
 }
 
 type IMDelivery struct {

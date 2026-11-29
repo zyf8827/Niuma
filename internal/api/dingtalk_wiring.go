@@ -222,22 +222,30 @@ func (s *Server) sendToDingTalkConversation(ctx context.Context, tk *domain.Tick
 	return receipt, err
 }
 
-func (s *Server) attachIMMessageToTicket(ctx context.Context, ticketID string, msg channel.InboundMessage) (string, error) {
+func (s *Server) attachIMMessageToTicket(ctx context.Context, ticketID string, msg channel.InboundMessage, dws bool) (string, error) {
 	tk, err := s.store.GetTicket(ctx, ticketID)
 	if err != nil {
 		return "", err
 	}
-	if !msg.ConversationRef().MatchesTicket(tk) || tk.Status == domain.TicketStatusClosed {
+	if !msg.ConversationRef().MatchesTicket(tk) || tk.Status == domain.TicketStatusClosed || dws && !dwsTicketActive(tk) {
 		return "", nil
 	}
 	now := time.Now().UTC()
 	tk.AddParticipant(msg.SenderID, msg.SenderName)
-	ev := newTicketEvent(tk.ID, "im_message", "im:"+msg.SenderID, map[string]any{
+	material := map[string]any{
 		"platform_msg_id": msg.PlatformMsgID,
 		"sender_id":       msg.SenderID,
 		"sender_name":     msg.SenderName,
 		"text":            msg.Text,
-	})
+	}
+	if dws && len(msg.Attachments) > 0 {
+		var files []string
+		for _, attachment := range msg.Attachments {
+			files = append(files, strings.TrimSpace(attachment.Kind+" "+attachment.FileName))
+		}
+		material["attachment_names"] = files
+	}
+	ev := newTicketEvent(tk.ID, "im_message", "im:"+msg.SenderID, material)
 	ev.SourceKey = msg.TicketSourceKey()
 	if tk.HandlingMode == domain.HandlingModeHuman {
 		tk.LastActivityAt, tk.UpdatedAt = now, now
@@ -332,11 +340,13 @@ func (s *Server) downloadDingTalkAttachmentsForTicket(ctx context.Context, _ *do
 	}
 }
 
+const dwsHistoryLimit = 200
+
 type pollTarget struct {
-	accountID string
-	convID    string
-	projectID string
-	lookback  int
+	accountID  string
+	convID     string
+	projectID  string
+	projectKey string
 }
 
 // PollDingTalkGroups runs a single paced round for all projects.
@@ -392,7 +402,7 @@ func (s *Server) PollDingTalkGroups(ctx context.Context) error {
 			case <-timer.C:
 			}
 		}
-		msgs, err := client.ListGroupMessages(ctx, target.convID, target.lookback)
+		msgs, err := client.ListGroupMessages(ctx, target.convID, dwsHistoryLimit)
 		if errors.Is(err, dingtalk.ErrDwsRateLimited) {
 			return err
 		}
@@ -443,14 +453,13 @@ func (s *Server) dwsPollTargets(ctx context.Context) ([]pollTarget, error) {
 	targets := make([]pollTarget, 0, len(accounts))
 	seen := make(map[string]bool)
 	for _, prj := range projects {
-		lookback := prj.AgentConfig.Dispatcher.Resolved().LookbackMaxMessages
 		for _, a := range byProject[prj.ID] {
 			for _, convID := range a.DwsGroupIDs {
 				if seen[convID] {
 					continue
 				}
 				seen[convID] = true
-				targets = append(targets, pollTarget{accountID: a.ID, convID: convID, projectID: prj.ID, lookback: lookback})
+				targets = append(targets, pollTarget{accountID: a.ID, convID: convID, projectID: prj.ID, projectKey: prj.Key})
 			}
 		}
 	}

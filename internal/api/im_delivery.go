@@ -30,14 +30,20 @@ func (s *Server) ProcessIMInbound(ctx context.Context) error {
 		return err
 	}
 	in.State, in.Result = "done", ""
-	var msg channel.InboundMessage
+	var msg dwsInbound
 	if err := json.Unmarshal(in.Payload, &msg); err != nil {
 		in.State, in.Result = "failed", "invalid_payload"
 	} else if in.TicketID == "" && in.ReplyID == "" {
 		runCtx, cancel := context.WithTimeout(store.WithIMInbound(ctx, in), 15*time.Minute)
-		err = s.processIMMessage(runCtx, msg)
+		if msg.DwsTicketID != "" || msg.DwsQAID != "" {
+			err = s.processDwsFollowup(runCtx, msg)
+		} else {
+			err = s.processIMMessage(runCtx, msg.InboundMessage)
+		}
 		cancel()
-		if errors.Is(err, errDispatcherModelUnconfigured) {
+		if errors.Is(err, errIMContextOnly) {
+			in.Result = domain.IMContextOnly
+		} else if errors.Is(err, errDispatcherModelUnconfigured) {
 			in.State, in.Result = "pending", "model_unconfigured"
 			in.NextAt = time.Now().UTC().Add(15 * time.Second)
 		} else if err != nil {

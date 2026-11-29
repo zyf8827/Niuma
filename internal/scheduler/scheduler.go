@@ -23,12 +23,14 @@ type Scheduler struct {
 	mu       sync.Mutex
 	jobs     []Job
 	nextRuns map[string]time.Time
+	crons    *CronTrack
 }
 
 func New(logger *slog.Logger) *Scheduler {
 	return &Scheduler{
 		logger:   logger,
 		nextRuns: map[string]time.Time{},
+		crons:    NewCronTrack(),
 	}
 }
 
@@ -49,6 +51,21 @@ func (s *Scheduler) setNextRun(name string, at time.Time) {
 	s.mu.Lock()
 	s.nextRuns[name] = at
 	s.mu.Unlock()
+}
+
+// CronDue reports whether the cron slot of key fell due at or before now, advancing it; see CronTrack.Due.
+func (s *Scheduler) CronDue(key, spec string, now time.Time) bool {
+	return s.crons.Due(key, spec, now)
+}
+
+// NextCronRun is when the cron slot of key next falls due; false while spec does not parse.
+func (s *Scheduler) NextCronRun(key, spec string, now time.Time) (time.Time, bool) {
+	return s.crons.Next(key, spec, now)
+}
+
+// ForgetCron drops the cron slot of key so it is scheduled afresh from the next lookup.
+func (s *Scheduler) ForgetCron(key string) {
+	s.crons.Forget(key)
 }
 
 func (s *Scheduler) Start(ctx context.Context) <-chan struct{} {

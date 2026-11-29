@@ -83,7 +83,7 @@ type Tool interface {
 
 | 证据类型 | 必填 | 额外校验 |
 | --- | --- | --- |
-| `code` | `repo`、`path` | 设置了 `CodeSnapshotExists` 时，路径必须存在于工单代码快照 |
+| `code` | `repo`、`path` | 设置了 `CodeSnapshotExists` 时，路径必须存在于挂载的仓库工作树 |
 | `log`、`media` | `file_id` | 设置了 `AttachmentExists` 时，附件必须属于本工单 |
 | `kb`、`sql`、`ticket`、`tech_assist` | `path`、`source`、`ticket_number`、`excerpt` 至少一项 | 无 |
 | 其它 | 无 | 拒绝 |
@@ -98,7 +98,7 @@ type Tool interface {
 
 ```text
 /workspace                 读写   ← 工单级持久目录
-/readonly/repos            只读   ← 工单快照对应的源码工作树
+/readonly/repos            只读   ← 本 project 各仓库的共享工作树（生产分支最新提交）
 /readonly/attachments      只读   ← 本工单附件（含 tech_assist/）
 /readonly/kb               只读   ← 本 project 公共知识库
 /readonly/external/<name>  只读   ← 其它外部只读目录
@@ -144,5 +144,5 @@ type Tool interface {
 
 - `Chat` 默认开启 `stream: true`（含 `stream_options.include_usage`），兼容非流式 JSON 响应；不解析模型的推理内容字段，只取 `content` 与 `tool_calls`。超时采用**流式空闲超时**（默认 120 秒，可通过系统配置调整）：只要持续收到字节就重置计时，避免长输出被误杀；一旦空闲超时返回 `ErrStreamIdleTimeout` 且不在同档位盲目重试（直接尝试 `Fallback` 或报错）。对 429 / 5xx 及连接错误指数退避最多重试 2 次，主档位失败后按 `ModelProfile.Fallback` 顺序降级。调用方用 `WithCallAttr` 带上项目、运行和角色后，成功的那一次写入 `llm_calls`（含降级后的实际模型）。没有限流，也不算金额。向量、语音转写和 OCR 不记用量。连通性测试不带归属，因此不记。
 - `Redactor` 是预留的出站脱敏钩子，目前只有空实现。
-- 模型档位解析 `ResolveModel(role, projectModels, systemLLM)` 是四级继承：**Project 角色 > Project 默认 > 系统角色默认 > 系统全局默认**。档位名不存在或一路为空都返回错误。只支持 `dispatcher / ticket / curator / memory_reflect` 四个角色。
+- 模型档位解析 `ResolveModel(role, projectModels, systemLLM)` 是四级继承：**Project 角色 > Project 默认 > 系统角色默认 > 系统全局默认**。档位名不存在或一路为空都返回错误。支持 `dispatcher / ticket / curator / memory_reflect / dws_correlation / kb_migrator`；其中 `kb_migrator` 没有自己的项目默认和系统角色默认，项目槽位留空时直接返回 `curator` 的解析结果。
 - 档位与 provider 只在系统配置里定义；Project 的 `models` 只能填已有档位名或留空。

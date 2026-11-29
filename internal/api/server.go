@@ -11,12 +11,14 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
+	"github.com/robfig/cron/v3"
 
 	"niuma/internal/agents/curator"
 	"niuma/internal/agents/kbmigrator"
@@ -38,8 +40,13 @@ import (
 	"niuma/web"
 )
 
+// ScheduleLookup is what the API reads from the background scheduler: the next run of each
+// fixed-interval job, and the per-key cron slots that the minute tick drains.
 type ScheduleLookup interface {
 	NextRun(name string) (time.Time, bool)
+	CronDue(key, spec string, now time.Time) bool
+	NextCronRun(key, spec string, now time.Time) (time.Time, bool)
+	ForgetCron(key string)
 }
 
 type Server struct {
@@ -139,6 +146,8 @@ func (s *Server) Router() http.Handler {
 			r.With(requireSuperAdmin).Get("/projects/{id}/im/accounts/{account_id}/debug", s.handleIMAccountDebug)
 			r.With(requireSuperAdmin).Delete("/projects/{id}/im/accounts/{account_id}/debug", s.handleIMAccountDebug)
 			r.Get("/projects/{id}", s.handleGetProject)
+			r.With(requireSuperAdmin).Patch("/projects/{id}", s.handleRenameProject)
+			r.With(requireSuperAdmin).Delete("/projects/{id}", s.handleDeleteProject)
 			r.With(requireSuperAdmin).Put("/projects/{id}/profile", s.handleUpdateProjectProfile)
 			r.With(requireSuperAdmin).Put("/projects/{id}/agent-config", s.handleUpdateAgentConfig)
 			r.With(requireSuperAdmin).Post("/projects/{id}/external-sources/test", s.handleTestExternalSource)
@@ -151,6 +160,7 @@ func (s *Server) Router() http.Handler {
 			r.With(requireMemoryRole).Get("/projects/{id}/agent-memory/{role}", s.handleGetAgentMemory)
 			r.With(requireSuperAdmin, requireMemoryRole).Put("/projects/{id}/agent-memory/{role}", s.handlePutAgentMemory)
 			r.With(requireMemoryRole).Get("/projects/{id}/agent-memory/{role}/changes", s.handleListMemoryChanges)
+			r.With(requireMemoryRole).Get("/projects/{id}/agent-memory/{role}/changes/{commit}/diff", s.handleGetMemoryChangeDiff)
 			r.With(requireSuperAdmin, requireMemoryRole).Post("/projects/{id}/agent-memory/{role}/reflect", s.handleTriggerMemoryReflect)
 			r.With(requireSuperAdmin, requireMemoryRole).Post("/projects/{id}/agent-memory/{role}/rollback", s.handleRollbackAgentMemory)
 
@@ -298,6 +308,7 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 
 func publicProject(p *domain.Project) domain.Project {
 	public := *p
+	public.AgentConfig.Dispatcher = p.AgentConfig.Dispatcher.Resolved()
 	policy := &public.AgentConfig.NotifyPolicy
 	policy.TechAssistTargets = redactedAssistTargets(policy.TechAssistTargets)
 	policy.EscalationWebhookURL = ""
@@ -391,7 +402,7 @@ func (s *Server) handleGetProject(w http.ResponseWriter, r *http.Request) {
 	s.cfgMu.RUnlock()
 
 	resolved := map[string]llm.ResolvedModel{}
-	for _, role := range []domain.AgentRole{domain.AgentRoleDispatcher, domain.AgentRoleTicket, domain.AgentRoleCurator, domain.AgentRoleMemoryReflect} {
+	for _, role := range []domain.AgentRole{domain.AgentRoleDispatcher, domain.AgentRoleTicket, domain.AgentRoleCurator, domain.AgentRoleMemoryReflect, domain.AgentRoleDwsCorrelation, domain.AgentRoleKBMigrator} {
 		if res, err := llm.ResolveModel(role, p.AgentConfig.Models, llmCfg); err == nil {
 			resolved[string(role)] = res
 		}
@@ -434,6 +445,10 @@ func (s *Server) handleUpdateAgentConfig(w http.ResponseWriter, r *http.Request)
 	}}
 	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid agent config")
+		return
+	}
+	if _, err := cron.ParseStandard(cfg.Memory.ReflectCronSpec()); err != nil {
+		writeErr(w, http.StatusBadRequest, "记忆反思定时不是合法的 Cron 表达式（五段式，如 0 3 * * *）")
 		return
 	}
 	targets, err := applyAssistTargets(policy.TechAssistTargets, cfg.NotifyPolicy.TechAssistTargets)
@@ -479,15 +494,17 @@ func (s *Server) handleUpdateAgentConfig(w http.ResponseWriter, r *http.Request)
 	validProfiles := s.cfg.LLM.ModelProfiles
 	s.cfgMu.RUnlock()
 	for field, name := range map[string]string{
-		"default":        cfg.Models.Default,
-		"dispatcher":     cfg.Models.Dispatcher,
-		"ticket":         cfg.Models.Ticket,
-		"curator":        cfg.Models.Curator,
-		"memory_reflect": cfg.Models.MemoryReflect,
-		"vision":         cfg.Models.Vision,
-		"ocr":            cfg.Models.OCR,
-		"asr":            cfg.Models.ASR,
-		"rerank":         cfg.Models.Rerank,
+		"default":         cfg.Models.Default,
+		"dispatcher":      cfg.Models.Dispatcher,
+		"dws_correlation": cfg.Models.DwsCorrelation,
+		"ticket":          cfg.Models.Ticket,
+		"curator":         cfg.Models.Curator,
+		"memory_reflect":  cfg.Models.MemoryReflect,
+		"kb_migrator":     cfg.Models.KBMigrator,
+		"vision":          cfg.Models.Vision,
+		"ocr":             cfg.Models.OCR,
+		"asr":             cfg.Models.ASR,
+		"rerank":          cfg.Models.Rerank,
 	} {
 		if name != "" {
 			prof, ok := validProfiles[name]
@@ -579,12 +596,56 @@ func (s *Server) handlePutAgentMemory(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleListMemoryChanges(w http.ResponseWriter, r *http.Request) {
 	projectID := chi.URLParam(r, "id")
 	role := domain.AgentRole(chi.URLParam(r, "role"))
-	items, err := s.store.ListMemoryChanges(r.Context(), projectID, role)
+	limit, offset := memoryChangePage(r)
+	total, err := s.store.CountMemoryChanges(r.Context(), projectID, role)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	items, err := s.store.ListMemoryChanges(r.Context(), projectID, role, limit, offset)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": total})
+}
+
+// memoryChangePage reads the limit and offset of a change-history page. A page
+// holds 10 entries unless asked otherwise, never more than 100.
+func memoryChangePage(r *http.Request) (limit, offset int) {
+	limit, offset = 10, 0
+	if value, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && value > 0 {
+		limit = min(value, 100)
+	}
+	if value, err := strconv.Atoi(r.URL.Query().Get("offset")); err == nil && value > 0 {
+		offset = value
+	}
+	return limit, offset
+}
+
+// handleGetMemoryChangeDiff returns the diff one memory commit applied to the
+// role's MEMORY.md.
+func (s *Server) handleGetMemoryChangeDiff(w http.ResponseWriter, r *http.Request) {
+	p, err := s.store.GetProject(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "项目不存在")
+		return
+	}
+	role := domain.AgentRole(chi.URLParam(r, "role"))
+	diff, err := s.mem.Diff(r.Context(), p.Key, role, chi.URLParam(r, "commit"))
+	switch {
+	case errors.Is(err, memory.ErrInvalidCommit):
+		writeErr(w, http.StatusBadRequest, "提交号格式不正确")
+		return
+	case errors.Is(err, memory.ErrCommitNotFound):
+		writeErr(w, http.StatusNotFound, "提交不存在")
+		return
+	case err != nil:
+		s.logger.Error("memory diff failed", "project_id", p.ID, "role", role, "error", err)
+		writeErr(w, http.StatusInternalServerError, "无法读取记忆变更")
+		return
+	}
+	writeJSON(w, http.StatusOK, diff)
 }
 
 func (s *Server) handleTriggerMemoryReflect(w http.ResponseWriter, r *http.Request) {
@@ -1602,7 +1663,7 @@ func (s *Server) handleKBImport(w http.ResponseWriter, r *http.Request) {
 	harness := s.cfg.Harness
 	s.cfgMu.RUnlock()
 
-	resolved, err := llm.ResolveModel(domain.AgentRoleCurator, p.AgentConfig.Models, llmCfg)
+	resolved, err := llm.ResolveModel(domain.AgentRoleKBMigrator, p.AgentConfig.Models, llmCfg)
 	if err != nil {
 		_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, 4<<20))
 		writeErr(w, http.StatusBadRequest, "未解析到可用的迁移模型，请先在系统设置配置模型档位: "+err.Error())

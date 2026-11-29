@@ -93,7 +93,6 @@ type SandboxConfig struct {
 	DefaultPidsLimit          int    `yaml:"default_pids_limit" json:"default_pids_limit"`
 	BashDefaultTimeoutSec     int    `yaml:"bash_default_timeout_sec" json:"bash_default_timeout_sec"`
 	BashMaxTimeoutSec         int    `yaml:"bash_max_timeout_sec" json:"bash_max_timeout_sec"`
-	ContainerKeepDaysOnClose  int    `yaml:"container_keep_days_on_close" json:"container_keep_days_on_close"`
 	MaxGlobalConcurrentAgents int    `yaml:"max_global_concurrent_agents" json:"max_global_concurrent_agents"`
 }
 
@@ -298,7 +297,6 @@ func Default() *Config {
 			DefaultPidsLimit:          512,
 			BashDefaultTimeoutSec:     120,
 			BashMaxTimeoutSec:         600,
-			ContainerKeepDaysOnClose:  7,
 			MaxGlobalConcurrentAgents: 5,
 		},
 		Channel: ChannelConfig{
@@ -329,15 +327,16 @@ func Default() *Config {
 		LLM: LLMConfig{
 			DefaultModelProfile: "strong",
 			RoleDefaultProfiles: map[string]string{
-				"dispatcher":     "fast",
-				"ticket":         "",
-				"curator":        "",
-				"memory_reflect": "",
-				"vision":         "",
-				"ocr":            "",
-				"asr":            "",
-				EmbeddingRole:    "",
-				"rerank":         "",
+				"dispatcher":      "fast",
+				"ticket":          "",
+				"curator":         "",
+				"memory_reflect":  "",
+				"dws_correlation": "",
+				"vision":          "",
+				"ocr":             "",
+				"asr":             "",
+				EmbeddingRole:     "",
+				"rerank":          "",
 			},
 			Providers: map[string]ProviderConfig{
 				"dashscope":  {Name: "阿里云百炼 (DashScope)", BaseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1", APIKeyEnv: "DASHSCOPE_API_KEY"},

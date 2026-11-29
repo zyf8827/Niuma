@@ -31,7 +31,7 @@
 | `POST /webhooks/dingtalk/accounts/{account_id}` | 独立钉钉账号回调。用该账号密钥验签，规范化消息受理成功后返回 200，存储故障返回 503。 |
 | `POST /webhooks/feishu/accounts/{account_id}` | 飞书企业自建应用事件。验证明文 Verification Token 或加密签名，处理 URL 验证和 `im.message.receive_v1` 文本消息。 |
 | `GET/POST /webhooks/wecom/accounts/{account_id}` | 企业微信自建应用。校验签名与接收方身份，GET 返回解密后的挑战值，POST 受理加密 XML 中的应用单聊文本。 |
-| `GET/POST /projects/{id}/im/accounts` | 仅超管。列出或创建独立机器人。选择 `platform`（`dingtalk`、`feishu`、`wecom`）。钉钉支持 HTTP 与 Stream，飞书与企业微信使用 HTTP。飞书填写机器人 Open ID 以识别群内 @。钉钉可选 `pull_context` 和 `dws_group_ids`。这两个字段控制 dws 上下文拉取。平台密钥只写，响应返回是否已配置。 |
+| `GET/POST /projects/{id}/im/accounts` | 仅超管。列出或创建独立机器人。选择 `platform`（`dingtalk`、`feishu`、`wecom`）。钉钉支持 HTTP 与 Stream，飞书与企业微信使用 HTTP。飞书填写机器人 Open ID 以识别群内 @。钉钉可选 `pull_context` 和 `dws_group_ids`。这两个字段控制 dws 上下文拉取及补充消息关联。平台密钥只写，响应返回是否已配置。 |
 | `PATCH /projects/{id}/im/accounts/{account_id}` | 仅超管。请求带 `revision`，版本冲突返回 409。类型、App ID 或 CorpID、所属项目固定。企业微信的 AgentId 也固定。密钥字段省略时保留。 |
 | `GET/DELETE /projects/{id}/im/accounts/{account_id}/debug` | 仅超管。查询或清空指定机器人近 200 条脱敏回调记录，覆盖钉钉、飞书、企业微信。各账号单独留存，进程重启后清空。GET 的 `dispatcher_model_blocked` 表示当前账号有消息在等待调度模型配置。 |
 | `GET /me` | 当前用户 |
@@ -39,13 +39,16 @@
 | `PUT /users/{id}`、`DELETE /users/{id}` | 超管编辑账号（姓名、角色、启停、钉钉 ID、重置密码）或删除账号；禁止自删/停用自己或最后一个管理员 |
 | `GET /projects`、`POST /projects` | 项目列表、创建（key 自动转大写） |
 | `GET /projects/{id}` | 项目详情，附 `resolved_models` |
+| `PATCH /projects/{id}` | 仅超管。用 `{name}` 修改项目显示名称，项目代号与链接保持原样 |
+| `DELETE /projects/{id}` | 仅超管。请求体 `{confirmation}` 必须与当前「项目代号/项目名称」完全一致，不符返回 `409`。删除项目、工单、IM 记录、运行记录与配置。磁盘上的知识库、记忆文件和历史模型用量保留，项目代号不可复用 |
 | `PUT /projects/{id}/profile` | 更新项目档案 `profile_md` |
-| `PUT /projects/{id}/agent-config` | **整体替换** `agent_config`；模型字段必须是系统已定义且类型匹配的档位名或留空，否则 400。通知 Webhook、外部源 `dsn` / `headers` 只写不回显，省略原字段时保留已有值 |
+| `PUT /projects/{id}/agent-config` | **整体替换** `agent_config`；模型字段（含 `models.kb_migrator`）必须是系统已定义且类型匹配的档位名或留空，`memory.reflect_cron` 必须是合法的五段式 Cron（可带 `TZ=` 前缀，留空按 `0 3 * * *`），否则 400。通知 Webhook、外部源 `dsn` / `headers` 只写不回显，省略原字段时保留已有值 |
 | `POST /projects/{id}/external-sources/test` | 仅超管。测试项目外部知识源（MCP / 只读 SQL / 钉钉文档）连通性，返回 `ok` 与耗时 |
 | `GET /projects/{id}/repos` | 已登录可读。列出项目配置的代码仓库（含 `has_secret`、`last_synced_at` 与脱敏后的 `last_sync_error`，不含 `secret`） |
 | `POST /projects/{id}/repos`、`PUT`、`DELETE /projects/{id}/repos/{repo_id}` | 仅管理员。新增、更新、删除项目代码仓库；更新时 `secret` 留空保留原值，传 `clear_secret=true` 清除 |
 | `GET`、`PUT /projects/{id}/agent-memory/{role}` | 读取、人工编辑私有记忆（写 Git 提交与变更记录） |
-| `GET /projects/{id}/agent-memory/{role}/changes` | 记忆变更记录 |
+| `GET /projects/{id}/agent-memory/{role}/changes` | 记忆变更记录，按时间倒序分页。`limit` 默认 10、最大 100，`offset` 默认 0；返回 `items`（空页为 `[]`）与 `total` |
+| `GET /projects/{id}/agent-memory/{role}/changes/{commit}/diff` | 指定提交对该角色 `MEMORY.md` 的统一 diff：`commit`、`date`、`author`、`message`、`diff`（该提交未改动文件时为空串）。`commit` 不是十六进制对象名返回 `400`，提交不存在返回 `404` |
 | `POST /projects/{id}/agent-memory/{role}/reflect` | 仅超管。同步反思当前项目最近 20 张工单，成功返回 `200`、`status=completed`、`git_commit` 与 `message`。无样本或记忆并发修改返回 `409` |
 | `POST /projects/{id}/agent-memory/{role}/rollback` | `git revert` 指定提交 |
 | `GET /projects/{id}/kb/tree` | 知识库目录（含 frontmatter） |
@@ -134,6 +137,7 @@ web/src/
 
 约定：
 
+- 超管可在「项目设置 → 项目档案」改名，或在「危险操作」中输入「项目代号/项目名称」确认删除。删除成功后返回全部项目。
 - 页面是具名导出的函数组件（`export function XxxPage`），没有默认导出，也没有状态管理库。
 - 外壳没有侧边栏。`AppLayout` 是一条顶栏（工作台、项目、系统设置，以及搜索、待协助角标和账号菜单），下面按路由挂一条作用域栏：项目内是返回「全部项目」、对象分区和「项目设置」入口，工单页是返回加所属项目的面包屑。当前项目的名称和切换只在顶栏的「项目」入口，作用域栏不再重复。设置分区（`settings/` 下四个）在页面内用左侧菜单切换，交互对齐系统设置的左置 Tabs；作用域栏的「项目设置」只负责进入第一个设置页。顶栏、作用域栏和页面内容共用 `.niuma-frame`，左右边缘对齐；两者整体吸顶。待协助角标与工作台共用 `['tickets', 'all']` 查询，随 `/live` 刷新。
 - 顶栏的「项目」是拆分按钮（`ProjectNav`）：悬停展开菜单，点文案进入默认项目；触屏设备（主指针不可悬停）不响应悬停，点文案进入默认项目、点箭头开合菜单。菜单直接列至多 5 个项目，最近打开的在前，其余按项目列表顺序补足，末尾是「全部项目」，点击进入项目列表。列表和「全部项目」之间是搜索框：输入后按项目名称或 key（不分大小写）在全部项目里筛选，不限于最近打开的，结果替换上面的列表。列表是固定高度的窗口，行数取项目数与 5 的较小值，结果再多也只在窗口内滚动，输入框不会随结果数上下移动；结果比窗口少时窗口下方留白。↑↓ 在结果间移动，回车打开指向的结果（未指向时打开第一个），Esc 先清空搜索、再按一次关闭菜单。输入框有焦点时指针移开菜单也不关闭，失焦后仍按悬停处理。打开项目的任意页面就算一次选择，从项目列表或这个菜单进入都算；列表按账号存在 `localStorage` 的 `niuma:recent-projects:<用户 ID>`，最新在前，所以项目列表返回之前和下次登录时就能显示上次的项目。文案就是点击后去的地方：项目内是当前项目，项目列表页和没选过项目时是「全部项目」，其它页面是最近一次打开的项目。项目被删除或改名后随项目列表校正。从项目内切换时保留当前分区。
@@ -146,6 +150,7 @@ web/src/
 - 样式以 antd 组件与内联 `style={{}}` 为主；跨组件复用的少量类放在 `styles/app.css`（`niuma-*`）。没有 CSS Modules 或 Tailwind，不引入新的样式方案。
 - 表格用固定列宽（`tableLayout="fixed"` 加数值 `scroll.x`），让一列弹性伸缩并截断；窄屏下整表横向滚动，操作列用 `fixed: 'right'` 保持可见。不要用 `scroll={{ x: 'max-content' }}`，列宽会退化成最小宽度，小屏上把操作列挤出视口。卡片里带工具栏的表格（工单表）加 `niuma-table-card--with-toolbar`，单元格左右内边距 16px，与工具栏、分页对齐；其它表格保持 antd 小号表格的 8px。列宽要把内边距算进去。
 - 工单详情的「工单时间线」默认只显示事件类型、操作者、时间与可读摘要（`TicketTimeline`）；点击单条或「全部展开」才渲染结构化详情和原始 payload。
+- 项目详情「角色记忆」的「变更历史」（`MemoryChangeHistory`）默认显示最近 10 条，每条带提交号、摘要、操作者与时间。超过 10 条时底部出现「查看更多（还有 N 条）」，每点一次向后端取 10 条；切换角色或离开页面后回到前 10 条。点「查看变更」在抽屉里按行显示该提交对 `MEMORY.md` 的 diff，新增行绿底、删除行红底。
 - 界面文案中文，全局 `ConfigProvider locale={zhCN}`。
 - `web/` 没有 ESLint / Prettier 配置，质量门禁只有 `tsc -b`（`noUnusedLocals` 与 `noUnusedParameters` 开启，未使用的变量会让构建失败）。
 - IM 机器人回复和钉钉结论卡片打开 `/public/tickets/{id}/{signature}`。公开页只读，使用独立的响应式布局。持有链接即可查看，签名使用存储目录中的 `ticket-link.key`，部署时需持久化该目录，多实例需共用签名密钥。

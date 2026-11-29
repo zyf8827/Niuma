@@ -18,7 +18,10 @@ import (
 	"niuma/internal/store"
 )
 
-var errDispatcherModelUnconfigured = errors.New("dispatcher model not configured")
+var (
+	errDispatcherModelUnconfigured = errors.New("dispatcher model not configured")
+	errIMContextOnly               = errors.New("IM message retained as context")
+)
 
 func (s *Server) processIMMessage(ctx context.Context, msg channel.InboundMessage) error {
 	ref := msg.ConversationRef()
@@ -65,6 +68,9 @@ func (s *Server) processIMMessage(ctx context.Context, msg channel.InboundMessag
 	}
 	if msg.ConvType == channel.ConvGroup {
 		if !explicit && quotedTicket == "" && feedback == nil {
+			if account.PullContext && slices.Contains(account.DwsGroupIDs, ref.ConversationID) {
+				return errIMContextOnly
+			}
 			return nil
 		}
 		owned, err := s.store.ClaimIMGroup(ctx, ref.ProjectID, imClaimConversation(msg), msg.PlatformMsgID, ref.AccountID)
@@ -73,7 +79,7 @@ func (s *Server) processIMMessage(ctx context.Context, msg channel.InboundMessag
 		}
 	}
 	if !explicit && quotedTicket != "" {
-		_, err = s.attachIMMessageToTicket(ctx, quotedTicket, msg)
+		_, err = s.attachIMMessageToTicket(ctx, quotedTicket, msg, false)
 		return err
 	}
 
@@ -119,7 +125,7 @@ func (s *Server) processIMMessage(ctx context.Context, msg channel.InboundMessag
 	if ref.Platform == domain.IMDingTalk {
 		attachments = s.downloadDingTalkAttachmentsForTicket
 	}
-	_, _, err = s.runChannelDispatcher(ctx, prj, msg, reason, tickets, window, decision, false, sender, attachments)
+	_, _, err = s.runChannelDispatcher(ctx, prj, msg, reason, tickets, window, decision, false, sender, attachments, nil)
 	return errors.Join(err, sender.err)
 }
 
@@ -167,6 +173,9 @@ func (s *Server) buildConversationCandidates(ctx context.Context, ref channel.Co
 				if json.Unmarshal(ev.Payload, &p) == nil {
 					if p.PlatformMsgID != "" {
 						cand.LinkedMsgIDs[p.PlatformMsgID] = true
+						if ev.CreatedAt.After(cand.LastGroupActivityAt) {
+							cand.LastGroupActivityAt = ev.CreatedAt
+						}
 					}
 					if p.SenderID != "" {
 						cand.ParticipantIDs[p.SenderID] = true
@@ -179,10 +188,14 @@ func (s *Server) buildConversationCandidates(ctx context.Context, ref channel.Co
 				var receipt domain.IMDeliveryConfirmation
 				if json.Unmarshal(ev.Payload, &receipt) == nil && receipt.AccountID == ref.AccountID && receipt.MessageID != "" {
 					cand.LinkedMsgIDs[receipt.MessageID] = true
+					if ev.CreatedAt.After(cand.LastGroupActivityAt) {
+						cand.LastGroupActivityAt = ev.CreatedAt
+					}
 				}
 			}
 		}
 		if tk.Status == domain.TicketStatusWaitingInfo {
+			cand.WaitingInfoQuestions = waitingInfoQuestions(domain.IMStatusEvent(tk.Status, events))
 			if sentAt := domain.IMStatusSentAt(tk, events); !sentAt.IsZero() {
 				cand.WaitingInfoAsked = &sentAt
 				cand.WaitingInfoTarget = tk.ReporterID
@@ -193,7 +206,7 @@ func (s *Server) buildConversationCandidates(ctx context.Context, ref channel.Co
 	return openTickets, candidates, nil
 }
 
-func (s *Server) runChannelDispatcher(ctx context.Context, prj *domain.Project, merged channel.InboundMessage, triggerReason string, openTickets []*domain.Ticket, windowCopy []channel.InboundMessage, decision conversation.Decision, silentFollowUp bool, sender channel.Sender, attachments func(context.Context, *domain.Project, string, ...channel.InboundMessage)) (string, string, error) {
+func (s *Server) runChannelDispatcher(ctx context.Context, prj *domain.Project, merged channel.InboundMessage, triggerReason string, openTickets []*domain.Ticket, windowCopy []channel.InboundMessage, decision conversation.Decision, silentFollowUp bool, sender channel.Sender, attachments func(context.Context, *domain.Project, string, ...channel.InboundMessage), previousQA *domain.QARecord) (string, string, error) {
 	s.cfgMu.RLock()
 	llmCfg := s.cfg.LLM
 	s.cfgMu.RUnlock()
@@ -237,6 +250,7 @@ func (s *Server) runChannelDispatcher(ctx context.Context, prj *domain.Project, 
 			Publish:        s.sse.Publish,
 			SilentFollowUp: silentFollowUp,
 			LinkedTicketID: linkedTicketID,
+			PreviousQA:     previousQA,
 			CheckQALink: func(ctx context.Context) (bool, error) {
 				_, candidates, err := s.buildConversationCandidates(ctx, merged.ConversationRef())
 				if err != nil {

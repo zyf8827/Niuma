@@ -1,6 +1,7 @@
 import type {
   AgentEvent,
   AgentMemoryChange,
+  AgentMemoryChangeDiff,
   AgentRuntimeSnapshot,
   AgentMemoryPayload,
   AgentRole,
@@ -80,6 +81,10 @@ export const api = {
       project: Project;
       resolved_models: Record<string, { profile_name: string; source: string; profile: { provider: string; model: string } }>;
     }>(`/api/v1/projects/${id}`),
+  renameProject: (id: string, name: string) =>
+    request<{ ok: boolean }>(`/api/v1/projects/${id}`, { method: 'PATCH', body: JSON.stringify({ name }) }),
+  deleteProject: (id: string, confirmation: string) =>
+    request<{ ok: boolean }>(`/api/v1/projects/${id}`, { method: 'DELETE', body: JSON.stringify({ confirmation }) }),
   updateProjectProfile: (id: string, profile_md: string) =>
     request<Project>(`/api/v1/projects/${id}/profile`, { method: 'PUT', body: JSON.stringify({ profile_md }) }),
   updateAgentConfig: (id: string, cfg: ProjectAgentConfig) =>
@@ -108,8 +113,12 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify({ content, summary }),
     }),
-  listMemoryChanges: (projectId: string, role: AgentRole) =>
-    request<{ items: AgentMemoryChange[] }>(`/api/v1/projects/${projectId}/agent-memory/${role}/changes`),
+  listMemoryChanges: (projectId: string, role: AgentRole, limit: number, offset: number) =>
+    request<{ items: AgentMemoryChange[]; total: number }>(
+      `/api/v1/projects/${projectId}/agent-memory/${role}/changes?limit=${limit}&offset=${offset}`,
+    ),
+  getMemoryChangeDiff: (projectId: string, role: AgentRole, commit: string) =>
+    request<AgentMemoryChangeDiff>(`/api/v1/projects/${projectId}/agent-memory/${role}/changes/${commit}/diff`),
   triggerMemoryReflect: (projectId: string, role: AgentRole) =>
     request<{ status: 'completed'; git_commit: string; message: string }>(`/api/v1/projects/${projectId}/agent-memory/${role}/reflect`, {
       method: 'POST',

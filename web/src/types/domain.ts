@@ -50,14 +50,16 @@ export interface QARecord {
   created_at: string;
 }
 
-export type AgentRole = 'qa' | 'dispatcher' | 'ticket' | 'curator' | 'memory_reflect' | 'kb_migrator';
+export type AgentRole = 'qa' | 'dispatcher' | 'ticket' | 'curator' | 'memory_reflect' | 'kb_migrator' | 'dws_correlation';
 
 export interface ProjectModelConfig {
   default?: string;
   dispatcher?: string;
+  dws_correlation?: string;
   ticket?: string;
   curator?: string;
   memory_reflect?: string;
+  kb_migrator?: string;
   vision?: string;
   ocr?: string;
   asr?: string;
@@ -227,7 +229,6 @@ export interface SystemConfigPayload {
     default_pids_limit: number;
     bash_default_timeout_sec: number;
     bash_max_timeout_sec: number;
-    container_keep_days_on_close: number;
     max_global_concurrent_agents: number;
   };
   channel: {
@@ -591,6 +592,15 @@ export interface AgentMemoryChange {
   actor: string;
   summary: string;
   created_at: string;
+}
+
+// The change one memory commit applied to the role's memory file, as a unified diff.
+export interface AgentMemoryChangeDiff {
+  commit: string;
+  date: string;
+  author: string;
+  message: string;
+  diff: string;
 }
 
 export interface SandboxCheckReport {

@@ -51,6 +51,8 @@
 
 系统提示词依次是：角色与三条铁律 → Project 档案（`profile_md`）→ 工单 Agent 的私有记忆 `MEMORY.md` → 项目附加指令（`ticket_agent.extra_prompt`）。
 
+工单执行器每轮在系统提示词末尾附上代码库清单，列出项目当前配置的仓库、分支、工作树实际检出的提交（生产分支最新提交，不是建单时的快照）、容器目录及可用的根目录 `AGENTS.md` 路径。需要源码核验时，先选相关仓库并用 `read` 查看该仓库的导览。上下文已有相关内容时直接复用，长文档可分段。没有导览的已挂载仓库可直接查源码。导览用于定位代码与选择核验思路，工单流程、安全与证据要求由 NiuMa 定义。清单在续跑与上下文压缩后仍可用，导览正文按工具结果进入会话。
+
 Web 建单、重开、交回 AI 和技术协助回复会将工单变化及时间线任务同时持久化。调度器每秒按系统 `sandbox.max_global_concurrent_agents`（缺省 5）补位启动工单 Agent，同一项目同时不超过 `ticket_agent.max_concurrent`（缺省 3）。单轮时长、步数和 token 用 `TicketAgentConfig.Resolved`：缺省 15 分钟、40 步、80 万 token；单工单累计缺省 300 万 token，达到后写 `agent_budget_exhausted` 并不再自动排查。认领后的租约比这一轮时长多 1 分钟。同工单按顺序认领，旧租约不能确认后来重领的任务。重启后通过工单会话检查点续接，首次运行载入最近 20 条时间线。人工处理期间的协作补充只记到时间线，显式交回智能体时同事务写入新任务，并把这期间的全部补充和统计送入会话。人工接管或工单版本变化会取消旧运行，旧版本无权提交状态变更。
 
 工具集（`BuildToolset`）包含下面的内置工具（Web 工单执行器还会按条件额外装入沙箱文件工具、外部知识源与多模态工具）：
@@ -102,7 +104,15 @@ Web 建单、重开、交回 AI 和技术协助回复会将工单变化及时间
 
 优先级只有 P1–P4，标准写在 `domain.PriorityStandard`，调度提示词和 `create_ticket` 的参数都用这一份。P1 是生产不可用或错误正在扩散，P2 是核心功能受损但有临时绕过，P3 是个别功能异常且主流程还能用，P4 是体验、咨询或可排期的改进。空值、`medium` 这类自由文本和无法识别的值都记成 P3。
 
-收件箱按独立账号和会话串行领取。未 @ 也未命中精确引用的群消息只作为回溯上下文。钉钉账号可启用 dws 定时拉取，所选群的记录只进入该账号的对应会话窗口。
+收件箱按独立账号和会话串行领取。钉钉账号可启用 DWS 定时拉取，每轮最多拉取群里最近 200 条消息。调度回溯条数独立配置，已有项目已保存的值继续生效。
+
+### DWS 消息关联 Agent
+
+DWS 拉取的消息先进入同项目、同 Bot、同群的上下文。关联任务每 10 秒检查一次收件箱。工单候选是最近 4 小时有群内互动、仍由 AI 处理且处于排查、等待补充或等待技术协助状态的工单。唯一命中的工单号或引用可以关联更早的活跃工单。问答只考虑同一提问人最近 1 小时内的最新一轮已送达答案或追问，已转单记录不参与问答续接。
+
+有候选时按群批量判断文本及附件。每条消息只允许匹配一个候选，高置信且有依据时才入队。候选变化时可以复查暂未归属的消息，这也覆盖先发文件后 @、或消息入库时任务仍在创建的情况。关联 Agent 使用项目或系统配置的 `dws_correlation` 模型档位，按常规规则继承。它只判断归属，统一由入站队列处理结果。
+
+工单补充静默入单并尝试下载附件，等待技术协助的工单维持原状态。问答补充按原提问人合并到一轮续问，由调度负责回复或转单。普通闲聊与无法唯一归属的消息保留在上下文。
 
 受理线索与重复问题自动合并仍未做。
 
@@ -120,7 +130,7 @@ Web 建单、重开、交回 AI 和技术协助回复会将工单变化及时间
 - `CurateTicket`：对已关闭工单（跳过 `quick` 与 `invalid`）检索 5 条相似知识，让模型输出 `ADD / UPDATE / DELETE / NOOP` 动作数组，逐条写知识库。每个动作各产生一次 Git 提交，提交信息带来源工单号。
 - `ReflectRoleMemory`：按角色读取 `MEMORY.md`，让模型只重写 Learned 区块，再经 `memory.SaveReflection` 落盘（保护 Pinned 区、校验字数上限），并写一条 `agent_memory_changes`。
 
-关闭工单后会提炼。`curator.enabled` 为 false 时跳过；`learn_from_auto_closed` 为 false 时跳过 `resolution=auto_closed` 的工单。`nightly_cron` 不生效。记忆反思在 `memory.auto_reflect_enabled` 打开时每 24 小时跑一次，不读 `reflect_cron`。手动反思在项目页「角色记忆」里。知识库迁移的步数、token 和时长在「Agent 设置 → 知识库迁移」，缺省 60 步 / 120 万 token / 20 分钟，模型档位用总结 Agent。沙箱可用时，知识库迁移会将 zip 解压后以只读挂载至 `/readonly/external/import/`、现有知识库挂载至 `/readonly/kb/`，在容器沙箱内使用通用 `read / write / edit / grep / bash` 工具在 `/workspace` 制定分批计划并经 `write_kb_doc` 实时落库进度与提交 Git；沙箱不可用时自动降级为内置读写工具。
+关闭工单后会提炼。`curator.enabled` 为 false 时跳过；`learn_from_auto_closed` 为 false 时跳过 `resolution=auto_closed` 的工单。`nightly_cron` 不生效。记忆反思在 `memory.auto_reflect_enabled` 打开时按项目自己的 `memory.reflect_cron` 定时跑：五段式，按服务器时区，留空为 `0 3 * * *`，可用 `TZ=Asia/Shanghai` 前缀指定时区。后台每分钟检查一次，到点后一分钟内执行；修改 Cron、重新开启自动反思或重启服务后都从当下排下一次，不补跑。手动反思在项目页「角色记忆」里。知识库迁移的步数、token 和时长在「Agent 设置 → 知识库迁移」，缺省 60 步 / 120 万 token / 20 分钟；模型档位在同一个页签单独选择，留空时沿用总结 Agent 的档位。沙箱可用时，知识库迁移会将 zip 解压后以只读挂载至 `/readonly/external/import/`、现有知识库挂载至 `/readonly/kb/`，在容器沙箱内使用通用 `read / write / edit / grep / bash` 工具在 `/workspace` 制定分批计划并经 `write_kb_doc` 实时落库进度与提交 Git；沙箱不可用时自动降级为内置读写工具。
 
 ## 5. 消息归属（`conversation/correlator.go`）
 

@@ -250,8 +250,9 @@ func (p *PostgresStore) scanUser(row pgx.Row) (*domain.User, error) {
 func (p *PostgresStore) CreateProject(ctx context.Context, prj *domain.Project) error {
 	cfgRaw, _ := json.Marshal(prj.AgentConfig)
 	_, err := p.pool.Exec(ctx, `
+		WITH reserved AS (INSERT INTO project_keys (key) VALUES (upper($2::text)) RETURNING key)
 		INSERT INTO projects (id, key, name, description, profile_md, agent_config, status, created_at, updated_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+		SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9 FROM reserved`,
 		prj.ID, prj.Key, prj.Name, prj.Description, prj.ProfileMD, cfgRaw, prj.Status, prj.CreatedAt, prj.UpdatedAt)
 	if err != nil && strings.Contains(err.Error(), "duplicate key") {
 		return ErrConflict
@@ -283,8 +284,8 @@ func (p *PostgresStore) ListProjects(ctx context.Context) ([]*domain.Project, er
 func (p *PostgresStore) UpdateProject(ctx context.Context, prj *domain.Project) error {
 	cfgRaw, _ := json.Marshal(prj.AgentConfig)
 	tag, err := p.pool.Exec(ctx, `
-		UPDATE projects SET name=$2, description=$3, profile_md=$4, agent_config=$5, status=$6, updated_at=$7 WHERE id=$1`,
-		prj.ID, prj.Name, prj.Description, prj.ProfileMD, cfgRaw, prj.Status, prj.UpdatedAt)
+		UPDATE projects SET description=$2, profile_md=$3, agent_config=$4, status=$5, updated_at=$6 WHERE id=$1`,
+		prj.ID, prj.Description, prj.ProfileMD, cfgRaw, prj.Status, prj.UpdatedAt)
 	if err != nil {
 		return err
 	}
@@ -292,6 +293,44 @@ func (p *PostgresStore) UpdateProject(ctx context.Context, prj *domain.Project) 
 		return ErrNotFound
 	}
 	return nil
+}
+
+func (p *PostgresStore) RenameProject(ctx context.Context, id, name string) error {
+	tag, err := p.pool.Exec(ctx, `UPDATE projects SET name=$2, updated_at=$3 WHERE id=$1`, id, name, time.Now().UTC())
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (p *PostgresStore) DeleteProject(ctx context.Context, id, confirmation string) error {
+	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+		var expected string
+		err := tx.QueryRow(ctx, `SELECT key || '/' || name FROM projects WHERE id=$1 FOR UPDATE`, id).Scan(&expected)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if confirmation != expected {
+			return ErrConflict
+		}
+		for _, query := range []string{
+			`DELETE FROM projects WHERE id=$1`,
+			`DELETE FROM im_group_claims WHERE project_id=$1`,
+			`DELETE FROM im_inbox WHERE payload->>'ProjectID'=$1`,
+			`DELETE FROM im_outbox WHERE payload->>'ProjectID'=$1`,
+		} {
+			if _, err := tx.Exec(ctx, query, id); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func (p *PostgresStore) scanProject(row pgx.Row) (*domain.Project, error) {
@@ -772,16 +811,17 @@ func (p *PostgresStore) RecordMemoryChange(ctx context.Context, c *domain.AgentM
 	return err
 }
 
-func (p *PostgresStore) ListMemoryChanges(ctx context.Context, projectID string, role domain.AgentRole) ([]*domain.AgentMemoryChange, error) {
+func (p *PostgresStore) ListMemoryChanges(ctx context.Context, projectID string, role domain.AgentRole, limit, offset int) ([]*domain.AgentMemoryChange, error) {
 	rows, err := p.pool.Query(ctx, `
 		SELECT id, project_id, role, git_commit, source_ticket_ids, actor, summary, rolled_back, created_at
-		FROM agent_memory_changes WHERE project_id=$1 AND ($2='' OR role=$2) ORDER BY created_at DESC`,
-		projectID, string(role))
+		FROM agent_memory_changes WHERE project_id=$1 AND ($2='' OR role=$2)
+		ORDER BY created_at DESC, id DESC LIMIT $3 OFFSET $4`,
+		projectID, string(role), limit, offset)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []*domain.AgentMemoryChange
+	out := make([]*domain.AgentMemoryChange, 0)
 	for rows.Next() {
 		var c domain.AgentMemoryChange
 		var r string
@@ -794,6 +834,13 @@ func (p *PostgresStore) ListMemoryChanges(ctx context.Context, projectID string,
 		out = append(out, &c)
 	}
 	return out, rows.Err()
+}
+
+func (p *PostgresStore) CountMemoryChanges(ctx context.Context, projectID string, role domain.AgentRole) (int, error) {
+	var total int
+	err := p.pool.QueryRow(ctx, `SELECT COUNT(*) FROM agent_memory_changes WHERE project_id=$1 AND ($2='' OR role=$2)`,
+		projectID, string(role)).Scan(&total)
+	return total, err
 }
 
 func (p *PostgresStore) CreateKBImportJob(ctx context.Context, j *domain.KBImportJob) error {

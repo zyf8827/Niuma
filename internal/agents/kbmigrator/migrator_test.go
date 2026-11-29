@@ -74,11 +74,13 @@ func TestExtractArchive_BlocksZipSlip(t *testing.T) {
 }
 
 type scriptedProvider struct {
-	turns []*llm.ChatResponse
-	idx   int
+	turns    []*llm.ChatResponse
+	requests []llm.ChatRequest
+	idx      int
 }
 
-func (s *scriptedProvider) Chat(_ context.Context, _ llm.ChatRequest) (*llm.ChatResponse, error) {
+func (s *scriptedProvider) Chat(_ context.Context, req llm.ChatRequest) (*llm.ChatResponse, error) {
+	s.requests = append(s.requests, req)
 	if s.idx >= len(s.turns) {
 		return &llm.ChatResponse{
 			Message:      llm.Message{Role: "assistant", Content: "done"},
@@ -178,7 +180,7 @@ func TestMigrator_MultiStepMigrationAndMerge(t *testing.T) {
 							Type: "function",
 							Function: llm.ToolCallFunction{
 								Name:      "write_kb_doc",
-								Arguments: `{"path":"faq/order-export-timeout.md","type":"faq","title":"订单导出 504 超时排查与异步导出","tags":["订单","导出"],"modules":["order"],"symptoms":["504","导出超时"],"confidence":"high","source_files":["confluence/order-export.html"],"body_md":"## 现象\n导出大批量订单返回 504。\n\n## 解决方案\n同步导出上限 5 万行，超出请改用异步导出（支持 50 万行）。","reason":"合并旧文档与新异步导出方案"}`,
+								Arguments: `{"path":"faq/order-export-timeout.md","type":"faq","title":"订单导出 504 超时排查与异步导出","tags":["订单","导出"],"modules":["order"],"symptoms":["504","导出超时"],"confidence":"high","source_files":["confluence/order-export.html"],"body_md":"## 现象\n导出大批量订单返回 504。\n\n## 解决方案\n同步导出上限 5 万行，超出请改用异步导出（支持 50 万行）。\n\n## 出处\n\n素材 confluence/order-export.html（已脱敏提炼）。","reason":"合并旧文档与新异步导出方案"}`,
 							},
 						},
 					},
@@ -243,5 +245,100 @@ func TestMigrator_MultiStepMigrationAndMerge(t *testing.T) {
 	}
 	if !strings.Contains(raw, "异步导出") || !strings.Contains(raw, "ERP-1") {
 		t.Fatalf("expected merged content and preserved source ERP-1, got:\n%s", raw)
+	}
+	if strings.Contains(raw, "出处") || strings.Contains(raw, "已脱敏提炼") {
+		t.Fatalf("expected provenance section stripped from merged doc, got:\n%s", raw)
+	}
+	var sawStripNote bool
+	for _, req := range prov.requests {
+		for _, msg := range req.Messages {
+			if msg.Role == "tool" && strings.Contains(msg.Content, "已剥离正文中的出处章节（出处）") {
+				sawStripNote = true
+			}
+		}
+	}
+	if !sawStripNote {
+		t.Fatalf("expected write_kb_doc to tell the model the provenance section was stripped")
+	}
+}
+
+func TestStripProvenanceSections_RemovesTrailingSourceSection(t *testing.T) {
+	body := "## 现象\n副屏不亮。\n\n```bash\n# 检查驱动\nlsusb\n```\n\n## 解决方案\n重装 DisplayLink 驱动。\n\n## 出处\n\n产品 FAQ 种子文档 + 素材 1462c23e/3db8a933（已脱敏提炼）。\n"
+
+	got, stripped := stripProvenanceSections(body, "")
+
+	want := "## 现象\n副屏不亮。\n\n```bash\n# 检查驱动\nlsusb\n```\n\n## 解决方案\n重装 DisplayLink 驱动。"
+	if got != want {
+		t.Fatalf("expected provenance section removed, got:\n%s", got)
+	}
+	if len(stripped) != 1 || stripped[0] != "出处" {
+		t.Fatalf("expected stripped titles [出处], got %v", stripped)
+	}
+}
+
+func TestStripProvenanceSections_DropsWholeSectionUntilNextHeading(t *testing.T) {
+	body := "## 现象\n麦克风无声音。\n\n## 出处\n素材 0a5971b2。\n\n### 补充说明\n\n```\n## 看起来像标题\n```\n\n### 素材来源\n更多素材。\n\n## 解决方案\n检查 USB 供电。\n"
+
+	got, stripped := stripProvenanceSections(body, "")
+
+	want := "## 现象\n麦克风无声音。\n\n## 解决方案\n检查 USB 供电。"
+	if got != want {
+		t.Fatalf("expected whole provenance section removed, got:\n%s", got)
+	}
+	if len(stripped) != 1 || stripped[0] != "出处" {
+		t.Fatalf("expected stripped titles [出处], got %v", stripped)
+	}
+}
+
+func TestStripProvenanceSections_MatchesTitleVariants(t *testing.T) {
+	body := "## 现象\n卡在 95%。\n\n## 原文出处：\n素材 a.md\n\n## 来源 ##\n素材 b.md\n\n## SOURCES\n素材 c.md\n"
+
+	got, stripped := stripProvenanceSections(body, "")
+
+	want := "## 现象\n卡在 95%。"
+	if got != want {
+		t.Fatalf("expected every provenance variant removed, got:\n%s", got)
+	}
+	wantTitles := []string{"原文出处", "来源", "sources"}
+	if len(stripped) != len(wantTitles) {
+		t.Fatalf("expected stripped titles %v, got %v", wantTitles, stripped)
+	}
+	for i := range wantTitles {
+		if stripped[i] != wantTitles[i] {
+			t.Fatalf("expected stripped titles %v, got %v", wantTitles, stripped)
+		}
+	}
+}
+
+func TestStripProvenanceSections_KeepsTitleTheExistingDocAlreadyHad(t *testing.T) {
+	existing := "## 现象\n开不了录音。\n\n## 来源\n\n- `dl-ai-officer/docs/agents/录音链路机理.md`\n"
+	body := "## 现象\n开不了录音。\n\n## 来源\n\n- `dl-ai-officer/docs/agents/录音链路机理.md`\n\n## 出处\n素材 6fa5d6a8。\n"
+
+	got, stripped := stripProvenanceSections(body, existing)
+
+	want := "## 现象\n开不了录音。\n\n## 来源\n\n- `dl-ai-officer/docs/agents/录音链路机理.md`"
+	if got != want {
+		t.Fatalf("expected pre-existing source section kept and import provenance removed, got:\n%s", got)
+	}
+	if len(stripped) != 1 || stripped[0] != "出处" {
+		t.Fatalf("expected stripped titles [出处], got %v", stripped)
+	}
+}
+
+func TestStripProvenanceSections_LeavesOrdinaryBodyUntouched(t *testing.T) {
+	body := "## 现行规范来源\n见文档。\n\n## 日志来源\n\n```bash\n# 采集日志\n```\n\n##NOT 标题\n"
+
+	got, stripped := stripProvenanceSections(body, "")
+
+	if got != body || stripped != nil {
+		t.Fatalf("expected body returned as is, got stripped=%v and:\n%s", stripped, got)
+	}
+}
+
+func TestStripProvenanceSections_ReturnsEmptyWhenBodyIsOnlyProvenance(t *testing.T) {
+	got, stripped := stripProvenanceSections("## 出处\n素材 a.md\n", "")
+
+	if got != "" || len(stripped) != 1 {
+		t.Fatalf("expected empty body and one stripped title, got %q and %v", got, stripped)
 	}
 }

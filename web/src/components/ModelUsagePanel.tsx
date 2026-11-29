@@ -11,6 +11,7 @@ const roleLabel: Record<string, string> = {
   ticket: '工单 Agent',
   curator: '知识整理',
   memory_reflect: '记忆反思',
+  dws_correlation: 'DWS 消息关联 Agent',
   kb_migrator: '知识库迁移',
 };
 
