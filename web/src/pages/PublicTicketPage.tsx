@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { useParams } from 'react-router-dom';
-import { PriorityTag, TicketStatusTag } from '../components/TicketBadges';
+import { PriorityTag, TicketStatusTag, ticketSourceLabel } from '../components/TicketBadges';
 import type { PublicTicket, TicketFinding, TicketMilestone } from '../types/domain';
 import './public-ticket.css';
 
@@ -124,6 +124,7 @@ export function PublicTicketPage() {
               </section>
             )}
             <dl className="public-ticket__details">
+              <div><dt>工单来源</dt><dd>{ticketSourceLabel(ticket.source)}</dd></div>
               <div><dt>当前状态</dt><dd><TicketStatusTag status={ticket.status} /></dd></div>
               <div><dt>优先级</dt><dd><PriorityTag priority={ticket.priority} /></dd></div>
               <div><dt>受理时间</dt><dd><time dateTime={ticket.created_at}>{dateTime.format(new Date(ticket.created_at))}</time></dd></div>

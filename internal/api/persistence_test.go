@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"niuma/internal/auth"
-	"niuma/internal/channel"
 	"niuma/internal/config"
 	"niuma/internal/domain"
 	"niuma/internal/harness/memory"
@@ -20,7 +19,7 @@ import (
 	"niuma/internal/store"
 )
 
-func TestPersistence_SystemConfigAuthSessionMediaAndDingTalkAcrossRestart(t *testing.T) {
+func TestPersistence_SystemConfigAuthSessionMediaAcrossRestart(t *testing.T) {
 	ctx := context.Background()
 	dataDir := t.TempDir()
 	st := store.NewMemoryStore()
@@ -69,14 +68,6 @@ func TestPersistence_SystemConfigAuthSessionMediaAndDingTalkAcrossRestart(t *tes
 		t.Fatalf("API response leaked provider api_key")
 	}
 
-	// Record DingTalk message and media vector on Server 1.
-	if _, _, err := s1.ProcessDingTalkMessage(ctx, prj.ID, channel.InboundMessage{
-		Channel: "dingtalk", ConvPlatformID: "cid_persist_1", ConvType: channel.ConvGroup,
-		PlatformMsgID: "msg_p1", SenderID: "u1", SenderName: "张三",
-		SentAt: time.Now().UTC(), Kind: "picture", Text: "", MentionsBot: false,
-	}, "https://oapi.dingtalk.com/robot/sendBySession?session=abc"); err != nil {
-		t.Fatal(err)
-	}
 	s1.mediaIndex.Upsert(media.MediaRecord{
 		ProjectID: prj.ID, TicketID: "tkt_1", FileID: "f_1", Caption: "报错截图", Vector: []float32{1, 0},
 	})
@@ -120,11 +111,5 @@ func TestPersistence_SystemConfigAuthSessionMediaAndDingTalkAcrossRestart(t *tes
 	s2 := NewServer(cfg2, st, auth2, memory.NewManager(dataDir), nil, nil, slog.Default())
 	if hits := s2.mediaIndex.SearchSimilar(prj.ID, []float32{1, 0}, 3); len(hits) != 1 || hits[0].FileID != "f_1" {
 		t.Fatalf("expected media index to survive restart, got %+v", hits)
-	}
-	s2.dingtalk.mu.Lock()
-	sess := s2.dingtalk.sessions[sessionKey(prj.ID, "cid_persist_1")]
-	s2.dingtalk.mu.Unlock()
-	if sess == nil || len(sess.window) != 1 || sess.window[0].PlatformMsgID != "msg_p1" {
-		t.Fatalf("expected dingtalk session window to survive restart, got %+v", sess)
 	}
 }

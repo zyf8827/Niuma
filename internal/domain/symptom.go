@@ -132,20 +132,6 @@ func SourceKey(kind, id string) string {
 	return kind + ":" + id
 }
 
-// IMSourceKey dedupes one inbound by conversation and platform message id.
-// Messages without a platform id are not hashed, so two people saying the same words both remain.
-func IMSourceKey(conversationID, platformMsgID string) string {
-	platformMsgID = strings.TrimSpace(platformMsgID)
-	if platformMsgID == "" {
-		return ""
-	}
-	conversationID = strings.TrimSpace(conversationID)
-	if conversationID == "" {
-		conversationID = "-"
-	}
-	return SourceKey("im", conversationID+":"+platformMsgID)
-}
-
 // EventMaterialText returns the inbound original, not a dispatcher summary.
 func EventMaterialText(ev *TicketEvent) string {
 	if ev == nil || len(ev.Payload) == 0 {

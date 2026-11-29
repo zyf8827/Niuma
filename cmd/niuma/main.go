@@ -102,11 +102,9 @@ func main() {
 	sched.Add("worktree_cleanup", 6*time.Hour, srv.CleanupClosedWorktrees)
 	sched.Add("agent_events_cleanup", 24*time.Hour, srv.CleanupAgentEvents)
 	sched.Add("memory_reflect", 24*time.Hour, srv.ReflectAllProjectMemories)
-	pollInterval := 30 * time.Second
-	if cfg.Channel.DingTalkPollIntervalSec > 0 {
-		pollInterval = time.Duration(cfg.Channel.DingTalkPollIntervalSec) * time.Second
-	}
-	sched.Add("dingtalk_poll", pollInterval, srv.PollDingTalkGroups)
+	sched.Add("dingtalk_poll", time.Second, srv.PollDingTalkGroups)
+	sched.Add("im_dispatch", time.Second, srv.ProcessIMInbound)
+	sched.Add("im_delivery", time.Second, srv.ProcessIMDelivery)
 	sched.Add("ticket_agent", time.Second, srv.DispatchTicketAgents)
 	sched.Add("recurring_ticket_review", 5*time.Second, srv.ProcessRecurringTicketReview)
 	sched.Add("assist_delivery", time.Second, srv.ProcessAssistDelivery)

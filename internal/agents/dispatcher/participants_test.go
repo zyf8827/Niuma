@@ -274,7 +274,7 @@ func TestOrchestrator_AutoSendsFinalTextAfterCreateTicket(t *testing.T) {
 		Channel: "dingtalk", ConvPlatformID: "cid_ack", ConvType: channel.ConvGroup,
 		PlatformMsgID: "m1", SenderID: "u_1", SenderName: "张云飞", Text: "摄像头黑屏打不开", MentionsBot: true,
 	}
-	_, _, err := orch.RunOnce(ctx, prj, "cid_ack", "strong", "dingtalk.mention", nil, []channel.InboundMessage{inbound}, inbound, RunOptions{})
+	_, _, err := orch.RunOnce(ctx, prj, "cid_ack", "strong", "im.mention", nil, []channel.InboundMessage{inbound}, inbound, RunOptions{})
 	if err != nil {
 		t.Fatalf("RunOnce failed: %v", err)
 	}
@@ -296,7 +296,7 @@ func (p *funcProvider) Chat(ctx context.Context, req llm.ChatRequest) (*llm.Chat
 
 func TestDispatcher_PromptExplicitGreetingAndProgressRules(t *testing.T) {
 	prj := &domain.Project{Key: "ERP"}
-	mentionPrompt := BuildWorkbenchContextForTrigger(prj, nil, nil, nil, channel.ConvGroup, "dingtalk.mention")
+	mentionPrompt := BuildWorkbenchContextForTrigger(prj, nil, nil, nil, channel.ConvGroup, "im.mention")
 	for _, want := range []string{
 		"群聊主动 @ 机器人",
 		"严禁静默忽略",
@@ -310,7 +310,7 @@ func TestDispatcher_PromptExplicitGreetingAndProgressRules(t *testing.T) {
 		}
 	}
 
-	dmPrompt := BuildWorkbenchContextForTrigger(prj, nil, nil, nil, channel.ConvDirect, "dingtalk.direct")
+	dmPrompt := BuildWorkbenchContextForTrigger(prj, nil, nil, nil, channel.ConvDirect, "im.direct")
 	if !strings.Contains(dmPrompt, "1 对 1 单聊（用户主动私聊机器人）") {
 		t.Fatalf("expected direct prompt trigger header, got: %s", dmPrompt)
 	}
@@ -369,7 +369,7 @@ func TestOrchestrator_ExplicitMentionOrDirectGreetingRejectsIgnoreAndRepliesDuty
 		Channel: "dingtalk", ConvPlatformID: "cid_grt", ConvType: channel.ConvGroup,
 		PlatformMsgID: "m_grt_1", SenderID: "u_chat", SenderName: "小明", Text: "今天天气真不错", MentionsBot: true,
 	}
-	if _, _, err := orch.RunOnce(ctx, prj, "cid_grt", "strong", "dingtalk.mention", nil, []channel.InboundMessage{inbound}, inbound, RunOptions{}); err != nil {
+	if _, _, err := orch.RunOnce(ctx, prj, "cid_grt", "strong", "im.mention", nil, []channel.InboundMessage{inbound}, inbound, RunOptions{}); err != nil {
 		t.Fatalf("RunOnce failed: %v", err)
 	}
 	if !sawIgnoreErr {
@@ -396,7 +396,7 @@ func TestOrchestrator_ExplicitMentionOrDirectGreetingRejectsIgnoreAndRepliesDuty
 		Channel: "dingtalk", ConvPlatformID: "cid_dm_grt", ConvType: channel.ConvDirect,
 		PlatformMsgID: "m_dm_grt", SenderID: "u_dm", SenderName: "小红", Text: "你好",
 	}
-	if _, _, err := dmOrch.RunOnce(ctx, prj, "cid_dm_grt", "strong", "dingtalk.direct", nil, []channel.InboundMessage{dmInbound}, dmInbound, RunOptions{}); err != nil {
+	if _, _, err := dmOrch.RunOnce(ctx, prj, "cid_dm_grt", "strong", "im.direct", nil, []channel.InboundMessage{dmInbound}, dmInbound, RunOptions{}); err != nil {
 		t.Fatalf("DM RunOnce failed: %v", err)
 	}
 	if dmSender.text != defaultDispatcherDutyReply {
@@ -482,7 +482,7 @@ func TestOrchestrator_ProgressQueryRepliesWithoutInterruptingTicketAndMentionsAs
 		PlatformMsgID: "m_prog_1", SenderID: "u_colleague", SenderName: "李四",
 		Text: "这个问题现在什么进展了？", MentionsBot: true,
 	}
-	if _, _, err := orch.RunOnce(ctx, prj, "cid_prog", "strong", "dingtalk.mention", []*domain.Ticket{tk}, []channel.InboundMessage{inbound}, inbound, RunOptions{}); err != nil {
+	if _, _, err := orch.RunOnce(ctx, prj, "cid_prog", "strong", "im.mention", []*domain.Ticket{tk}, []channel.InboundMessage{inbound}, inbound, RunOptions{}); err != nil {
 		t.Fatalf("RunOnce failed: %v", err)
 	}
 	if !strings.Contains(queriedToolOut, `"investigation_active":true`) || !strings.Contains(queriedToolOut, "正在自动排查分析中") {
@@ -569,7 +569,7 @@ func TestOrchestrator_HumanModeTicketRemainsSilentEvenOnExplicitMention(t *testi
 		PlatformMsgID: "m_hum_1", SenderID: "u_r", SenderName: "张三",
 		Text: "HUM-1 补充截图", MentionsBot: true,
 	}
-	if _, _, err := orch.RunOnce(ctx, prj, "cid_hum", "strong", "dingtalk.mention", []*domain.Ticket{tk}, []channel.InboundMessage{inbound}, inbound, RunOptions{}); err != nil {
+	if _, _, err := orch.RunOnce(ctx, prj, "cid_hum", "strong", "im.mention", []*domain.Ticket{tk}, []channel.InboundMessage{inbound}, inbound, RunOptions{}); err != nil {
 		t.Fatalf("RunOnce failed: %v", err)
 	}
 	if sender.text != "" {
@@ -608,7 +608,7 @@ func TestOrchestrator_CreateTicketRepliesImmediatelyWithoutExtraTurn(t *testing.
 		Channel: "dingtalk", ConvPlatformID: "cid_fast", ConvType: channel.ConvGroup,
 		PlatformMsgID: "m_fast_1", SenderID: "u_1", SenderName: "张云飞", Text: "听鉴麦克风连接不上", MentionsBot: true,
 	}
-	_, res, err := orch.RunOnce(ctx, prj, "cid_fast", "strong", "dingtalk.mention", nil, []channel.InboundMessage{inbound}, inbound, RunOptions{})
+	_, res, err := orch.RunOnce(ctx, prj, "cid_fast", "strong", "im.mention", nil, []channel.InboundMessage{inbound}, inbound, RunOptions{})
 	if err != nil {
 		t.Fatalf("RunOnce failed: %v", err)
 	}
@@ -672,7 +672,7 @@ func TestOrchestrator_ContextAppendNeverSendsFinalText(t *testing.T) {
 		Channel: "dingtalk", ConvPlatformID: "cid_cs", ConvType: channel.ConvGroup,
 		PlatformMsgID: "m_cs_file", SenderID: "u_1", SenderName: "张云飞", Kind: "file", Text: "Desktop.zip", MentionsBot: false,
 	}
-	if _, _, err := orch.RunOnce(ctx, prj, "cid_cs", "strong", "dingtalk.context", []*domain.Ticket{tk}, []channel.InboundMessage{inbound}, inbound, RunOptions{}); err != nil {
+	if _, _, err := orch.RunOnce(ctx, prj, "cid_cs", "strong", "im.context", []*domain.Ticket{tk}, []channel.InboundMessage{inbound}, inbound, RunOptions{}); err != nil {
 		t.Fatalf("RunOnce failed: %v", err)
 	}
 	if llmCalls != 1 {
@@ -731,7 +731,7 @@ func TestOrchestrator_QuickAnswerFromProjectKnowledge(t *testing.T) {
 	in := channel.InboundMessage{Text: "怎样导出对账？ password=hidden-value", MentionsBot: true,
 		ConvType: channel.ConvGroup, ConvPlatformID: "conv", PlatformMsgID: "question", SenderID: "asker"}
 	window := []channel.InboundMessage{{Text: "不要共享的对话", ConvPlatformID: "conv", PlatformMsgID: "other"}, in}
-	if _, _, err := orch.RunOnce(ctx, prj, "conv", "fast", "dingtalk.mention", nil, window, in, RunOptions{}); err != nil {
+	if _, _, err := orch.RunOnce(ctx, prj, "conv", "fast", "im.mention", nil, window, in, RunOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	items, err := st.ListQARecords(ctx, prj.ID, 10, 0)
@@ -754,6 +754,7 @@ func TestOrchestrator_QAFeedbackTransfersPreviousAnswerOnce(t *testing.T) {
 	st := store.NewMemoryStore()
 	prj := &domain.Project{ID: "prj_qa", Key: "QA", AgentConfig: domain.DefaultProjectAgentConfig()}
 	record := domain.QARecord{ID: "qa_original", ProjectID: prj.ID, ConversationID: "conv", SenderID: "user",
+		SourceAccountID: "bot", SourceChannel: domain.IMFeishu, ConversationType: "group",
 		Question: "如何导出？", Status: domain.QAAnswered, Conclusion: "打开对账页面，点击导出。",
 		ConversationInput: "当前问题：如何导出？", Delivered: true, AnswerMessageID: "answer", CreatedAt: time.Now().UTC()}
 	if err := st.SaveQARecord(ctx, record); err != nil {
@@ -764,11 +765,11 @@ func TestOrchestrator_QAFeedbackTransfersPreviousAnswerOnce(t *testing.T) {
 		t.Fatal("matched QA failure feedback must not call the model")
 		return nil, nil
 	}})
-	in := channel.InboundMessage{Text: "试了还是不行", SenderID: "user", ReplyToMsgID: "answer", PlatformMsgID: "feedback",
+	in := channel.InboundMessage{ProjectID: prj.ID, AccountID: "bot", Channel: domain.IMFeishu, Text: "试了还是不行", SenderID: "user", ReplyToMsgID: "answer", PlatformMsgID: "feedback",
 		ConvType: channel.ConvGroup, ConvPlatformID: "conv"}
 	for _, id := range []string{"feedback", "feedback-2"} {
 		in.PlatformMsgID = id
-		if _, _, err := orch.RunOnce(ctx, prj, "conv", "fast", "dingtalk.qa_feedback", nil, nil, in, RunOptions{}); err != nil {
+		if _, _, err := orch.RunOnce(ctx, prj, "conv", "fast", "im.qa_feedback", nil, nil, in, RunOptions{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -808,7 +809,7 @@ func TestOrchestrator_QAWithoutEvidenceDoesNotAnswerOrCreateTicket(t *testing.T)
 	}})
 	orch.KB = builtin.NewService(t.TempDir())
 	in := channel.InboundMessage{Text: "如何导出对账？", ConvType: channel.ConvDirect, ConvPlatformID: "conv", PlatformMsgID: "question"}
-	if _, _, err := orch.RunOnce(ctx, prj, "conv", "fast", "dingtalk.direct", nil, nil, in, RunOptions{}); err != nil {
+	if _, _, err := orch.RunOnce(ctx, prj, "conv", "fast", "im.direct", nil, nil, in, RunOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	items, _ := st.ListQARecords(ctx, prj.ID, 10, 0)
@@ -830,7 +831,7 @@ func TestOrchestrator_QAHandoffPersistsWithTicket(t *testing.T) {
 	}})
 	orch.KB = builtin.NewService(t.TempDir())
 	in := channel.InboundMessage{Text: "按说明操作仍然报错", ConvType: channel.ConvDirect, ConvPlatformID: "conv", PlatformMsgID: "question"}
-	if _, _, err := orch.RunOnce(ctx, prj, "conv", "fast", "dingtalk.direct", nil, nil, in, RunOptions{}); err != nil {
+	if _, _, err := orch.RunOnce(ctx, prj, "conv", "fast", "im.direct", nil, nil, in, RunOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	items, _ := st.ListQARecords(ctx, prj.ID, 10, 0)
@@ -879,7 +880,7 @@ func TestOrchestrator_QuestionLinkedToHumanTicketRemainsSilent(t *testing.T) {
 	}})
 	orch.KB = builtin.NewService(t.TempDir())
 	in := channel.InboundMessage{Text: "如何操作？", ConvType: channel.ConvDirect, ConvPlatformID: "conv"}
-	if _, _, err := orch.RunOnce(ctx, prj, "conv", "fast", "dingtalk.direct", []*domain.Ticket{ticket}, nil, in,
+	if _, _, err := orch.RunOnce(ctx, prj, "conv", "fast", "im.direct", []*domain.Ticket{ticket}, nil, in,
 		RunOptions{LinkedTicketID: ticket.ID}); err != nil {
 		t.Fatal(err)
 	}
@@ -968,17 +969,17 @@ func TestOrchestrator_StableSystemAndToolsAcrossTriggersAndSilentFollowUp(t *tes
 		orch.KB = kb
 		in := channel.InboundMessage{
 			Channel: "dingtalk", ConvPlatformID: "cid_c", ConvType: convType,
-			PlatformMsgID: "m_" + trigger, SenderID: "u_1", SenderName: "张三", Text: "hello", MentionsBot: trigger == "dingtalk.mention",
+			PlatformMsgID: "m_" + trigger, SenderID: "u_1", SenderName: "张三", Text: "hello", MentionsBot: trigger == "im.mention",
 		}
 		if _, _, err := orch.RunOnce(ctx, prj, "cid_c", "fast", trigger, nil, []channel.InboundMessage{in}, in, RunOptions{SilentFollowUp: silent}); err != nil {
 			t.Fatalf("RunOnce(%s,%s,%v) failed: %v", convType, trigger, silent, err)
 		}
 	}
 
-	runCase(channel.ConvGroup, "dingtalk.mention", false)
-	runCase(channel.ConvGroup, "dingtalk.context", false)
-	runCase(channel.ConvDirect, "dingtalk.direct", false)
-	runCase(channel.ConvGroup, "dingtalk.context", true)
+	runCase(channel.ConvGroup, "im.mention", false)
+	runCase(channel.ConvGroup, "im.context", false)
+	runCase(channel.ConvDirect, "im.direct", false)
+	runCase(channel.ConvGroup, "im.context", true)
 
 	for i := 1; i < len(captured); i++ {
 		if captured[i].system != captured[0].system {
@@ -1000,8 +1001,8 @@ func TestOrchestrator_StableSystemAndToolsAcrossTriggersAndSilentFollowUp(t *tes
 	t2 := time.Date(2026, 11, 27, 10, 0, 0, 0, time.UTC)
 	tkOld := &domain.Ticket{ID: "tkt_a", Number: "CCH-1", Title: "旧工单", CreatedAt: t1, UpdatedAt: t2}
 	tkNew := &domain.Ticket{ID: "tkt_b", Number: "CCH-2", Title: "新工单", CreatedAt: t2, UpdatedAt: t1}
-	out1 := BuildWorkbenchInput([]*domain.Ticket{tkNew, tkOld}, nil, channel.ConvGroup, "dingtalk.mention")
-	out2 := BuildWorkbenchInput([]*domain.Ticket{tkOld, tkNew}, nil, channel.ConvGroup, "dingtalk.mention")
+	out1 := BuildWorkbenchInput([]*domain.Ticket{tkNew, tkOld}, nil, channel.ConvGroup, "im.mention")
+	out2 := BuildWorkbenchInput([]*domain.Ticket{tkOld, tkNew}, nil, channel.ConvGroup, "im.mention")
 	if out1 != out2 {
 		t.Fatalf("expected stable ticket ordering in workbench input:\nout1=%s\nout2=%s", out1, out2)
 	}

@@ -17,7 +17,7 @@ func (s *Server) handleGetDwsStatus(w http.ResponseWriter, r *http.Request) {
 	client := s.dwsClient()
 	st, err := client.Status(ctx)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "无法检查 dws 登录状态: "+err.Error())
+		writeErr(w, http.StatusInternalServerError, "无法检查 dws 登录状态，请检查配置目录")
 		return
 	}
 	if st.Installed {
@@ -27,10 +27,12 @@ func (s *Server) handleGetDwsStatus(w http.ResponseWriter, r *http.Request) {
 			s.dingtalk.setDWSAuthError(st.Message)
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":        st,
-		"login_session": s.dingtalk.dwsLogin.Snapshot(),
-	})
+	sess := s.dingtalk.dwsLogin.Snapshot()
+	if sess != nil && (sess.Status == "completed" && !st.Authenticated ||
+		st.Authenticated && (sess.Status == "failed" || sess.Status == "cancelled")) {
+		sess = nil
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": st, "login_session": sess})
 }
 
 func (s *Server) handleListDwsGroups(w http.ResponseWriter, r *http.Request) {
@@ -39,7 +41,7 @@ func (s *Server) handleListDwsGroups(w http.ResponseWriter, r *http.Request) {
 
 	groups, err := s.dwsClient().ListGroups(ctx)
 	if err != nil {
-		writeErr(w, http.StatusBadGateway, "读取 dws 群列表失败: "+err.Error())
+		writeErr(w, http.StatusBadGateway, "无法读取钉钉群列表，请检查 dws 登录状态和群权限")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": groups})
@@ -55,20 +57,22 @@ func (s *Server) handleStartDwsDeviceLogin(w http.ResponseWriter, r *http.Reques
 		_ = json.NewDecoder(r.Body).Decode(&body)
 	}
 
-	if dir := strings.TrimSpace(body.ConfigDir); dir != "" {
-		s.cfgMu.Lock()
-		s.cfg.Channel.DwsConfigDir = dir
-		s.cfgMu.Unlock()
-		s.dingtalk.setDWSConfigDir(dir)
+	dir := strings.TrimSpace(body.ConfigDir)
+	configDir := dir
+	if configDir == "" {
+		configDir = s.effectiveDwsConfigDir()
 	}
-
-	configDir := s.effectiveDwsConfigDir()
 	bin := s.dingtalk.dwsBinaryName()
 	if _, err := s.dingtalk.dwsLogin.Start(bin, configDir, body.Intl, body.Recommend, func() {
 		s.dingtalk.setDWSAuthError("")
 	}); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	if dir != "" {
+		s.cfgMu.Lock()
+		s.cfg.Channel.DwsConfigDir = dir
+		s.cfgMu.Unlock()
 	}
 	sess := s.dingtalk.dwsLogin.WaitForCode(1500 * time.Millisecond)
 	writeJSON(w, http.StatusOK, sess)
@@ -77,12 +81,17 @@ func (s *Server) handleStartDwsDeviceLogin(w http.ResponseWriter, r *http.Reques
 func (s *Server) handleGetDwsDeviceLogin(w http.ResponseWriter, r *http.Request) {
 	sess := s.dingtalk.dwsLogin.Snapshot()
 	var st *dingtalk.DwsAuthStatus
-	if sess != nil && sess.Status == "completed" {
+	if sess != nil && (sess.Status == "completed" || sess.Status == "failed") {
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer cancel()
 		st, _ = s.dwsClient().Status(ctx)
 		if st != nil && st.Authenticated {
 			s.dingtalk.setDWSAuthError("")
+		} else if sess.Status == "completed" {
+			sess.Status, sess.Error = "failed", "无法验证 dws 授权，请重新登录"
+			if st != nil && st.Message != "" {
+				sess.Error = st.Message
+			}
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -110,12 +119,12 @@ func (s *Server) handleLogoutDws(w http.ResponseWriter, r *http.Request) {
 
 	client := s.dwsClient()
 	if err := client.Logout(ctx, body.Profile); err != nil {
-		writeErr(w, http.StatusInternalServerError, "退出 dws 登录失败: "+err.Error())
+		writeErr(w, http.StatusInternalServerError, "无法退出 dws，请检查配置目录")
 		return
 	}
 	st, err := client.Status(ctx)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "刷新 dws 状态失败: "+err.Error())
+		writeErr(w, http.StatusInternalServerError, "无法刷新 dws 登录状态")
 		return
 	}
 	if !st.Authenticated {

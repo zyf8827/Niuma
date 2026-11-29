@@ -35,10 +35,11 @@ type StreamConfig struct {
 	ReadTimeout    time.Duration
 	InitialBackoff time.Duration
 	MaxBackoff     time.Duration
-	// DebugHook runs for each bot CALLBACK payload after the ACK is written.
+	// DebugHook runs for each bot CALLBACK payload when received.
 	// raw is the callback JSON. err is set when that JSON does not parse.
 	// It must return quickly and must not keep raw without copying it.
 	DebugHook func(raw []byte, parsed ParsedCallback, err error)
+	Accept    func(context.Context, ParsedCallback) error
 }
 
 type StreamStatus struct {
@@ -58,14 +59,12 @@ type StreamStatus struct {
 type StreamClient struct {
 	cfg        StreamConfig
 	httpClient *http.Client
-	onMessage  func(ctx context.Context, parsed ParsedCallback)
 
 	mu     sync.RWMutex
 	status StreamStatus
-	wg     sync.WaitGroup
 }
 
-func NewStreamClient(cfg StreamConfig, onMessage func(ctx context.Context, parsed ParsedCallback)) *StreamClient {
+func NewStreamClient(cfg StreamConfig) *StreamClient {
 	base := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
 	if base == "" {
 		base = defaultOpenAPIBase
@@ -105,9 +104,9 @@ func NewStreamClient(cfg StreamConfig, onMessage func(ctx context.Context, parse
 			InitialBackoff: initialBackoff,
 			MaxBackoff:     maxBackoff,
 			DebugHook:      cfg.DebugHook,
+			Accept:         cfg.Accept,
 		},
 		httpClient: &http.Client{Timeout: 15 * time.Second},
-		onMessage:  onMessage,
 		status: StreamStatus{
 			Mode:  "stream",
 			State: "stopped",
@@ -129,7 +128,6 @@ func (s *StreamClient) setStatus(fn func(*StreamStatus)) {
 
 // Run blocks until ctx is canceled, maintaining the Stream connection and reconnecting on disconnect or errors.
 func (s *StreamClient) Run(ctx context.Context) {
-	defer s.wg.Wait()
 	defer s.setStatus(func(st *StreamStatus) {
 		st.State = "stopped"
 	})
@@ -381,6 +379,27 @@ func (s *StreamClient) connectAndServe(ctx context.Context, isReconnect bool, co
 				return true, true, nil
 			}
 		case "CALLBACK":
+			botCallback := topic == "" || topic == streamCallbackBotTopic
+			var parsed ParsedCallback
+			var parseErr error
+			if botCallback {
+				parsed, parseErr = ParseBotCallbackFull(dataBytes)
+				var acceptErr error
+				if s.cfg.Accept != nil && parseErr == nil {
+					acceptCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+					acceptErr = s.cfg.Accept(acceptCtx, parsed)
+					cancel()
+				}
+				if acceptErr != nil {
+					acceptErr = errors.New("callback persistence failed")
+				}
+				if s.cfg.DebugHook != nil {
+					s.cfg.DebugHook(append([]byte(nil), dataBytes...), parsed, errors.Join(parseErr, acceptErr))
+				}
+				if acceptErr != nil {
+					return true, false, acceptErr
+				}
+			}
 			ack, _ := json.Marshal(map[string]any{
 				"code":    200,
 				"message": "OK",
@@ -393,28 +412,12 @@ func (s *StreamClient) connectAndServe(ctx context.Context, isReconnect bool, co
 			if err := ws.WriteText(ack); err != nil {
 				return true, false, err
 			}
-			if topic == "" || topic == streamCallbackBotTopic {
-				parsed, parseErr := ParseBotCallbackFull(dataBytes)
-				if s.cfg.DebugHook != nil {
-					s.cfg.DebugHook(append([]byte(nil), dataBytes...), parsed, parseErr)
-				}
-				if parseErr != nil {
-					continue
-				}
+			if botCallback && parseErr == nil {
 				msgNow := time.Now().UTC()
 				s.setStatus(func(st *StreamStatus) {
 					st.LastMessageAt = &msgNow
 					st.MessagesReceived++
 				})
-				if s.onMessage != nil {
-					s.wg.Add(1)
-					go func(p ParsedCallback) {
-						defer s.wg.Done()
-						msgCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-						defer cancel()
-						s.onMessage(msgCtx, p)
-					}(parsed)
-				}
 			}
 		}
 	}

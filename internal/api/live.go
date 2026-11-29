@@ -58,6 +58,13 @@ func (b *LiveBroker) Publish(c store.Change) {
 	}
 }
 
+func imFlowNode(accountID, platform string) string {
+	if accountID != "" {
+		return accountID
+	}
+	return platform
+}
+
 func (s *Server) publishFlow(projectID, from, to string) {
 	if s.live != nil && projectID != "" {
 		s.live.Publish(store.Change{Kind: "flow", ProjectID: projectID, From: from, To: to})

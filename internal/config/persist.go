@@ -115,9 +115,7 @@ func ApplyRuntimeConfig(dataDir string, cfg *Config) error {
 		cfg.Sandbox = *ov.Sandbox
 	}
 	if ov.Channel != nil {
-		ch := *ov.Channel
-		ch.HasDingTalkAppSecret = strings.TrimSpace(ch.DingTalkAppSecret) != ""
-		cfg.Channel = ch
+		cfg.Channel = *ov.Channel
 	}
 	if ov.Harness != nil {
 		cfg.Harness = *ov.Harness

@@ -104,11 +104,20 @@ func (s *Server) handleAgentRuntime(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	accounts, err := s.store.ListIMAccounts(ctx, "")
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "无法读取 IM 接入账号")
+		return
+	}
+	accountsByProject := make(map[string][]domain.IMAccount)
+	for _, account := range accounts {
+		accountsByProject[account.ProjectID] = append(accountsByProject[account.ProjectID], account)
+	}
+
 	snap := buildAgentRuntime(projects, tickets, runs, jobs, usage)
 
 	s.cfgMu.RLock()
 	llmCfg := s.cfg.LLM
-	chCfg := s.cfg.Channel
 	sched := s.scheduler
 	s.cfgMu.RUnlock()
 
@@ -123,16 +132,9 @@ func (s *Server) handleAgentRuntime(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
-		// Enrich DingTalk channel node with bot configuration & live Stream metrics.
-		var prjSnap map[string]any
-		if s.dingtalk != nil {
-			prjSnap = s.projectDingTalkStatusSnapshot(prj)
-		}
-		for j := range snap.Projects[i].Channels {
-			if snap.Projects[i].Channels[j].Kind != "dingtalk" {
-				continue
-			}
-			enrichDingTalkChannelNode(&snap.Projects[i].Channels[j], prj, chCfg, prjSnap, authErr)
+		view := &snap.Projects[i]
+		for _, account := range accountsByProject[prj.ID] {
+			view.Channels = append(view.Channels, s.imRuntimeNode(account, authErr))
 		}
 
 		// Enrich models, scheduled next-run times, and live running actions.
@@ -143,123 +145,47 @@ func (s *Server) handleAgentRuntime(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, snap)
 }
 
-func enrichDingTalkChannelNode(node *RuntimeNode, prj *domain.Project, sysCh config.ChannelConfig, prjSnap map[string]any, authErr string) {
-	projectScoped, _ := prjSnap["project_scoped"].(bool)
-	mode, _ := prjSnap["mode"].(string)
-	if mode == "" {
-		if prj.AgentConfig.DingTalkBot != nil && prj.AgentConfig.DingTalkBot.Enabled && prj.AgentConfig.DingTalkBot.Mode != "" {
-			mode = strings.ToLower(strings.TrimSpace(prj.AgentConfig.DingTalkBot.Mode))
-			projectScoped = true
-		} else if sysCh.DingTalkBotMode != "" {
-			mode = strings.ToLower(strings.TrimSpace(sysCh.DingTalkBotMode))
-		} else {
-			mode = "http"
+func (s *Server) imRuntimeNode(account domain.IMAccount, dwsAuthErr string) RuntimeNode {
+	mode := "HTTP 回调"
+	platform := account.Platform
+	node := RuntimeNode{ID: account.ID, Kind: "im", Title: account.Name, Status: "standby", CurrentAction: "等待 HTTP 回调"}
+	if account.Mode == "stream" {
+		mode = "Stream 长连接"
+	}
+	node.Facts = []RuntimeFact{{Label: "平台", Value: domain.IMPlatformName(platform)}, {Label: "接入模式", Value: mode}}
+	if !account.Enabled {
+		node.Status, node.CurrentAction = "disabled", "机器人已停用"
+		return node
+	}
+	if account.Mode == "stream" {
+		s.dingtalk.mu.Lock()
+		runner := s.dingtalk.projectStreams[account.ID]
+		s.dingtalk.mu.Unlock()
+		var status dingtalk.StreamStatus
+		if runner != nil {
+			status = runner.client.Status()
 		}
-	}
-	openapiReady, _ := prjSnap["openapi_configured"].(bool)
-	streamSt, _ := prjSnap["stream"].(dingtalk.StreamStatus)
-
-	appKey := strings.TrimSpace(sysCh.DingTalkAppKey)
-	robotCode := strings.TrimSpace(sysCh.DingTalkRobotCode)
-	if projectScoped && prj.AgentConfig.DingTalkBot != nil {
-		appKey = strings.TrimSpace(prj.AgentConfig.DingTalkBot.AppKey)
-		robotCode = strings.TrimSpace(prj.AgentConfig.DingTalkBot.RobotCode)
-	}
-
-	if mode == "stream" {
-		switch streamSt.State {
+		node.CurrentAction = "等待 Stream 连接"
+		switch status.State {
 		case "connected":
-			node.Status = "active"
-			node.Detail = "企业内部应用 Stream 长连接已就绪（支持单聊与群聊，无需公网 IP）。"
-			node.CurrentAction = "实时监听钉钉单聊与群聊事件流"
-		case "error":
-			node.Status = "failed"
-			node.Detail = "Stream 连接失败: " + streamSt.LastError
-			node.CurrentAction = "Stream 连接异常，等待重连或检查配置"
+			node.Status, node.CurrentAction = "active", "正在监听 Stream 消息"
 		case "connecting":
-			node.Status = "queued"
-			node.Detail = "企业内部应用 Stream 模式连接中。"
-			node.CurrentAction = "正在建立 Stream 长连接"
-		default:
-			node.Detail = "企业内部应用 Stream 模式连接中。"
-			if streamSt.LastError != "" {
-				node.Detail += "（" + streamSt.LastError + "）"
-			}
+			node.CurrentAction = "正在建立 Stream 连接"
+		case "error":
+			node.Status, node.CurrentAction = "failed", "Stream 连接异常，等待重连"
 		}
-	} else {
-		node.CurrentAction = "等待 HTTP 回调与群消息轮询"
+		label, tone := streamStateLabel(status.State)
+		node.Facts = append(node.Facts, RuntimeFact{Label: "连接状态", Value: label, Tone: tone})
 	}
-	if authErr != "" {
-		node.Status = "failed"
-		node.Detail = authErr
-	}
-
-	facts := make([]RuntimeFact, 0, 8)
-	scopeLabel := "继承系统"
-	if projectScoped {
-		scopeLabel = "项目专属"
-	}
-	modeLabel := "HTTP 回调"
-	modeTone := "default"
-	if mode == "stream" {
-		modeLabel = "Stream 长连接"
-		modeTone = "info"
-	}
-	facts = append(facts,
-		RuntimeFact{Label: "机器人", Value: scopeLabel + " · " + modeLabel, Tone: modeTone},
-	)
-	if appKey != "" {
-		facts = append(facts, RuntimeFact{Label: "AppKey", Value: maskIdentifier(appKey)})
-	} else {
-		facts = append(facts, RuntimeFact{Label: "AppKey", Value: "未配置", Tone: "warning"})
-	}
-	if robotCode != "" {
-		facts = append(facts, RuntimeFact{Label: "RobotCode", Value: maskIdentifier(robotCode)})
-	}
-	if openapiReady {
-		facts = append(facts, RuntimeFact{Label: "OpenAPI", Value: "已就绪", Tone: "success"})
-	} else {
-		facts = append(facts, RuntimeFact{Label: "OpenAPI", Value: "未配置", Tone: "warning"})
-	}
-
-	enabledGroups := 0
-	contextGroups := 0
-	for _, g := range prj.AgentConfig.DingTalkGroups {
-		if g.Enabled {
-			enabledGroups++
-			if g.TriggerMode == "context" {
-				contextGroups++
-			}
+	node.StartedAt = s.dingtalk.debug.LastAccountCallback(account.ProjectID, account.ID)
+	if platform == domain.IMDingTalk && account.PullContext && len(account.DwsGroupIDs) > 0 {
+		value, tone := fmt.Sprintf("已启用（%d 个群）", len(account.DwsGroupIDs)), "info"
+		if dwsAuthErr != "" {
+			value, tone = "授权异常", "warning"
 		}
+		node.Facts = append(node.Facts, RuntimeFact{Label: "dws 群上下文", Value: value, Tone: tone})
 	}
-	if enabledGroups > 0 {
-		groupVal := fmt.Sprintf("%d 个已启用", enabledGroups)
-		if contextGroups > 0 {
-			groupVal += fmt.Sprintf("（%d 上下文感知）", contextGroups)
-		}
-		facts = append(facts, RuntimeFact{Label: "绑定群聊", Value: groupVal, Tone: "info"})
-	} else {
-		facts = append(facts, RuntimeFact{Label: "绑定群聊", Value: "未绑定群聊"})
-	}
-
-	if mode == "stream" {
-		stateLabel, stateTone := streamStateLabel(streamSt.State)
-		facts = append(facts, RuntimeFact{Label: "连接状态", Value: stateLabel, Tone: stateTone})
-		facts = append(facts, RuntimeFact{Label: "已收消息", Value: fmt.Sprintf("%d 条", streamSt.MessagesReceived), Tone: "accent"})
-		if streamSt.ReconnectCount > 0 {
-			facts = append(facts, RuntimeFact{Label: "重连次数", Value: fmt.Sprintf("%d 次", streamSt.ReconnectCount), Tone: "warning"})
-		}
-		if streamSt.LastMessageAt != nil {
-			t := *streamSt.LastMessageAt
-			node.StartedAt = &t
-		} else if streamSt.ConnectedAt != nil {
-			t := *streamSt.ConnectedAt
-			node.StartedAt = &t
-		}
-	} else if sysCh.DingTalkPollIntervalSec > 0 && enabledGroups > 0 {
-		facts = append(facts, RuntimeFact{Label: "轮询周期", Value: fmt.Sprintf("每 %d 秒", sysCh.DingTalkPollIntervalSec)})
-	}
-	node.Facts = facts
+	return node
 }
 
 func enrichModelAndSchedule(view *ProjectAgentRuntime, prj *domain.Project, llmCfg config.LLMConfig, sched ScheduleLookup) {
@@ -449,7 +375,7 @@ func orderedProjectForRuntime(projects []*domain.Project, id string) *domain.Pro
 }
 
 // buildAgentRuntime joins the live records into one topology per project.
-// Closed tickets are omitted. DingTalk and Dispatcher reflect active webhook/dws wiring.
+// Closed tickets are omitted. IM account nodes are assembled with live connection state.
 // usage holds each ticket's ticket-agent totals.
 func buildAgentRuntime(projects []*domain.Project, tickets []*domain.Ticket, runs []*domain.AgentRun, jobs []*domain.KBImportJob, usage []store.TicketLLMUsage) AgentRuntimeSnapshot {
 	ordered := make([]*domain.Project, 0, len(projects))
@@ -466,7 +392,7 @@ func buildAgentRuntime(projects []*domain.Project, tickets []*domain.Ticket, run
 		open     int
 		answered int
 		web      int
-		dingtalk int
+		im       int
 	}
 	statsByProject := map[string]*projectTicketStats{}
 	openByProject := map[string][]*domain.Ticket{}
@@ -480,8 +406,8 @@ func buildAgentRuntime(projects []*domain.Project, tickets []*domain.Ticket, run
 			statsByProject[tk.ProjectID] = st
 		}
 		st.total++
-		if tk.SourceChannel == "dingtalk" {
-			st.dingtalk++
+		if tk.SourcePlatform() != "web" {
+			st.im++
 		} else {
 			st.web++
 		}
@@ -522,7 +448,7 @@ func buildAgentRuntime(projects []*domain.Project, tickets []*domain.Ticket, run
 
 		webFacts := []RuntimeFact{
 			{Label: "活跃工单", Value: fmt.Sprintf("%d 个", tStats.open), Tone: toneIfPositive(tStats.open, "info")},
-			{Label: "Web / IM", Value: fmt.Sprintf("%d / %d", tStats.web, tStats.dingtalk)},
+			{Label: "Web / IM", Value: fmt.Sprintf("%d / %d", tStats.web, tStats.im)},
 			{Label: "累计工单", Value: fmt.Sprintf("%d 个", tStats.total)},
 		}
 		if prj.AgentConfig.TicketAgent.MaxConcurrent > 0 {
@@ -532,7 +458,7 @@ func buildAgentRuntime(projects []*domain.Project, tickets []*domain.Ticket, run
 			})
 		}
 
-		dispatcherNode := supportNode(prj.ID, "dispatcher", "调度 Agent", "idle", "按钉钉群事件触发运行，无常驻进程。", latestRoleRun(runs, prj.ID, domain.AgentRoleDispatcher))
+		dispatcherNode := supportNode(prj.ID, "dispatcher", "调度 Agent", "idle", "收到 IM 消息时进行问答或工单归属。", latestRoleRun(runs, prj.ID, domain.AgentRoleDispatcher))
 		dispatcherNode.Facts = buildDispatcherFacts(prj, countRoleRuns(runs, prj.ID, domain.AgentRoleDispatcher), dispatcherNode.Model)
 		if dispatcherNode.Status == "running" && dispatcherNode.CurrentAction == "" {
 			dispatcherNode.CurrentAction = "正在分析消息并执行归属调度"
@@ -544,13 +470,6 @@ func buildAgentRuntime(projects []*domain.Project, tickets []*domain.Ticket, run
 			ProjectName:   name,
 			ProjectStatus: prj.Status,
 			Channels: []RuntimeNode{
-				{
-					ID:     prj.ID + ":dingtalk",
-					Kind:   "dingtalk",
-					Title:  "钉钉 IM",
-					Status: "active",
-					Detail: "HTTP 回调与调度入站已接线（可配合 dws 轮询群消息）。",
-				},
 				{
 					ID:     prj.ID + ":web",
 					Kind:   "web",
@@ -614,12 +533,6 @@ func buildDispatcherFacts(prj *domain.Project, runCount int, model string) []Run
 		facts = append(facts, RuntimeFact{
 			Label: "上下文回溯",
 			Value: fmt.Sprintf("%d 分钟 / %d 条", prj.AgentConfig.Dispatcher.LookbackMinutes, prj.AgentConfig.Dispatcher.LookbackMaxMessages),
-		})
-	}
-	if prj.AgentConfig.Dispatcher.DebounceSeconds > 0 {
-		facts = append(facts, RuntimeFact{
-			Label: "消息防抖",
-			Value: fmt.Sprintf("%ds–%ds", prj.AgentConfig.Dispatcher.DebounceSeconds, max(prj.AgentConfig.Dispatcher.DebounceMaxSeconds, prj.AgentConfig.Dispatcher.DebounceSeconds)),
 		})
 	}
 	facts = append(facts, RuntimeFact{Label: "历史调度", Value: fmt.Sprintf("%d 次", runCount)})
@@ -734,14 +647,7 @@ func ticketNode(tk *domain.Ticket, run *domain.AgentRun) RuntimeNode {
 	if node.Model != "" {
 		facts = append(facts, RuntimeFact{Label: "模型", Value: node.Model, Tone: "info"})
 	}
-	sourceLabel := "Web 后台"
-	if tk.SourceChannel == "dingtalk" {
-		if tk.ConversationType == "direct" {
-			sourceLabel = "钉钉单聊"
-		} else {
-			sourceLabel = "钉钉群聊"
-		}
-	}
+	sourceLabel := tk.SourceLabel()
 	facts = append(facts, RuntimeFact{Label: "来源", Value: sourceLabel})
 	if tk.ReporterName != "" {
 		facts = append(facts, RuntimeFact{Label: "报告人", Value: tk.ReporterName})
@@ -1042,14 +948,6 @@ func clip(s string, n int) string {
 		return s
 	}
 	return string(r[:n]) + "…"
-}
-
-func maskIdentifier(v string) string {
-	r := []rune(strings.TrimSpace(v))
-	if len(r) <= 10 {
-		return string(r)
-	}
-	return string(r[:5]) + "…" + string(r[len(r)-4:])
 }
 
 func formatByteSize(bytes int64) string {

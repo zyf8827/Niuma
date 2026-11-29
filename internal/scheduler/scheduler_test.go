@@ -105,3 +105,54 @@ func TestApplyWaitingTimeouts_RespectsProjectPolicy(t *testing.T) {
 		t.Fatalf("timeouts repeated: %d, %v", n, err)
 	}
 }
+
+func TestIMCustomerTimeoutStartsAfterConfirmedCurrentDelivery(t *testing.T) {
+	ctx := t.Context()
+	st := store.NewMemoryStore()
+	now := time.Now().UTC()
+	start := now.Add(-48 * time.Hour)
+	project := &domain.Project{ID: "im", Key: "IM"}
+	project.AgentConfig.Lifecycle.AnsweredAutocloseDays = 1
+	project.AgentConfig.Lifecycle.WaitingInfoAutocloseHours = 24
+	if err := st.CreateProject(ctx, project); err != nil {
+		t.Fatal(err)
+	}
+	info := &domain.Ticket{ID: "info", ProjectID: project.ID, Status: domain.TicketStatusWaitingInfo, HandlingMode: domain.HandlingModeAI,
+		SourceAccountID: "bot", SourceChannel: domain.IMFeishu, LastActivityAt: start}
+	answer := &domain.Ticket{ID: "answer", ProjectID: project.ID, Status: domain.TicketStatusAnswered, HandlingMode: domain.HandlingModeAI,
+		SourceAccountID: "bot", SourceChannel: domain.IMFeishu, AnsweredAt: &start, AIConclusion: &domain.Conclusion{UserAdvice: "刷新页面", Evidence: []domain.Evidence{{Type: "kb"}}}}
+	create := func(tk *domain.Ticket, kind string) {
+		t.Helper()
+		prior := &domain.TicketEvent{ID: tk.ID + "-previous", TicketID: tk.ID, Type: kind, Actor: "agent:ticket", CreatedAt: start.Add(-time.Hour)}
+		active := &domain.TicketEvent{ID: tk.ID + "-active", TicketID: tk.ID, Type: kind, Actor: "agent:ticket", CreatedAt: start}
+		if err := st.CreateTicket(ctx, tk, prior, active); err != nil {
+			t.Fatal(err)
+		}
+	}
+	recordDelivery := func(tk *domain.Ticket, status string, at time.Time) {
+		t.Helper()
+		ev := &domain.TicketEvent{ID: domain.NewID("tevt"), TicketID: tk.ID, Type: domain.IMDeliveryConfirmedEvent,
+			Actor: "system", CreatedAt: at, Payload: []byte(`{"account_id":"bot","status_event_id":"` + tk.ID + "-" + status + `"}`)}
+		if err := st.AppendTicketEvent(ctx, ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	create(info, "agent_report")
+	create(answer, "conclusion_set")
+	recordDelivery(info, "previous", start.Add(-time.Minute))
+	recordDelivery(answer, "previous", start.Add(-time.Minute))
+	check := func(at time.Time, want int) {
+		t.Helper()
+		if count, err := ApplyWaitingTimeouts(ctx, st, at); err != nil || count != want {
+			t.Fatalf("waiting info: expected %d closures, got %d, %v", want, count, err)
+		}
+		if count, err := AutoCloseAnswered(ctx, st, 24*time.Hour, at); err != nil || count != want {
+			t.Fatalf("answered: expected %d closures, got %d, %v", want, count, err)
+		}
+	}
+	check(now, 0)
+	recordDelivery(info, "active", now)
+	recordDelivery(answer, "active", now)
+	check(now.Add(23*time.Hour), 0)
+	check(now.Add(25*time.Hour), 1)
+}

@@ -90,6 +90,13 @@ const statusTone: Record<
     border: '#e2e8f0',
     iconBg: '#f1f5f9',
   },
+  disabled: {
+    label: '已停用',
+    color: '#64748b',
+    bg: '#f8fafc',
+    border: '#e2e8f0',
+    iconBg: '#f1f5f9',
+  },
   standby: {
     label: '待命',
     color: '#475569',
@@ -107,7 +114,7 @@ const statusTone: Record<
 };
 
 const kindMeta: Record<AgentRuntimeKind, { label: string; icon: ReactNode }> = {
-  dingtalk: { label: 'IM 渠道', icon: <RobotOutlined /> },
+  im: { label: 'IM 机器人', icon: <RobotOutlined /> },
   web: { label: '建单入口', icon: <GlobalOutlined /> },
   dispatcher: { label: '调度中枢', icon: <BranchesOutlined /> },
   qa: { label: '知识问答', icon: <BookOutlined /> },
@@ -283,9 +290,9 @@ function RuntimeCard({
   const cacheHit = cacheHitPercent(node.cached_tokens_in, node.tokens_in ?? 0);
 
   const timeLabel =
-    node.kind === 'dingtalk'
+    node.kind === 'im'
       ? started
-        ? `最近活动 ${started}`
+        ? `最近回调 ${started}`
         : ''
       : ended && node.status !== 'running'
         ? `最近完成 ${ended}`
@@ -295,7 +302,7 @@ function RuntimeCard({
 
   return (
     <div
-      data-runtime-node={node.ticket_id ?? node.kind}
+      data-runtime-node={node.ticket_id ?? (node.kind === 'im' ? node.id : node.kind)}
       role={open ? 'button' : undefined}
       tabIndex={open ? 0 : undefined}
       onClick={open ? activate : undefined}
@@ -519,7 +526,7 @@ export function ProjectRuntimePanel({ projectId }: { projectId: string }) {
       const busy = [prj.dispatcher, ...prj.agents].some(
         (node) => node.status === 'running' || node.status === 'queued',
       );
-      return busy ? 3000 : false;
+      return busy ? 3000 : prj.channels.some((node) => node.kind === 'im') ? 10000 : false;
     },
   });
 
@@ -581,7 +588,7 @@ export function ProjectRuntimePanel({ projectId }: { projectId: string }) {
   const queuedCount = countStatus(project, 'queued');
   const waitingHumanCount = countStatus(project, 'waiting_human');
   const waitingInfoCount = countStatus(project, 'waiting_info');
-  const failedCount = countStatus(project, 'failed');
+  const failedCount = countStatus(project, 'failed') + project.channels.filter((node) => node.status === 'failed').length;
 
   const stats = [
     { label: '运行中', value: runningCount, color: '#2563eb', pulse: runningCount > 0 },

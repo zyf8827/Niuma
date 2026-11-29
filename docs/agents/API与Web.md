@@ -26,19 +26,21 @@
 | --- | --- |
 | `GET /healthz` | 存活检查，不需要登录 |
 | `GET /auth/login-options` | 无需登录，只返回 LDAP 可用标志和演示账号提示标志 |
-| `GET /public/tickets/{id}/{signature}` | 凭签名链接免登录读取单张工单。返回编号、标题、状态、优先级、受理及更新时间，以及已保存的人工结论（优先）或对外处理建议，以及修复版本、待补充问题和最新已发送人工回复。另返回现象、最新问题研判与公开排查经过，事件仅含固定投影字段 |
+| `GET /public/tickets/{id}/{signature}` | 凭签名链接免登录读取单张工单。返回编号、标题、状态、优先级、受理及更新时间，以及已保存的人工结论（优先）或对外处理建议，以及修复版本、待补充问题和最新已发送人工回复。另返回现象、最新问题研判与公开排查经过，事件仅含固定投影字段。所有访问者可见 `source` 的平台、会话类型和 Bot 显示名 |
 | `POST /auth/login`、`POST /auth/logout` | 登录、登出。登录可传 `source=local\|ldap`，默认 `local` |
-| `POST /webhooks/dingtalk/{project_id}` | 钉钉企业内部应用机器人 HTTP 回调（不需登录）；配置 `dingtalk_app_secret` 时校验 `timestamp`/`sign`，验签与解析后立即返回 200 并后台异步分发到调度 Agent 或静默归入工单 |
+| `POST /webhooks/dingtalk/accounts/{account_id}` | 独立钉钉账号回调。用该账号密钥验签，规范化消息受理成功后返回 200，存储故障返回 503。 |
+| `POST /webhooks/feishu/accounts/{account_id}` | 飞书企业自建应用事件。验证明文 Verification Token 或加密签名，处理 URL 验证和 `im.message.receive_v1` 文本消息。 |
+| `GET/POST /webhooks/wecom/accounts/{account_id}` | 企业微信自建应用。校验签名与接收方身份，GET 返回解密后的挑战值，POST 受理加密 XML 中的应用单聊文本。 |
+| `GET/POST /projects/{id}/im/accounts` | 仅超管。列出或创建独立机器人。选择 `platform`（`dingtalk`、`feishu`、`wecom`）。钉钉支持 HTTP 与 Stream，飞书与企业微信使用 HTTP。飞书填写机器人 Open ID 以识别群内 @。钉钉可选 `pull_context` 和 `dws_group_ids`。这两个字段控制 dws 上下文拉取。平台密钥只写，响应返回是否已配置。 |
+| `PATCH /projects/{id}/im/accounts/{account_id}` | 仅超管。请求带 `revision`，版本冲突返回 409。类型、App ID 或 CorpID、所属项目固定。企业微信的 AgentId 也固定。密钥字段省略时保留。 |
+| `GET/DELETE /projects/{id}/im/accounts/{account_id}/debug` | 仅超管。查询或清空指定机器人近 200 条脱敏回调记录，覆盖钉钉、飞书、企业微信。各账号单独留存，进程重启后清空。GET 的 `dispatcher_model_blocked` 表示当前账号有消息在等待调度模型配置。 |
 | `GET /me` | 当前用户 |
 | `GET /users`、`POST /users` | 超管读取账号列表或创建本地账号，密码须 6 至 72 字节 |
 | `PUT /users/{id}`、`DELETE /users/{id}` | 超管编辑账号（姓名、角色、启停、钉钉 ID、重置密码）或删除账号；禁止自删/停用自己或最后一个管理员 |
 | `GET /projects`、`POST /projects` | 项目列表、创建（key 自动转大写） |
 | `GET /projects/{id}` | 项目详情，附 `resolved_models` |
-| `GET /projects/{id}/dingtalk/status` | 已登录。查看项目专属钉钉机器人（`dingtalk_bot`）或系统继承模式的运行态与 Stream 连接状态 |
-| `GET /projects/{id}/dingtalk/debug` | 已登录。本进程最近收到的该项目机器人 HTTP / Stream 消息，最多 200 条，含脱敏后的原始报文。`sessionWebhook`、token、secret 不回显。未启用项目专属机器人时，一并返回系统 Stream 上未能路由到任何项目的报文。重启后清空。不含 dws 轮询 |
-| `DELETE /projects/{id}/dingtalk/debug` | 已登录。清空该项目的调试记录；未启用专属机器人时同时清空未路由记录 |
 | `PUT /projects/{id}/profile` | 更新项目档案 `profile_md` |
-| `PUT /projects/{id}/agent-config` | **整体替换** `agent_config`；模型字段必须是系统已定义且类型匹配的档位名或留空，否则 400。`dingtalk_bot.app_secret`、通知 Webhook、外部源 `dsn` / `headers` 只写不回显，省略原字段时保留已有值；保存后即时热更新项目机器人与 Stream 连接 |
+| `PUT /projects/{id}/agent-config` | **整体替换** `agent_config`；模型字段必须是系统已定义且类型匹配的档位名或留空，否则 400。通知 Webhook、外部源 `dsn` / `headers` 只写不回显，省略原字段时保留已有值 |
 | `POST /projects/{id}/external-sources/test` | 仅超管。测试项目外部知识源（MCP / 只读 SQL / 钉钉文档）连通性，返回 `ok` 与耗时 |
 | `GET /projects/{id}/repos` | 已登录可读。列出项目配置的代码仓库（含 `has_secret`、`last_synced_at` 与脱敏后的 `last_sync_error`，不含 `secret`） |
 | `POST /projects/{id}/repos`、`PUT`、`DELETE /projects/{id}/repos/{repo_id}` | 仅管理员。新增、更新、删除项目代码仓库；更新时 `secret` 留空保留原值，传 `clear_secret=true` 清除 |
@@ -71,10 +73,12 @@
 | `GET /tickets/{id}/tech-assist/files` | 已登录即可。列出该工单 `tech_assist/` 下的普通文件，兼容旧文件名与 `file_<唯一ID>_原名`。不含目录、符号链接和其他非普通文件；目录不存在时 `items` 为空 |
 | `GET /tickets/{id}/tech-assist/file?name=` | 已登录即可。按单个文件名读取上述目录中的一个普通文件。txt、text、log、md、markdown、json、yaml、yml、csv、toml、ini、conf、cfg 以 `text/plain` 内联；png、jpeg、gif、webp 以内联光栅图返回。HTML、SVG 及其他类型仅以 `application/octet-stream` 附件下载，并设置 `X-Content-Type-Options: nosniff` 与 `Content-Security-Policy: sandbox`，避免活动内容同源内联。拒绝目录外路径、目录和符号链接。详情页文本预览最多读取前 256 KiB |
 | `POST /tickets/{id}/mark-fixed` | `{fixed_version, fix_ref, note_md, notify_reporter}`；`note_md` 会覆盖人工结论 |
-| `POST /tickets/{id}/relay-reply` | `{content}`；人工代发回复到原钉钉群会话（豁免 `OutboundGuard`）并写时间线 |
+| `POST /tickets/{id}/relay-reply` | 独立 Bot 工单携带 `client_request_id`，返回 202 与 `delivery_id`。平台确认后写入人工代发时间线。 |
+| `GET /tickets/{id}/im-deliveries` | 返回工单最近 20 条投递的类型及状态。 |
+| `GET /tickets/{id}/im-deliveries/{delivery_id}` | 查询该工单的代发状态，包括 `pending`、`sending`、`sent`、`cancelled`、`failed` 和 `unknown`。 |
 | `PUT /tickets/{id}/human-conclusion` | 写入非空人工结论。处理结果卡片优先显示人工结论 |
 | `GET /tickets/{id}/export` | 流式返回 zip（`ticket.json`、`README.md`、`timeline.jsonl`、`agent/`、`attachments/`） |
-| `GET /agent-runtime` | 已登录。按项目返回运行拓扑：钉钉 IM、Web 建单、调度 Agent、问答 Agent，以及未关闭工单上的工单 Agent、知识库迁移、知识整理和记忆反思。状态来自工单、最近一次运行记录和迁移任务。工单卡片另带该工单工单 Agent 的输入、输出和调用次数 |
+| `GET /agent-runtime` | 已登录。按项目返回运行拓扑，包含每个 IM 账号、Web 建单、调度 Agent、问答 Agent，以及未关闭工单上的工单 Agent、知识库迁移、知识整理和记忆反思。状态来自工单、最近一次运行记录和迁移任务。工单卡片另带该工单工单 Agent 的输入、输出和调用次数 |
 | `GET /live` | 已登录。SSE。工单、Agent 运行或知识库迁移写入提交后推送 `event: status`；模型调用写入后按运行节流推送 `kind=usage`。另推送 `event: flow` 表示实时消息交接。心跳 15 秒并复查会话 |
 | `GET /tickets/{id}/agent/runs` | 工单的 Agent 运行记录 |
 | `GET /tickets/{id}/model-usage` | 已登录。该工单工单 Agent 的模型用量（输入、输出、调用次数，按模型汇总）。调度 Agent 不计入。响应另含按北京时间聚合的 `days`、`weeks`、`months`，工单页不展示 |
@@ -86,17 +90,16 @@
 | `POST /system/models/test` | 仅超管。测试指定供应商与模型档位（含自定义 `params`）的连通性，返回耗时与结果 |
 | `GET`、`PUT /system/defaults` | 模型默认档位与沙箱镜像的简版读写 |
 | `POST /system/sandboxes/check` | `{image}` 可选；沙箱环境自检 |
-| `GET /system/dingtalk/status` | 仅超管。查看企业内部应用机器人接入模式（`http`/`stream`）、OpenAPI 兜底配置及 Stream 长连接实时状态 |
-| `GET /system/dws/status` | 仅超管。查看 `dws` CLI 安装与登录态以及进行中的设备流登录会话 |
-| `GET /system/dws/groups` | 仅超管。通过已登录的 `dws` CLI 读取助理账号已加入的钉钉群列表，供项目绑定 |
+| `GET /system/dws/status` | 仅超管。查看 `dws` CLI 安装与登录态以及进行中的设备码会话。凭证有效时省略已结束的失败和取消记录 |
+| `GET /system/dws/groups` | 仅超管。通过已登录的 `dws` CLI 分页查询助理账号已加入的钉钉群，供项目「dws 设置」筛选拉取群 |
 | `POST /system/dws/login/device` | 仅超管。启动 `dws auth login --device` 设备流登录，返回验证 URL 与设备码 |
-| `GET /system/dws/login/device` | 仅超管。轮询设备流登录状态与实时输出 |
+| `GET /system/dws/login/device` | 仅超管。轮询设备码登录状态。授权进行中返回设备码和链接，失败时返回面向管理员的状态说明及当前登录状态 |
 | `POST /system/dws/login/cancel` | 仅超管。取消进行中的 `dws` 设备流登录 |
 | `POST /system/dws/logout` | 仅超管。清除当前 `dws` 配置目录的钉钉登录态 |
 
 ## 4. 配置接口的语义
 
-- `PUT /system/config` 里 `sandbox / channel / harness / notify / retention` 是**整段替换**；`channel.dingtalk_app_secret` 只写不回显（留空保留原值，响应通过 `has_dingtalk_app_secret` 标识）；`llm` 是逐字段合并，provider 的 `api_key` 可写但不回显（留空保留原值，响应通过 `has_api_key` 表示是否已配置）。调用方必须回传完整段落。`server` 只接受 `public_base_url`：空字符串清空，省略该段则保留原值。地址须是 `http` 或 `https` 根地址，不能带账号、路径、参数或锚点，末尾斜杠会被去掉。管理台在「系统设置 → 基础设置」编辑。该地址用于钉钉回调、机器人消息和结论卡片中的工单链接，以及邮件和群通知里的处理链接。响应另有 `default_public_base_url`：配置为空时链接使用这个本机地址（`http://127.0.0.1` 加监听端口）。正式部署必须填写外部地址。
+- `PUT /system/config` 里 `sandbox / channel / harness / notify / retention` 是**整段替换**；`llm` 是逐字段合并，provider 的 `api_key` 可写但不回显（留空保留原值，响应通过 `has_api_key` 表示是否已配置）。调用方必须回传完整段落。 `channel.dingtalk_poll_interval_sec` 为所有项目共用的 dws 拉取间隔，范围 10–300 秒，默认 30 秒。`server` 只接受 `public_base_url`：空字符串清空，省略该段则保留原值。地址须是 `http` 或 `https` 根地址，不能带账号、路径、参数或锚点，末尾斜杠会被去掉。管理台在「系统设置 → 基础设置」编辑。该地址用于独立 IM 账号回调、机器人消息和结论卡片中的工单链接，以及邮件和群通知里的处理链接。响应另有 `default_public_base_url`：配置为空时链接使用这个本机地址（`http://127.0.0.1` 加监听端口）。正式部署必须填写外部地址。
 - `api_key`、`session_secret`、SMTP 密码与 LDAP 绑定密码永远不出现在响应里（`json:"-"`），`api_key_env` 可见。响应里的 `server` 只有 `public_base_url`。
 - `reset` 把 `server`、`database`、`storage` 之外的段落恢复为 `config.Default()`（默认仅预置对话大模型，其余多模态与向量能力默认留空）。`public_base_url` 属于 `server`，恢复默认时保留。
 - Embedding 允许在系统设置中修改或清空；若发生变更，接口返回 `embedding_changed: true` 与 `warnings` 提醒重建向量索引。
@@ -123,17 +126,17 @@ web/src/
 ├── types/domain.ts        # 与 Go 结构体一一对应的类型（snake_case）
 ├── App.tsx                # QueryClient、路由表、AuthGate（未登录显示 LoginPage）
 ├── layouts/               # AppLayout（顶栏加作用域栏的外壳）、ProjectScopeBar、TicketScopeBar、projectSections（项目分区的路径映射）、navigation（顶栏入口）、ProjectNav（顶栏的项目菜单）、recentProjects（最近选择的项目）
-├── components/            # PageHead、CommandPalette（⌘K 搜索）、CodeEditor（CodeMirror 6）、AccountsPanel、ProjectReposPanel、ProjectRuntimePanel、ProjectDingTalkGroupsCard、DingTalkMessageDebug、AgentExecutionRecords、TicketTimeline、kb/ProjectKBPanel、TicketBadges、LDAPSettingsButton
+├── components/            # PageHead、CommandPalette（⌘K 搜索）、CodeEditor（CodeMirror 6）、AccountsPanel、ProjectReposPanel、ProjectRuntimePanel、ProjectIMAccounts、IMAccountDebug、AgentExecutionRecords、TicketTimeline、kb/ProjectKBPanel、TicketBadges、LDAPSettingsButton
 └── pages/                 # Dashboard、TicketDetail、Projects、ProjectDetail、SystemSettings、Login
 ```
 
-路由：`/`、`/projects`、`/tickets/:id`、`/system`（`/agents`、`/tickets`、`/knowledge` 重定向至 `/projects`），以及项目分区 `/projects/:projectId/{section}`。对象分区是 `tickets`（工单）、`qa`（问答记录）、`runtime`（运行状态）、`knowledge`（知识库）、`repos`（代码仓库）；配置分区在 `settings/` 下，有 `dingtalk`、`profile`、`agents`、`memory`。`/projects/:projectId` 跳转到 `tickets`，旧的 `?tab=<分区键>` 链接跳转到对应路径，分区键不变。分区与路径的对应关系只在 `layouts/projectSections.ts` 定义，作用域栏、命令面板和页面都从那里取。一次只看当前项目。
+路由：`/`、`/projects`、`/tickets/:id`、`/system`（`/agents`、`/tickets`、`/knowledge` 重定向至 `/projects`），以及项目分区 `/projects/:projectId/{section}`。对象分区是 `tickets`（工单）、`qa`（问答记录）、`runtime`（运行状态）、`knowledge`（知识库）、`repos`（代码仓库）；配置分区在 `settings/` 下，有 `im`、`profile`、`agents`、`memory`。`/projects/:projectId` 跳转到 `tickets`，旧的 `?tab=<分区键>` 链接跳转到对应路径，分区键不变。分区与路径的对应关系只在 `layouts/projectSections.ts` 定义，作用域栏、命令面板和页面都从那里取。一次只看当前项目。
 
 约定：
 
 - 页面是具名导出的函数组件（`export function XxxPage`），没有默认导出，也没有状态管理库。
-- 外壳没有侧边栏。`AppLayout` 是一条顶栏（工作台、项目、系统设置，以及搜索、待协助角标和账号菜单），下面按路由挂一条作用域栏：项目内是返回、项目切换器、对象分区和「项目设置」入口，工单页是返回加所属项目的面包屑。设置分区（`settings/` 下四个）在页面内用左侧菜单切换，交互对齐系统设置的左置 Tabs；作用域栏的「项目设置」只负责进入第一个设置页。顶栏、作用域栏和页面内容共用 `.niuma-frame`，左右边缘对齐；两者整体吸顶。待协助角标与工作台共用 `['tickets', 'all']` 查询，随 `/live` 刷新。
-- 顶栏的「项目」是拆分按钮（`ProjectNav`）：悬停展开菜单，点文案进入默认项目；触屏设备（主指针不可悬停）不响应悬停，点文案进入默认项目、点箭头开合菜单。菜单直接列至多 5 个项目，最近打开的在前，其余按项目列表顺序补足，末尾是「全部项目」，点击进入项目列表。打开项目的任意页面就算一次选择，从项目列表、作用域栏切换器或这个菜单进入都算；列表按账号存在 `localStorage` 的 `niuma:recent-projects:<用户 ID>`，最新在前，所以项目列表返回之前和下次登录时就能显示上次的项目。文案就是点击后去的地方：项目内是当前项目，项目列表页和没选过项目时是「全部项目」，其它页面是最近一次打开的项目。项目被删除或改名后随项目列表校正。从项目内切换时保留当前分区。
+- 外壳没有侧边栏。`AppLayout` 是一条顶栏（工作台、项目、系统设置，以及搜索、待协助角标和账号菜单），下面按路由挂一条作用域栏：项目内是返回「全部项目」、对象分区和「项目设置」入口，工单页是返回加所属项目的面包屑。当前项目的名称和切换只在顶栏的「项目」入口，作用域栏不再重复。设置分区（`settings/` 下四个）在页面内用左侧菜单切换，交互对齐系统设置的左置 Tabs；作用域栏的「项目设置」只负责进入第一个设置页。顶栏、作用域栏和页面内容共用 `.niuma-frame`，左右边缘对齐；两者整体吸顶。待协助角标与工作台共用 `['tickets', 'all']` 查询，随 `/live` 刷新。
+- 顶栏的「项目」是拆分按钮（`ProjectNav`）：悬停展开菜单，点文案进入默认项目；触屏设备（主指针不可悬停）不响应悬停，点文案进入默认项目、点箭头开合菜单。菜单直接列至多 5 个项目，最近打开的在前，其余按项目列表顺序补足，末尾是「全部项目」，点击进入项目列表。列表和「全部项目」之间是搜索框：输入后按项目名称或 key（不分大小写）在全部项目里筛选，不限于最近打开的，结果替换上面的列表。列表是固定高度的窗口，行数取项目数与 5 的较小值，结果再多也只在窗口内滚动，输入框不会随结果数上下移动；结果比窗口少时窗口下方留白。↑↓ 在结果间移动，回车打开指向的结果（未指向时打开第一个），Esc 先清空搜索、再按一次关闭菜单。输入框有焦点时指针移开菜单也不关闭，失焦后仍按悬停处理。打开项目的任意页面就算一次选择，从项目列表或这个菜单进入都算；列表按账号存在 `localStorage` 的 `niuma:recent-projects:<用户 ID>`，最新在前，所以项目列表返回之前和下次登录时就能显示上次的项目。文案就是点击后去的地方：项目内是当前项目，项目列表页和没选过项目时是「全部项目」，其它页面是最近一次打开的项目。项目被删除或改名后随项目列表校正。从项目内切换时保留当前分区。
 - `overflow-x` 只能设在 `html` 上。设在 `body` 或 `#root` 上会让它们变成滚动容器，吸顶随之失效。
 - 项目页是一个组件按路由分区渲染。访问过的分区保持挂载、只隐藏，切换分区时未保存的表单和编辑器内容不会丢；「运行状态」例外，每次进入都重新挂载以重放入场动画。切换分区会回到页面顶部。
 - ⌘K / Ctrl K 打开命令面板（`CommandPalette`），可以跳转页面或项目，也可以按编号、标题搜索工单。顶栏的「搜索」和账号菜单里另有入口。
@@ -145,7 +148,7 @@ web/src/
 - 工单详情的「工单时间线」默认只显示事件类型、操作者、时间与可读摘要（`TicketTimeline`）；点击单条或「全部展开」才渲染结构化详情和原始 payload。
 - 界面文案中文，全局 `ConfigProvider locale={zhCN}`。
 - `web/` 没有 ESLint / Prettier 配置，质量门禁只有 `tsc -b`（`noUnusedLocals` 与 `noUnusedParameters` 开启，未使用的变量会让构建失败）。
-- 钉钉机器人回复和结论卡片打开 `/public/tickets/{id}/{signature}`。公开页只读，使用独立的响应式布局。持有链接即可查看，签名使用存储目录中的 `ticket-link.key`，部署时需持久化该目录，多实例需共用签名密钥。
+- IM 机器人回复和钉钉结论卡片打开 `/public/tickets/{id}/{signature}`。公开页只读，使用独立的响应式布局。持有链接即可查看，签名使用存储目录中的 `ticket-link.key`，部署时需持久化该目录，多实例需共用签名密钥。
 - 已登录页面通过 `GET /live` 在状态变化时刷新运行拓扑、工单列表和工单详情。打开「运行状态」时卡片淡入。所有运行中的 Agent 卡片高亮并显示流动边缘，记忆反思采用实际运行记录。光球由 `flow` 事件触发，从源卡片飞向目标卡片。未关闭工单保留卡片，以显示结束后的结果交接。系统设置为减少动态效果时停用这些动画。工单详情在最近一次运行进入 `running` 时另订阅该运行的步骤 SSE。
 - 登录页的演示账号文案只在 Vite 开发服务器渲染，并且 `GET /auth/login-options` 的 `dev_seed` 为 true。生产构建会把这段文案编译掉。
 

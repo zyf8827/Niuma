@@ -35,7 +35,7 @@ import { AgentExecutionRecords } from '../components/AgentExecutionRecords';
 import { CodeEditor } from '../components/CodeEditor';
 import { ModelUsagePanel } from '../components/ModelUsagePanel';
 import { TicketTimeline, attachmentDisplayName, formatTimelineTime, resolutionLabel } from '../components/TicketTimeline';
-import { HandlingModeTag, IssueKindTag, PriorityTag, TicketStatusTag, priorityLevel } from '../components/TicketBadges';
+import { HandlingModeTag, IssueKindTag, PriorityTag, TicketSourceTag, TicketStatusTag, priorityLevel } from '../components/TicketBadges';
 import { TicketCasePanels, postExplicitAction, submitExplicitTechAssist, submitSupplement, type TicketCaseView } from '../components/TicketCasePanels';
 import type { AgentEvent } from '../types/domain';
 
@@ -64,12 +64,30 @@ export function TicketDetailPage() {
   const [fixForm] = Form.useForm();
   const [relayModalOpen, setRelayModalOpen] = useState(false);
   const [relayForm] = Form.useForm();
+  const [relayRequest, setRelayRequest] = useState<{ id: string; content: string }>();
+  const [relayDelivery, setRelayDelivery] = useState<{ ticketId: string; deliveryId: string }>();
+  const delivery = useQuery({
+    queryKey: ['im-delivery', relayDelivery?.ticketId, relayDelivery?.deliveryId],
+    queryFn: () => api.getIMDelivery(relayDelivery!.ticketId, relayDelivery!.deliveryId),
+    enabled: Boolean(relayDelivery && relayDelivery.ticketId === id),
+    refetchInterval: (query) => {
+      const state = query.state.data?.state;
+      return !state || state === 'pending' || state === 'sending' ? 1000 : false;
+    },
+  });
 
   const { data: ticket } = useQuery({
     queryKey: ['ticket', id],
     queryFn: () => api.getTicket(id),
     enabled: !!id,
   });
+  const { data: imDeliveries } = useQuery({
+    queryKey: ['ticket-im-deliveries', id],
+    queryFn: () => api.listIMDeliveries(id),
+    enabled: Boolean(ticket?.source_account_id && (ticket.status === 'answered' || ticket.status === 'waiting_info')),
+    refetchInterval: 5000,
+  });
+  const customerDelivery = imDeliveries?.items.find((item) => item.kind === ticket?.status);
   const { data: timeline } = useQuery({
     queryKey: ['ticket-timeline', id],
     queryFn: () => api.listTicketTimeline(id),
@@ -132,6 +150,7 @@ export function TicketDetailPage() {
     qc.invalidateQueries({ queryKey: ['ticket-tech-assist-text', id] });
     qc.invalidateQueries({ queryKey: ['ticket-duplicates', id] });
     qc.invalidateQueries({ queryKey: ['ticket-assist-deliveries', id] });
+    qc.invalidateQueries({ queryKey: ['ticket-im-deliveries', id] });
     qc.invalidateQueries({ queryKey: ['tickets'] });
   };
 
@@ -203,15 +222,27 @@ export function TicketDetailPage() {
   });
 
   const relayMut = useMutation({
-    mutationFn: (content: string) => api.relayTicketReply(id, content),
-    onSuccess: () => {
-      message.success(ticket?.conversation_type === 'direct' ? '已代发到钉钉单聊' : '已代发到钉钉群');
+    mutationFn: (content: string) => {
+      const requestId = relayRequest?.content === content ? relayRequest.id : crypto.randomUUID();
+      setRelayRequest({ id: requestId, content });
+      return api.relayTicketReply(id, content, requestId);
+    },
+    onSuccess: (result) => {
+      setRelayRequest(undefined);
+      setRelayDelivery({ ticketId: id, deliveryId: result.delivery_id });
+      message.info('代发请求已受理');
       setRelayModalOpen(false);
       relayForm.resetFields();
       refreshAll();
     },
     onError: (e: Error) => message.error(e.message),
   });
+
+  useEffect(() => {
+    if (delivery.data?.state === 'sent') {
+      qc.invalidateQueries({ queryKey: ['ticket-timeline', id] });
+    }
+  }, [delivery.data?.state, id, qc]);
 
   if (!ticket) return <Card loading />;
 
@@ -224,16 +255,7 @@ export function TicketDetailPage() {
     setOutcomeDialog(mode);
   };
 
-  const sourceTag =
-    ticket.source_channel === 'dingtalk' || (!!ticket.conversation_id && ticket.source_channel !== 'web') ? (
-      ticket.conversation_type === 'direct' ? (
-        <Tag color="purple">钉钉单聊</Tag>
-      ) : (
-        <Tag color="blue">钉钉群聊</Tag>
-      )
-    ) : (
-      <Tag>Web</Tag>
-    );
+  const sourceTag = <TicketSourceTag source={ticket.source} />;
 
   const timelineItems = timeline?.items ?? [];
   const assistFilesItems = assistFileList?.items ?? [];
@@ -305,9 +327,9 @@ export function TicketDetailPage() {
                 标记已修复
               </Button>
             )}
-            {ticket.conversation_id && (
+            {ticket.source_account_id && (
               <Button icon={<SendOutlined />} onClick={() => setRelayModalOpen(true)}>
-                {ticket.conversation_type === 'direct' ? '代发回复到钉钉单聊' : '代发回复到钉钉群'}
+                {ticket.conversation_type === 'direct' ? '代发回复到单聊' : '代发回复到群聊'}
               </Button>
             )}
             {ticket.status !== 'closed' ? (
@@ -732,8 +754,30 @@ export function TicketDetailPage() {
         </Form>
       </Modal>
 
+      {(customerDelivery?.state === 'failed' || customerDelivery?.state === 'unknown') && (
+        <Alert
+          showIcon
+          type="warning"
+          message={customerDelivery.state === 'failed' ? '机器人消息发送失败' : '机器人消息发送结果未知'}
+          description="工单会保留。请核对机器人状态及原会话的消息记录。"
+        />
+      )}
+      {relayDelivery?.ticketId === id && (
+        <Alert
+          showIcon
+          type={delivery.data?.state === 'sent' ? 'success' : delivery.data?.state === 'failed' || delivery.data?.state === 'unknown' ? 'warning' : 'info'}
+          message={delivery.isError ? '无法读取代发状态' : {
+            pending: '代发等待发送',
+            sending: '代发发送中',
+            sent: '代发已发送',
+            failed: '代发失败',
+            unknown: '代发结果未知，请在原会话确认后再回复',
+            cancelled: '代发已取消',
+          }[delivery.data?.state ?? 'pending']}
+        />
+      )}
       <Modal
-        title={ticket.conversation_type === 'direct' ? '代发回复到钉钉单聊' : '代发回复到钉钉群'}
+        title={ticket.conversation_type === 'direct' ? '代发回复到单聊' : '代发回复到群聊'}
         open={relayModalOpen}
         onCancel={() => setRelayModalOpen(false)}
         onOk={() => relayForm.submit()}
@@ -743,7 +787,7 @@ export function TicketDetailPage() {
           <Form.Item
             name="content"
             label="回复内容"
-            rules={[{ required: true, message: ticket.conversation_type === 'direct' ? '请输入要代发给提问人单聊的内容' : '请输入要代发到钉钉群的内容' }]}
+            rules={[{ required: true, message: ticket.conversation_type === 'direct' ? '请输入要代发给提问人单聊的内容' : '请输入要代发到群聊的内容' }]}
           >
             <Input.TextArea
               rows={4}

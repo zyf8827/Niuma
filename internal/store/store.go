@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -23,11 +24,13 @@ type WriteResult struct {
 }
 
 type TicketFilter struct {
-	ProjectID    string
-	Status       domain.TicketStatus
-	HandlingMode domain.HandlingMode
-	IssueKind    domain.IssueKind
-	Query        string
+	ConversationID string
+	AccountID      string
+	ProjectID      string
+	Status         domain.TicketStatus
+	HandlingMode   domain.HandlingMode
+	IssueKind      domain.IssueKind
+	Query          string
 }
 
 // LLMUsageFilter narrows usage aggregation. The zero value covers every agent.
@@ -73,6 +76,21 @@ type Store interface {
 	GetProject(ctx context.Context, id string) (*domain.Project, error)
 	ListProjects(ctx context.Context) ([]*domain.Project, error)
 	UpdateProject(ctx context.Context, p *domain.Project) error
+
+	ListIMAccounts(ctx context.Context, projectID string) ([]domain.IMAccount, error)
+	SaveIMAccount(ctx context.Context, item *domain.IMAccount) error
+	ClaimIMGroup(ctx context.Context, projectID, conversationID, messageID, accountID string) (bool, error)
+	AcceptIMInbound(ctx context.Context, in domain.IMInbound) error
+	ListIMContext(ctx context.Context, session string, before time.Time, limit int, includeDws bool) ([]json.RawMessage, error)
+	ClaimIMInbound(ctx context.Context, now, until time.Time, token string) (domain.IMInbound, error)
+	HasBlockedIMInbound(ctx context.Context, accountID string) (bool, error)
+	FinishIMInbound(ctx context.Context, in domain.IMInbound) error
+	QueueIMDelivery(ctx context.Context, out domain.IMDelivery) (string, error)
+	RecordIMReply(ctx context.Context, in domain.IMInbound, out domain.IMDelivery) (string, error)
+	ClaimIMDelivery(ctx context.Context, now, until time.Time) (domain.IMDelivery, error)
+	GetIMDelivery(ctx context.Context, id string) (domain.IMDelivery, error)
+	ListTicketIMDeliveries(ctx context.Context, ticketID string) ([]domain.IMDelivery, error)
+	FinishIMDelivery(ctx context.Context, out domain.IMDelivery, event *domain.TicketEvent, msgID string) error
 
 	// Project Code Repositories
 	ListProjectRepos(ctx context.Context, projectID string) ([]*domain.ProjectRepo, error)
@@ -130,7 +148,7 @@ type Store interface {
 	CommitTicketWrite(ctx context.Context, t *domain.Ticket, key *domain.RequestKey, status int, events []*domain.TicketEvent, build func() ([]byte, error)) (WriteResult, error)
 
 	// Agent Runs & Events
-	FindQAFeedback(ctx context.Context, projectID, conversationID, senderID, quoteID string, since time.Time) (*domain.QARecord, error)
+	FindQAFeedback(ctx context.Context, projectID, conversationID, senderID, quoteID string, since time.Time, accountID, platform, conversationType string) (*domain.QARecord, error)
 	SaveQARecord(ctx context.Context, record domain.QARecord) error
 	ListQARecords(ctx context.Context, projectID string, limit, offset int) ([]domain.QARecord, error)
 

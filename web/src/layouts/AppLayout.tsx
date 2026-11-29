@@ -42,7 +42,8 @@ function TopNavItem({ to, icon, label }: { to: string; icon: ReactNode; label: s
 }
 
 // Shell without a sidebar: one top bar for global navigation, an optional scope
-// bar underneath naming the project or ticket in view, then the page itself.
+// bar underneath with the sections of the project in view or the ticket's
+// breadcrumb, then the page itself.
 export function AppLayout({ user, onLogout }: Props) {
   const location = useLocation();
   const navigate = useNavigate();

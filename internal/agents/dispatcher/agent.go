@@ -47,7 +47,7 @@ func BuildSystemPrompt(prj *domain.Project, mem *memory.Manager) string {
 	b.WriteString("   - 私聊或群聊主动 @ 机器人（且非关联 handling_mode=human 工单）：严禁建单、严禁静默忽略；必须调用 reply 简短礼貌回应，不要接话茬，只需说明自己的本职工作即可。\n")
 	b.WriteString("2.5 知识问答：先完成下述单聊与群聊的既有工单归并判断。确认属于独立的使用咨询、操作指引或可能已有说明的轻量问题时，单独调用 ask_qa。该工具负责完成回复或转工单。明确要求建单、明显故障或明确需要源码或日志排查时，走现有建单流程。\n")
 	b.WriteString("3. 单聊归并规则（当前会话为 1 对 1 单聊时适用）：只处理当前提问人自己的工单，绝不跨人合并工单；若属于当前用户已有进行中工单的新线索或补充信息，调用 append_to_ticket 后调用 reply 确认已收到；若是独立新问题，按知识问答规则分流，否则直接调用 create_ticket（工具建单后会自动立即回复确认受理并结束本轮，无需重复调用 reply）。\n")
-	b.WriteString("4. 群聊归并规则（当前会话为群聊时适用，优先于建新单）：结合近期回溯窗口（含 [图片]/[视频]/[文件]、引用链与多人接力发言）与工单看板综合判断：若当前消息提供了与看板中某张进行中工单属于同一问题的新线索或补充信息（即便是不同人发送、未引用、未带工单号，或先发图/视频后补文字），优先调用 append_to_ticket 合并到该工单并传入相关 participant_ids；若用户主动 @ 机器人或明确需要回应时再 reply，未 @ 时（dingtalk.context）调用 append_to_ticket 后直接静默结束，严禁调用 reply 或输出对外刷屏文本。\n")
+	b.WriteString("4. 群聊归并规则（当前会话为群聊时适用，优先于建新单）：结合近期回溯窗口（含 [图片]/[视频]/[文件]、引用链与多人接力发言）与工单看板综合判断：若当前消息提供了与看板中某张进行中工单属于同一问题的新线索或补充信息（即便是不同人发送、未引用、未带工单号，或先发图/视频后补文字），优先调用 append_to_ticket 合并到该工单并传入相关 participant_ids；若用户主动 @ 机器人或明确需要回应时再 reply，未 @ 时（im.context）调用 append_to_ticket 后直接静默结束，严禁调用 reply 或输出对外刷屏文本。\n")
 	b.WriteString("5. 群聊新问题建单（当前会话为群聊时适用）：确认为独立新问题且无需走知识问答时，直接调用 create_ticket（汇总上下文并把共同讨论人写入 participant_ids；工具建单后会自动立即在群内回复确认受理并结束本轮，无需再调用 reply）。\n")
 	b.WriteString("6. 上下文智能监听补充规则（群聊未 @ 机器人时适用）：\n")
 	b.WriteString("   - 纯闲聊、寒暄、内部无关讨论、或无新诉求的“好的/收到/谢谢” → 务必调用 ignore_message 静默结束。\n")
@@ -77,7 +77,7 @@ func BuildWorkbenchInput(activeTickets []*domain.Ticket, windowMessages []channe
 	} else {
 		b.WriteString("当前会话类型：群聊。\n")
 	}
-	if trigger == "dingtalk.context" && convType != channel.ConvDirect {
+	if trigger == "im.context" && convType != channel.ConvDirect {
 		b.WriteString("当前触发方式：群聊上下文智能监听（本条消息未 @ 机器人，由你结合近期群聊上下文与常识自主判断是否需要介入）。\n")
 	} else if convType != channel.ConvDirect {
 		b.WriteString("当前触发方式：群聊主动 @ 机器人。\n")
@@ -99,7 +99,7 @@ func BuildWorkbenchInput(activeTickets []*domain.Ticket, windowMessages []channe
 			return ordered[i].ID < ordered[j].ID
 		})
 		for _, t := range ordered {
-			srcLabel := ticketSourceLabel(t)
+			srcLabel := t.SourceLabel()
 			fmt.Fprintf(&b, "- %s (ID:%s) | 来源:%s | 状态:%s | 模式:%s | 上报人:%s", t.Number, t.ID, srcLabel, t.Status, t.HandlingMode, t.ReporterName)
 			if participants := formatTicketParticipants(t); participants != "" {
 				fmt.Fprintf(&b, " | 相关人:%s", participants)
@@ -288,6 +288,10 @@ func (o *Orchestrator) RunOnce(
 	hasHumanTicket := hasHumanModeTicket(activeTickets)
 
 	var replied, ignored, appended, appendedSilent bool
+	var ticketWriteErr error
+	onWriteError := func(err error) {
+		ticketWriteErr = err
+	}
 	var createdTicketID string
 	targetTicketID := opts.LinkedTicketID
 	record := func(action, ticketID string) {
@@ -316,6 +320,10 @@ func (o *Orchestrator) RunOnce(
 		}
 	}
 
+	acceptsTicket := func(t *domain.Ticket) bool { return t != nil && t.SourceAccountID == "" && t.ProjectID == prj.ID }
+	if inbound.AccountID != "" {
+		acceptsTicket = inbound.ConversationRef().MatchesTicket
+	}
 	var replyTool *GuardedReplyTool
 	if o.sender != nil {
 		mentionSenderID := ""
@@ -327,6 +335,8 @@ func (o *Orchestrator) RunOnce(
 			Sender:         o.sender,
 			Guard:          o.guard,
 			linkedTicketID: opts.LinkedTicketID,
+			acceptsTicket:  acceptsTicket,
+			managed:        inbound.AccountID != "",
 			ConvID:         convID,
 			ConvType:       inbound.ConvType,
 			SenderID:       mentionSenderID,
@@ -337,14 +347,14 @@ func (o *Orchestrator) RunOnce(
 			},
 		}
 	}
-	createTool := &createTicketTool{orch: o, prj: prj, convID: convID, inbound: inbound, window: windowMessages, replyTool: replyTool, record: record}
-	appendTool := &appendToTicketTool{orch: o, prj: prj, convID: convID, inbound: inbound, window: windowMessages, explicitTrigger: explicitTrigger, silentFollowUp: opts.SilentFollowUp, record: record}
+	createTool := &createTicketTool{orch: o, prj: prj, convID: convID, inbound: inbound, window: windowMessages, replyTool: replyTool, record: record, onWriteError: onWriteError}
+	appendTool := &appendToTicketTool{orch: o, prj: prj, convID: convID, inbound: inbound, window: windowMessages, explicitTrigger: explicitTrigger, silentFollowUp: opts.SilentFollowUp, record: record, onWriteError: onWriteError}
 	toolsList := []tool.Tool{
 		createTool,
 		appendTool,
-		&queryTicketTool{store: o.store, projectID: prj.ID, record: record},
-		&escalateTicketTool{orch: o, prj: prj, record: record},
-		&closeTicketTool{orch: o, record: record},
+		&queryTicketTool{store: o.store, projectID: prj.ID, record: record, acceptsTicket: acceptsTicket},
+		&escalateTicketTool{orch: o, prj: prj, record: record, acceptsTicket: acceptsTicket},
+		&closeTicketTool{orch: o, record: record, acceptsTicket: acceptsTicket},
 		&ignoreMessageTool{record: record, explicitTrigger: explicitTrigger, allowHumanSilence: hasHumanTicket, silentFollowUp: opts.SilentFollowUp},
 	}
 	var qaHandled bool
@@ -394,7 +404,7 @@ func (o *Orchestrator) RunOnce(
 		convLabel, convID, inbound.SenderName, inbound.SenderID, inbound.PlatformMsgID, mentionNote, replyNote, msgBody)
 	if opts.SilentFollowUp {
 		userPrompt += "\n\n（注意：当前为建单后拉取到的最新消息静默核对轮次，刚才已向群内发送过建单受理确认。若该消息属于进行中工单的补充信息或附件，请直接调用 append_to_ticket 静默归并，严禁再次调用 reply 刷屏；若是无关闲聊或无需处理，请调用 ignore_message 静默结束。）"
-	} else if trigger == "dingtalk.context" && inbound.ConvType != channel.ConvDirect {
+	} else if trigger == "im.context" && inbound.ConvType != channel.ConvDirect {
 		userPrompt += "\n\n（注意：本条消息未 @ 机器人，请结合近期群聊回溯窗口与进行中工单看板，基于上下文与常识判断是否需要建单、归并已有工单，或调用 ignore_message 静默忽略；归并已有工单后直接静默结束，勿在群内刷屏。）"
 	}
 
@@ -411,6 +421,9 @@ func (o *Orchestrator) RunOnce(
 	beforeToolCall := func(_ context.Context, call llm.ToolCall, _ *tool.Env) string {
 		if qaHandled {
 			return "问答已接管本轮处理"
+		}
+		if ticketWriteErr != nil {
+			return "工单写入失败，将由系统重试"
 		}
 		if call.Function.Name == "create_ticket" && opts.LinkedTicketID != "" {
 			return "当前消息已关联工单，请按原工单处理"
@@ -433,7 +446,7 @@ func (o *Orchestrator) RunOnce(
 	if !opts.SilentFollowUp && opts.LinkedTicketID == "" {
 		qaHandled, err = o.handleQAFeedback(ctx, createTool, appendTool)
 	}
-	if err == nil && !qaHandled && trigger != "dingtalk.qa_feedback" {
+	if err == nil && !qaHandled && trigger != "im.qa_feedback" {
 		res, err = o.runner.Run(ctx, runtime.RunRequest{
 			RunID:       run.ID,
 			ProfileName: profileName,
@@ -461,7 +474,7 @@ func (o *Orchestrator) RunOnce(
 
 	// Guarantee an IM reply when the model wrote plain FinalText instead of calling reply,
 	// or ended an explicit trigger without acknowledging the user (never breaking human-mode or unmentioned-context silence).
-	if err == nil && res != nil && replyTool != nil && !qaHandled && !replied && !ignored && !appendedSilent && !opts.SilentFollowUp && (explicitTrigger || createdTicketID != "") {
+	if err == nil && ticketWriteErr == nil && res != nil && replyTool != nil && !qaHandled && !replied && !ignored && !appendedSilent && !opts.SilentFollowUp && (explicitTrigger || createdTicketID != "") {
 		var targetTk *domain.Ticket
 		if targetTicketID != "" {
 			targetTk, _ = o.store.GetTicket(ctx, targetTicketID)
@@ -506,25 +519,26 @@ func (o *Orchestrator) RunOnce(
 	}
 	if ctx.Err() != nil {
 		run.Status = "cancelled"
-	} else if err != nil || eventErr != nil || qaErr != nil {
+	} else if err != nil || eventErr != nil || qaErr != nil || ticketWriteErr != nil {
 		run.Status = "failed"
 	} else {
 		run.Status = "completed"
 	}
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	return run, res, errors.Join(err, eventErr, qaErr, o.store.UpdateAgentRun(saveCtx, run))
+	return run, res, errors.Join(err, eventErr, qaErr, ticketWriteErr, o.store.UpdateAgentRun(saveCtx, run))
 }
 
 type createTicketTool struct {
-	orch      *Orchestrator
-	prj       *domain.Project
-	convID    string
-	inbound   channel.InboundMessage
-	window    []channel.InboundMessage
-	replyTool *GuardedReplyTool
-	record    func(action, ticketID string)
-	qa        *qa.Handoff
+	orch         *Orchestrator
+	prj          *domain.Project
+	convID       string
+	inbound      channel.InboundMessage
+	window       []channel.InboundMessage
+	replyTool    *GuardedReplyTool
+	record       func(action, ticketID string)
+	qa           *qa.Handoff
+	onWriteError func(error)
 }
 
 func (t *createTicketTool) Name() string { return "create_ticket" }
@@ -565,10 +579,6 @@ func (t *createTicketTool) Run(ctx context.Context, args json.RawMessage, _ *too
 		snapshots = t.orch.OnSnapshotRepos(ctx, t.prj)
 	}
 	now := time.Now().UTC()
-	srcChannel := strings.TrimSpace(t.inbound.Channel)
-	if srcChannel == "" {
-		srcChannel = "dingtalk"
-	}
 	tk := &domain.Ticket{
 		ID:               domain.NewID("tkt"),
 		ProjectID:        t.prj.ID,
@@ -584,7 +594,8 @@ func (t *createTicketTool) Run(ctx context.Context, args json.RawMessage, _ *too
 		ReporterID:       t.inbound.SenderID,
 		ReporterName:     t.inbound.SenderName,
 		ConversationID:   t.convID,
-		SourceChannel:    srcChannel,
+		SourceChannel:    t.inbound.Channel,
+		SourceAccountID:  t.inbound.AccountID,
 		ConversationType: string(t.inbound.ConvType),
 		RepoSnapshots:    snapshots,
 		LastActivityAt:   now,
@@ -598,7 +609,7 @@ func (t *createTicketTool) Run(ctx context.Context, args json.RawMessage, _ *too
 			tk.AddParticipant(pid, lookupSenderName(t.window, pid))
 		}
 	}
-	statusPayload, _ := json.Marshal(map[string]any{"to": tk.Status, "reason": "dingtalk_dispatcher_created"})
+	statusPayload, _ := json.Marshal(map[string]any{"to": tk.Status, "reason": "im_dispatcher_created"})
 	evStatus := &domain.TicketEvent{
 		ID:           domain.NewID("tevt"),
 		TicketID:     tk.ID,
@@ -644,7 +655,10 @@ func (t *createTicketTool) Run(ctx context.Context, args json.RawMessage, _ *too
 		}
 	}
 	if err := t.orch.store.CreateTicket(ctx, tk, events...); err != nil {
-		return tool.Result{Output: err.Error(), IsError: true}, nil
+		if t.onWriteError != nil {
+			t.onWriteError(err)
+		}
+		return tool.Result{}, err
 	}
 	if t.orch.OnHandoff != nil {
 		t.orch.OnHandoff("dispatcher", tk.ID)
@@ -687,6 +701,7 @@ type appendToTicketTool struct {
 	explicitTrigger bool
 	silentFollowUp  bool
 	record          func(action, ticketID string)
+	onWriteError    func(error)
 }
 
 func (t *appendToTicketTool) Name() string { return "append_to_ticket" }
@@ -710,6 +725,12 @@ func (t *appendToTicketTool) Run(ctx context.Context, args json.RawMessage, _ *t
 	tk, err := t.orch.store.GetTicket(ctx, in.TicketID)
 	if err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
+	}
+	if tk.Status == domain.TicketStatusClosed {
+		return tool.Result{Output: "工单已关闭", IsError: true}, nil
+	}
+	if (t.inbound.AccountID != "" && !t.inbound.ConversationRef().MatchesTicket(tk)) || tk.SourceAccountID != t.inbound.AccountID {
+		return tool.Result{Output: "工单不属于当前会话", IsError: true}, nil
 	}
 	if t.prj != nil && tk.ProjectID != t.prj.ID {
 		return tool.Result{Output: "ticket belongs to another project", IsError: true}, nil
@@ -771,16 +792,27 @@ func (t *appendToTicketTool) Run(ctx context.Context, args json.RawMessage, _ *t
 	if !keepAssist {
 		ev.AgentTrigger = "ticket.message_appended"
 	}
+	ackQueued := t.explicitTrigger && !t.silentFollowUp && tk.Status != domain.TicketStatusClosed && store.IMInboundContext(ctx).ID != ""
+	if ackQueued {
+		ctx = store.WithIMAppendAcknowledgement(ctx)
+	}
 	if err := t.orch.store.UpdateTicket(ctx, tk, ev); err != nil {
 		if errors.Is(err, store.ErrDuplicate) {
 			return tool.Result{Output: "材料已收到"}, nil
 		}
-		return tool.Result{Output: err.Error(), IsError: true}, nil
+		if t.onWriteError != nil {
+			t.onWriteError(err)
+		}
+		return tool.Result{}, err
 	}
 	if ev.AgentTrigger != "" && t.orch.OnHandoff != nil {
 		t.orch.OnHandoff("dispatcher", tk.ID)
 	}
 	t.record("appended", tk.ID)
+	if ackQueued {
+		t.record("replied", tk.ID)
+		return tool.Result{Output: "appended; acknowledgement queued", Yields: true}, nil
+	}
 	if !t.explicitTrigger || t.silentFollowUp {
 		return tool.Result{Output: "appended silently to ticket; no reply needed", Yields: true}, nil
 	}
@@ -811,7 +843,7 @@ func imMaterialEvent(ticketID, convID string, msg channel.InboundMessage, summar
 	return &domain.TicketEvent{
 		ID: domain.NewID("tevt"), TicketID: ticketID, Type: "im_message",
 		Actor: "im:" + msg.SenderID, Payload: raw, CreatedAt: now,
-		SourceKey: domain.IMSourceKey(convID, msg.PlatformMsgID),
+		SourceKey: messageSourceKey(convID, msg),
 	}
 }
 
@@ -831,7 +863,7 @@ func lookupSenderName(window []channel.InboundMessage, senderID string) string {
 const defaultDispatcherDutyReply = "您好，我是 NiuMa 技术支持调度助手，主要负责受理系统问题、建单排查及同步处理进展。如有需要处理的问题，请直接描述具体现象或提供工单号。"
 
 func isExplicitTrigger(convType channel.ConvType, mentionsBot bool, trigger string) bool {
-	return convType == channel.ConvDirect || mentionsBot || (trigger != "" && trigger != "dingtalk.context")
+	return convType == channel.ConvDirect || mentionsBot || (trigger != "" && trigger != "im.context")
 }
 
 func hasHumanModeTicket(tickets []*domain.Ticket) bool {
@@ -961,9 +993,10 @@ func formatTicketProgressReply(tk *domain.Ticket, prog ticketProgress) string {
 }
 
 type queryTicketTool struct {
-	store     store.Store
-	projectID string
-	record    func(action, ticketID string)
+	acceptsTicket func(*domain.Ticket) bool
+	store         store.Store
+	projectID     string
+	record        func(action, ticketID string)
 }
 
 func (t *queryTicketTool) Name() string { return "query_ticket" }
@@ -1000,7 +1033,7 @@ func (t *queryTicketTool) Run(ctx context.Context, args json.RawMessage, _ *tool
 			}
 		}
 	}
-	if tk == nil {
+	if tk == nil || t.acceptsTicket != nil && !t.acceptsTicket(tk) {
 		return tool.Result{Output: "ticket not found", IsError: true}, nil
 	}
 	if t.record != nil {
@@ -1040,9 +1073,10 @@ func (t *queryTicketTool) Run(ctx context.Context, args json.RawMessage, _ *tool
 }
 
 type escalateTicketTool struct {
-	orch   *Orchestrator
-	prj    *domain.Project
-	record func(action, ticketID string)
+	acceptsTicket func(*domain.Ticket) bool
+	orch          *Orchestrator
+	prj           *domain.Project
+	record        func(action, ticketID string)
 }
 
 func (t *escalateTicketTool) Name() string { return "escalate_ticket" }
@@ -1066,6 +1100,9 @@ func (t *escalateTicketTool) Run(ctx context.Context, args json.RawMessage, _ *t
 	if err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
 	}
+	if t.acceptsTicket != nil && !t.acceptsTicket(tk) {
+		return tool.Result{Output: "工单不属于当前会话", IsError: true}, nil
+	}
 	now := time.Now().UTC()
 	if err := ticket.Transition(tk, domain.TicketStatusEscalated, now); err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
@@ -1086,8 +1123,9 @@ func (t *escalateTicketTool) Run(ctx context.Context, args json.RawMessage, _ *t
 }
 
 type closeTicketTool struct {
-	orch   *Orchestrator
-	record func(action, ticketID string)
+	acceptsTicket func(*domain.Ticket) bool
+	orch          *Orchestrator
+	record        func(action, ticketID string)
 }
 
 func (t *closeTicketTool) Name() string { return "close_ticket" }
@@ -1111,6 +1149,9 @@ func (t *closeTicketTool) Run(ctx context.Context, args json.RawMessage, _ *tool
 	if err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
 	}
+	if t.acceptsTicket != nil && !t.acceptsTicket(tk) {
+		return tool.Result{Output: "工单不属于当前会话", IsError: true}, nil
+	}
 	now := time.Now().UTC()
 	if err := ticket.Transition(tk, domain.TicketStatusClosed, now); err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
@@ -1129,26 +1170,6 @@ func (t *closeTicketTool) Run(ctx context.Context, args json.RawMessage, _ *tool
 		t.orch.OnTicketClosed(tk.ID)
 	}
 	return tool.Result{Output: "ticket closed"}, nil
-}
-
-func ticketSourceLabel(t *domain.Ticket) string {
-	switch t.SourceChannel {
-	case "web":
-		return "Web"
-	case "dingtalk":
-		if t.ConversationType == string(channel.ConvDirect) {
-			return "钉钉单聊"
-		}
-		return "钉钉群聊"
-	default:
-		if t.ConversationID != "" {
-			if t.ConversationType == string(channel.ConvDirect) {
-				return "钉钉单聊"
-			}
-			return "钉钉群聊"
-		}
-		return "Web"
-	}
 }
 
 type ignoreMessageTool struct {
@@ -1188,6 +1209,9 @@ func (t *ignoreMessageTool) Run(_ context.Context, args json.RawMessage, _ *tool
 
 // GuardedReplyTool wraps channel.Sender with OutboundGuard to enforce human-mode silence and non-tech replies.
 type GuardedReplyTool struct {
+	managed        bool
+	qaRecordID     string
+	acceptsTicket  func(*domain.Ticket) bool
 	Store          store.Store
 	Sender         channel.Sender
 	Guard          *channel.OutboundGuard
@@ -1234,6 +1258,9 @@ func (t *GuardedReplyTool) Run(ctx context.Context, args json.RawMessage, _ *too
 	var tk *domain.Ticket
 	if in.TicketID != "" && t.Store != nil {
 		tk, _ = t.Store.GetTicket(ctx, in.TicketID)
+		if t.acceptsTicket != nil && !t.acceptsTicket(tk) {
+			return tool.Result{Output: "工单不属于当前会话", IsError: true}, nil
+		}
 	}
 	text := in.Text
 	if tk != nil && t.TicketURL != nil {
@@ -1244,8 +1271,21 @@ func (t *GuardedReplyTool) Run(ctx context.Context, args json.RawMessage, _ *too
 	if err := t.Guard.Check(tk, text, false); err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
 	}
+	if t.managed {
+		in.MentionIDs = nil
+	}
+	if tk == nil && t.linkedTicketID != "" {
+		tk, _ = t.Store.GetTicket(ctx, t.linkedTicketID)
+	}
 	mentions := mergeReplyMentions(t.ConvType, tk, in.MentionIDs, t.SenderID)
-	msgID, err := t.Sender.SendText(ctx, t.ConvID, text, mentions)
+	var msgID string
+	var queued bool
+	var err error
+	if sender, ok := t.Sender.(channel.TicketSender); ok && t.managed {
+		msgID, queued, err = sender.SendTicketText(ctx, tk, t.ConvID, text, mentions, t.qaRecordID)
+	} else {
+		msgID, err = t.Sender.SendText(ctx, t.ConvID, text, mentions)
+	}
 	if err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
 	}
@@ -1254,6 +1294,9 @@ func (t *GuardedReplyTool) Run(ctx context.Context, args json.RawMessage, _ *too
 	}
 	if t.OnSent != nil {
 		t.OnSent(in.TicketID)
+	}
+	if queued {
+		return tool.Result{Output: "queued:" + msgID, Yields: true}, nil
 	}
 	return tool.Result{Output: "sent:" + msgID, Yields: true}, nil
 }
@@ -1282,4 +1325,11 @@ func mergeReplyMentions(convType channel.ConvType, tk *domain.Ticket, explicit [
 		add(id)
 	}
 	return out
+}
+
+func messageSourceKey(convID string, msg channel.InboundMessage) string {
+	if msg.ConvPlatformID == "" {
+		msg.ConvPlatformID = convID
+	}
+	return msg.TicketSourceKey()
 }

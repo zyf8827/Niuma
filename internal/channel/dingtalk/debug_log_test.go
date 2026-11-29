@@ -21,32 +21,19 @@ func TestRedactCallbackRaw_MasksSessionWebhook(t *testing.T) {
 
 func TestDebugLog_NewestFirstDuplicateAndClear(t *testing.T) {
 	log := NewDebugLog(2)
-	log.Add("prj", DebugEntry{MsgID: "m1", Text: "a", Source: "http"})
-	log.Add("prj", DebugEntry{MsgID: "m1", Text: "a again", Source: "http"})
-	log.Add("prj", DebugEntry{MsgID: "m2", Text: "b", Source: "stream"})
-	log.Add("", DebugEntry{MsgID: "lost", Text: "unrouted", Source: "stream"})
+	log.Add("prj", DebugEntry{AccountID: "a", MsgID: "m1", Text: "a", Source: "http"})
+	log.Add("prj", DebugEntry{AccountID: "a", MsgID: "m1", Text: "a again", Source: "http"})
+	log.Add("prj", DebugEntry{AccountID: "a", MsgID: "m2", Text: "b", Source: "stream"})
+	log.Add("prj", DebugEntry{AccountID: "b", MsgID: "m1", Source: "stream"})
 
-	own := log.List("prj", false)
-	if len(own) != 2 || own[0].MsgID != "m2" || own[1].MsgID != "m1" || !own[1].Duplicate {
-		t.Fatalf("project ring: %+v", own)
+	own := log.ListAccount("prj", "a")
+	if len(own) != 2 || own[0].MsgID != "m2" || own[1].MsgID != "m1" || !own[1].Duplicate || own[0].Text != "b" {
+		t.Fatalf("account ring: %+v", own)
 	}
-	if own[0].Text != "b" {
-		t.Fatalf("oldest entry was kept: %+v", own)
-	}
-	withLost := log.List("prj", true)
-	if len(withLost) != 3 || withLost[0].MsgID != "lost" || !withLost[0].Unrouted {
-		t.Fatalf("unrouted merge: %+v", withLost)
-	}
-	if n := log.Clear("prj", false); n != 2 {
+	if n := log.ClearAccount("prj", "a"); n != 2 || len(log.ListAccount("prj", "a")) != 0 {
 		t.Fatalf("cleared %d", n)
 	}
-	if left := log.List("prj", true); len(left) != 1 || left[0].MsgID != "lost" {
-		t.Fatalf("unrouted should remain: %+v", left)
-	}
-	if n := log.Clear("prj", true); n != 1 {
-		t.Fatalf("cleared unrouted %d", n)
-	}
-	if left := log.List("prj", true); len(left) != 0 {
-		t.Fatalf("expected empty, got %+v", left)
+	if left := log.ListAccount("prj", "b"); len(left) != 1 || left[0].MsgID != "m1" || left[0].Duplicate {
+		t.Fatalf("second account should remain isolated: %+v", left)
 	}
 }

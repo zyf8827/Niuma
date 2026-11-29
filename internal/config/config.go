@@ -98,19 +98,26 @@ type SandboxConfig struct {
 }
 
 type ChannelConfig struct {
-	DingTalkBotMode             string `yaml:"dingtalk_bot_mode" json:"dingtalk_bot_mode"` // http | stream
-	DingTalkAppKey              string `yaml:"dingtalk_app_key" json:"dingtalk_app_key"`
-	DingTalkAppSecret           string `yaml:"dingtalk_app_secret" json:"-"`
-	HasDingTalkAppSecret        bool   `yaml:"-" json:"has_dingtalk_app_secret"`
-	DingTalkRobotCode           string `yaml:"dingtalk_robot_code" json:"dingtalk_robot_code"`
-	DingTalkOpenAPIBase         string `yaml:"dingtalk_openapi_base,omitempty" json:"-"`
-	DwsConfigDir                string `yaml:"dws_config_dir" json:"dws_config_dir"`
-	DingTalkPollIntervalSec     int    `yaml:"dingtalk_poll_interval_sec" json:"dingtalk_poll_interval_sec"`
-	MentionImmediatePullTimeout int    `yaml:"mention_immediate_pull_timeout_sec" json:"mention_immediate_pull_timeout_sec"`
-	MaxArchiveExtractMB         int    `yaml:"max_archive_extract_mb" json:"max_archive_extract_mb"`
-	MaxArchiveExtractFiles      int    `yaml:"max_archive_extract_files" json:"max_archive_extract_files"`
-	MaxArchiveCompressionRatio  int    `yaml:"max_archive_compression_ratio" json:"max_archive_compression_ratio"`
-	RepoFetchIntervalMinutes    int    `yaml:"repo_fetch_interval_minutes" json:"repo_fetch_interval_minutes"`
+	DingTalkOpenAPIBase        string `yaml:"dingtalk_openapi_base,omitempty" json:"-"`
+	DingTalkPollIntervalSec    int    `yaml:"dingtalk_poll_interval_sec" json:"dingtalk_poll_interval_sec"`
+	DwsConfigDir               string `yaml:"dws_config_dir" json:"dws_config_dir"`
+	MaxArchiveExtractMB        int    `yaml:"max_archive_extract_mb" json:"max_archive_extract_mb"`
+	MaxArchiveExtractFiles     int    `yaml:"max_archive_extract_files" json:"max_archive_extract_files"`
+	MaxArchiveCompressionRatio int    `yaml:"max_archive_compression_ratio" json:"max_archive_compression_ratio"`
+	RepoFetchIntervalMinutes   int    `yaml:"repo_fetch_interval_minutes" json:"repo_fetch_interval_minutes"`
+}
+
+const (
+	DwsPollIntervalDefault = 30
+	DwsPollIntervalMin     = 10
+	DwsPollIntervalMax     = 300
+)
+
+func (c ChannelConfig) DwsPollSeconds() int {
+	if c.DingTalkPollIntervalSec == 0 {
+		return DwsPollIntervalDefault
+	}
+	return min(max(c.DingTalkPollIntervalSec, DwsPollIntervalMin), DwsPollIntervalMax)
 }
 
 type HarnessConfig struct {
@@ -295,14 +302,12 @@ func Default() *Config {
 			MaxGlobalConcurrentAgents: 5,
 		},
 		Channel: ChannelConfig{
-			DingTalkBotMode:             "http",
-			DingTalkOpenAPIBase:         "https://api.dingtalk.com",
-			DingTalkPollIntervalSec:     30,
-			MentionImmediatePullTimeout: 3,
-			MaxArchiveExtractMB:         1024,
-			MaxArchiveExtractFiles:      5000,
-			MaxArchiveCompressionRatio:  100,
-			RepoFetchIntervalMinutes:    10,
+			DingTalkOpenAPIBase:        "https://api.dingtalk.com",
+			DingTalkPollIntervalSec:    DwsPollIntervalDefault,
+			MaxArchiveExtractMB:        1024,
+			MaxArchiveExtractFiles:     5000,
+			MaxArchiveCompressionRatio: 100,
+			RepoFetchIntervalMinutes:   10,
 		},
 		Harness: HarnessConfig{
 			CompactionTriggerRatio:     0.70,
@@ -386,28 +391,12 @@ func Load(path string) (*Config, error) {
 	if v := os.Getenv("NIUMA_DWS_CONFIG_DIR"); v != "" {
 		cfg.Channel.DwsConfigDir = v
 	}
-	if v := os.Getenv("NIUMA_DINGTALK_BOT_MODE"); v != "" {
-		cfg.Channel.DingTalkBotMode = v
-	}
-	if v := os.Getenv("NIUMA_DINGTALK_APP_KEY"); v != "" {
-		cfg.Channel.DingTalkAppKey = v
-	}
-	if v := os.Getenv("NIUMA_DINGTALK_APP_SECRET"); v != "" {
-		cfg.Channel.DingTalkAppSecret = v
-	}
-	if v := os.Getenv("NIUMA_DINGTALK_ROBOT_CODE"); v != "" {
-		cfg.Channel.DingTalkRobotCode = v
-	}
 	if v := os.Getenv("NIUMA_DINGTALK_OPENAPI_BASE"); v != "" {
 		cfg.Channel.DingTalkOpenAPIBase = v
-	}
-	if strings.TrimSpace(cfg.Channel.DingTalkBotMode) == "" {
-		cfg.Channel.DingTalkBotMode = "http"
 	}
 	if strings.TrimSpace(cfg.Channel.DingTalkOpenAPIBase) == "" {
 		cfg.Channel.DingTalkOpenAPIBase = "https://api.dingtalk.com"
 	}
-	cfg.Channel.HasDingTalkAppSecret = strings.TrimSpace(cfg.Channel.DingTalkAppSecret) != ""
 	for k, p := range cfg.LLM.Providers {
 		if p.APIKey == "" && p.APIKeyEnv != "" {
 			p.APIKey = os.Getenv(p.APIKeyEnv)

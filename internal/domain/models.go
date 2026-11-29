@@ -115,38 +115,6 @@ type ExternalSourceConfig struct {
 	SpaceID     string            `json:"space_id,omitempty"`
 }
 
-type DingTalkTriggerMode string
-
-const (
-	DingTalkTriggerModeMention DingTalkTriggerMode = "mention"
-	DingTalkTriggerModeContext DingTalkTriggerMode = "context"
-)
-
-type DingTalkGroupBinding struct {
-	ConversationID  string              `json:"conversation_id"`
-	Name            string              `json:"name"`
-	Enabled         bool                `json:"enabled"`
-	TriggerMode     DingTalkTriggerMode `json:"trigger_mode,omitempty"`
-	TriggerKeywords []string            `json:"trigger_keywords,omitempty"`
-}
-
-// EffectiveTriggerMode returns the configured trigger mode, defaulting to mention for backward compatibility.
-func (g DingTalkGroupBinding) EffectiveTriggerMode() DingTalkTriggerMode {
-	if g.TriggerMode == DingTalkTriggerModeContext {
-		return DingTalkTriggerModeContext
-	}
-	return DingTalkTriggerModeMention
-}
-
-type DingTalkBotConfig struct {
-	Enabled      bool   `json:"enabled"`
-	Mode         string `json:"mode"` // http | stream
-	AppKey       string `json:"app_key"`
-	AppSecret    string `json:"app_secret,omitempty"`
-	HasAppSecret bool   `json:"has_app_secret,omitempty"`
-	RobotCode    string `json:"robot_code,omitempty"`
-}
-
 type ProjectAgentConfig struct {
 	Models          ProjectModelConfig       `json:"models"`
 	Sandbox         ProjectSandboxConfig     `json:"sandbox"`
@@ -159,8 +127,6 @@ type ProjectAgentConfig struct {
 	Memory          AgentMemoryReflectConfig `json:"memory"`
 	NotifyPolicy    ProjectNotifyPolicy      `json:"notify_policy"`
 	ExternalSources []ExternalSourceConfig   `json:"external_sources,omitempty"`
-	DingTalkBot     *DingTalkBotConfig       `json:"dingtalk_bot,omitempty"`
-	DingTalkGroups  []DingTalkGroupBinding   `json:"dingtalk_groups,omitempty"`
 }
 
 // ProjectModelConfig supports per-role LLM override or inheritance (empty string = inherit).
@@ -185,20 +151,15 @@ type ProjectSandboxConfig struct {
 }
 
 type DispatcherConfig struct {
-	LookbackMinutes     int `json:"lookback_minutes"`
-	LookbackMaxMessages int `json:"lookback_max_messages"`
-	MaxStepsPerRun      int `json:"max_steps_per_run"`
-	MaxTokensPerRun     int `json:"max_tokens_per_run"`
-	MaxSecondsPerRun    int `json:"max_seconds_per_run"`
-	// DebounceSeconds is the quiet period before one dispatcher run. 0 runs immediately.
-	DebounceSeconds int `json:"debounce_seconds"`
-	// DebounceMaxSeconds caps how long a busy conversation waits before the run starts.
-	DebounceMaxSeconds int    `json:"debounce_max_seconds"`
-	ExtraPrompt        string `json:"extra_prompt,omitempty"`
+	LookbackMinutes     int    `json:"lookback_minutes"`
+	LookbackMaxMessages int    `json:"lookback_max_messages"`
+	MaxStepsPerRun      int    `json:"max_steps_per_run"`
+	MaxTokensPerRun     int    `json:"max_tokens_per_run"`
+	MaxSecondsPerRun    int    `json:"max_seconds_per_run"`
+	ExtraPrompt         string `json:"extra_prompt,omitempty"`
 }
 
 // Resolved fills unspecified dispatcher limits and clamps them to the admin UI range.
-// DebounceSeconds 0 stays 0 so a caller can turn coalescing off.
 func (c DispatcherConfig) Resolved() DispatcherConfig {
 	def := defaultDispatcherConfig()
 	if c.LookbackMinutes <= 0 {
@@ -231,21 +192,6 @@ func (c DispatcherConfig) Resolved() DispatcherConfig {
 	if c.MaxSecondsPerRun > 600 {
 		c.MaxSecondsPerRun = 600
 	}
-	if c.DebounceSeconds < 0 {
-		c.DebounceSeconds = 0
-	}
-	if c.DebounceSeconds > 120 {
-		c.DebounceSeconds = 120
-	}
-	if c.DebounceMaxSeconds < 0 {
-		c.DebounceMaxSeconds = 0
-	}
-	if c.DebounceMaxSeconds > 300 {
-		c.DebounceMaxSeconds = 300
-	}
-	if c.DebounceSeconds > 0 && c.DebounceMaxSeconds < c.DebounceSeconds {
-		c.DebounceMaxSeconds = c.DebounceSeconds
-	}
 	return c
 }
 
@@ -256,8 +202,6 @@ func defaultDispatcherConfig() DispatcherConfig {
 		MaxStepsPerRun:      16,
 		MaxTokensPerRun:     200000,
 		MaxSecondsPerRun:    180,
-		DebounceSeconds:     8,
-		DebounceMaxSeconds:  45,
 	}
 }
 
@@ -520,6 +464,7 @@ type Ticket struct {
 	ReporterName      string              `json:"reporter_name"`
 	Participants      []TicketParticipant `json:"participants,omitempty"`
 	ConversationID    string              `json:"conversation_id"`
+	SourceAccountID   string              `json:"source_account_id,omitempty"`
 	SourceChannel     string              `json:"source_channel,omitempty"`    // web | dingtalk
 	ConversationType  string              `json:"conversation_type,omitempty"` // "" | group | direct
 	AssigneeUserID    string              `json:"assignee_user_id,omitempty"`
@@ -531,13 +476,13 @@ type Ticket struct {
 	TechAssistPrompt  string              `json:"tech_assist_prompt,omitempty"`
 	ActiveAssistID    string              `json:"-"`
 	// InitialSymptom is consumed only by CreateTicket. It is not stored on the ticket row.
-	InitialSymptom    string              `json:"-"`
-	AnsweredAt        *time.Time          `json:"answered_at,omitempty"`
-	ClosedAt          *time.Time          `json:"closed_at,omitempty"`
-	ReopenedCount     int                 `json:"reopened_count"`
-	LastActivityAt    time.Time           `json:"last_activity_at"`
-	CreatedAt         time.Time           `json:"created_at"`
-	UpdatedAt         time.Time           `json:"updated_at"`
+	InitialSymptom string     `json:"-"`
+	AnsweredAt     *time.Time `json:"answered_at,omitempty"`
+	ClosedAt       *time.Time `json:"closed_at,omitempty"`
+	ReopenedCount  int        `json:"reopened_count"`
+	LastActivityAt time.Time  `json:"last_activity_at"`
+	CreatedAt      time.Time  `json:"created_at"`
+	UpdatedAt      time.Time  `json:"updated_at"`
 }
 
 // AddParticipant records a discussant on the ticket, deduplicated by platform ID.
@@ -636,6 +581,9 @@ type QARecord struct {
 	TokensOut         int       `json:"tokens_out"`
 	CreatedAt         time.Time `json:"created_at"`
 	ConversationID    string    `json:"-"`
+	SourceAccountID   string    `json:"-"`
+	SourceChannel     string    `json:"-"`
+	ConversationType  string    `json:"-"`
 	SenderID          string    `json:"-"`
 	QuestionMessageID string    `json:"-"`
 	AnswerMessageID   string    `json:"-"`

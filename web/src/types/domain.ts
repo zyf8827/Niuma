@@ -79,8 +79,6 @@ export interface ProjectAgentConfig {
     max_steps_per_run: number;
     max_tokens_per_run: number;
     max_seconds_per_run: number;
-    debounce_seconds: number;
-    debounce_max_seconds: number;
     extra_prompt?: string;
   };
   ticket_agent: {
@@ -130,8 +128,6 @@ export interface ProjectAgentConfig {
     notify_emails?: string;
   };
   external_sources?: ExternalSourceConfig[];
-  dingtalk_bot?: DingTalkBotConfig;
-  dingtalk_groups?: DingTalkGroupBinding[];
 }
 
 export interface TechAssistTarget {
@@ -146,23 +142,6 @@ export interface TechAssistTarget {
   has_sign_secret?: boolean;
   clear_webhook?: boolean;
   clear_sign_secret?: boolean;
-}
-
-export interface DingTalkGroupBinding {
-  conversation_id: string;
-  name: string;
-  enabled: boolean;
-  trigger_mode?: 'context' | 'mention';
-  trigger_keywords?: string[];
-}
-
-export interface DingTalkBotConfig {
-  enabled: boolean;
-  mode: 'http' | 'stream';
-  app_key: string;
-  app_secret?: string;
-  has_app_secret?: boolean;
-  robot_code?: string;
 }
 
 export interface DwsGroup {
@@ -252,14 +231,8 @@ export interface SystemConfigPayload {
     max_global_concurrent_agents: number;
   };
   channel: {
-    dingtalk_bot_mode?: 'http' | 'stream';
-    dingtalk_app_key?: string;
-    dingtalk_app_secret?: string;
-    has_dingtalk_app_secret?: boolean;
-    dingtalk_robot_code?: string;
     dws_config_dir?: string;
     dingtalk_poll_interval_sec: number;
-    mention_immediate_pull_timeout_sec: number;
     max_archive_extract_mb: number;
     max_archive_extract_files: number;
     max_archive_compression_ratio: number;
@@ -417,7 +390,9 @@ export interface Ticket {
   fixed_at?: string;
   fixed_by?: string;
   conversation_id?: string;
-  source_channel?: 'web' | 'dingtalk' | string;
+  source_account_id?: string;
+  source_channel?: 'web' | 'dingtalk' | 'feishu' | 'wecom' | string;
+  source?: TicketSource;
   conversation_type?: 'group' | 'direct' | '' | string;
   reporter_name: string;
   participants?: TicketParticipant[];
@@ -437,11 +412,20 @@ export interface TechAssistFile {
   preview: 'text' | 'image' | 'download';
 }
 
+export type IMPlatform = 'dingtalk' | 'feishu' | 'wecom';
+
+export interface TicketSource {
+  platform: string;
+  conversation_type?: string;
+  bot_name?: string;
+}
+
 export type PublicTicket = Pick<Ticket, 'number' | 'title' | 'status' | 'priority' | 'created_at' | 'updated_at' | 'fixed_version' | 'human_conclusion_md'> & {
   symptom_text?: string;
   latest_finding?: TicketFinding | string;
   milestones?: TicketMilestone[];
   user_advice?: string;
+  source: TicketSource;
   pending_questions?: string[];
   latest_reply?: { content: string; created_at: string };
 };
@@ -464,10 +448,11 @@ export type AgentRuntimeStatus =
   | 'silenced'
   | 'failed'
   | 'offline'
+  | 'disabled'
   | 'standby'
   | 'active';
 
-export type AgentRuntimeKind = 'dingtalk' | 'web' | 'dispatcher' | 'qa' | 'ticket' | 'curator' | 'memory_reflect' | 'kb_migrator';
+export type AgentRuntimeKind = 'im' | 'web' | 'dispatcher' | 'qa' | 'ticket' | 'curator' | 'memory_reflect' | 'kb_migrator';
 
 export type AgentRuntimeFactTone = 'default' | 'info' | 'success' | 'warning' | 'danger' | 'accent';
 
@@ -678,14 +663,20 @@ export interface DingTalkStreamStatus {
   reconnect_count?: number;
 }
 
-export interface DingTalkDebugEntry {
+export interface IMDelivery {
+  id: string;
+  kind: string;
+  state: 'pending' | 'sending' | 'sent' | 'failed' | 'unknown' | 'cancelled';
+}
+
+export interface IMDebugEntry {
+  account_id?: string;
   id: number;
   received_at: string;
   source: 'http' | 'stream' | string;
   ok: boolean;
   error?: string;
   duplicate?: boolean;
-  unrouted?: boolean;
   msg_id?: string;
   msg_type?: string;
   conversation_id?: string;
@@ -697,15 +688,6 @@ export interface DingTalkDebugEntry {
   mentions_bot: boolean;
   raw: string;
   raw_truncated?: boolean;
-}
-
-export interface DingTalkBotStatusResponse {
-  project_scoped?: boolean;
-  mode: 'http' | 'stream' | string;
-  app_key_configured: boolean;
-  secret_configured: boolean;
-  openapi_configured: boolean;
-  stream: DingTalkStreamStatus;
 }
 
 export interface DwsAuthStatus {
@@ -720,7 +702,6 @@ export interface DwsAuthStatus {
   user_name?: string;
   user_id?: string;
   message?: string;
-  hint?: string;
 }
 
 export interface DwsLoginSession {
@@ -728,7 +709,6 @@ export interface DwsLoginSession {
   status: 'starting' | 'waiting_user' | 'completed' | 'failed' | 'cancelled';
   verification_url?: string;
   user_code?: string;
-  output?: string;
   error?: string;
   started_at: string;
   ended_at?: string;
@@ -737,4 +717,23 @@ export interface DwsLoginSession {
 export interface DwsStatusResponse {
   status: DwsAuthStatus;
   login_session?: DwsLoginSession | null;
+}
+
+export interface IMAccount {
+  platform: IMPlatform;
+  id: string;
+  project_id: string;
+  name: string;
+  mode: 'http' | 'stream';
+  app_key: string;
+  robot_code?: string;
+  enabled: boolean;
+  dws_group_ids: string[];
+  revision: number;
+  has_app_secret: boolean;
+  has_callback_token: boolean;
+  has_callback_aes_key: boolean;
+  pull_context: boolean;
+  webhook_url: string;
+  online: boolean;
 }

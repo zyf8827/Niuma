@@ -437,26 +437,34 @@ func (p *PostgresStore) CreateTicket(ctx context.Context, t *domain.Ticket, even
 			reporter_id, reporter_name, participants, conversation_id, assignee_user_id,
 			ai_conclusion, human_conclusion_md, resolution, repo_snapshots, tech_assist_prompt,
 			answered_at, closed_at, reopened_count, last_activity_at, created_at, updated_at,
-			source_channel, conversation_type, active_assist_id
+			source_channel, conversation_type, active_assist_id, source_account_id
 		) VALUES (
 			$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,
 			$11,$12,$13,$14,$15,$16,
 			$17,$18,$19,$20,$21,
 			$22,$23,$24,$25,$26,
 			$27,$28,$29,$30,$31,$32,
-			$33,$34,$35
+			$33,$34,$35,$36
 		)`,
 		t.ID, t.ProjectID, t.Number, t.Title, t.Summary, string(t.Status), string(t.HandlingMode), t.Kind, t.Priority, t.Category,
 		string(t.IssueKind), t.AffectedVersion, t.FixedVersion, t.FixRef, t.FixedAt, t.FixedBy,
 		t.ReporterID, t.ReporterName, partRaw, t.ConversationID, t.AssigneeUserID,
 		concRaw, t.HumanConclusionMD, t.Resolution, snapRaw, t.TechAssistPrompt,
 		t.AnsweredAt, t.ClosedAt, t.ReopenedCount, t.LastActivityAt, t.CreatedAt, t.UpdatedAt,
-		t.SourceChannel, t.ConversationType, nullIfEmpty(t.ActiveAssistID))
+		t.SourceChannel, t.ConversationType, nullIfEmpty(t.ActiveAssistID), t.SourceAccountID)
 	if err != nil {
 		return mapWriteErr(err)
 	}
 	for _, ev := range events {
 		if err := insertEvent(ctx, tx, ev, true); err != nil {
+			return err
+		}
+	}
+	if err := recordIMEffect(ctx, tx, t.ID); err != nil {
+		return err
+	}
+	if ack := imAcknowledgement(ctx, t); ack.ID != "" {
+		if _, err := insertIMDelivery(ctx, tx, ack); err != nil {
 			return err
 		}
 	}
@@ -477,7 +485,7 @@ func (p *PostgresStore) GetTicket(ctx context.Context, id string) (*domain.Ticke
 			reporter_id, reporter_name, participants, conversation_id, assignee_user_id,
 			ai_conclusion, human_conclusion_md, resolution, repo_snapshots, tech_assist_prompt,
 			answered_at, closed_at, reopened_count, last_activity_at, created_at, updated_at, revision,
-			source_channel, conversation_type, COALESCE(active_assist_id, '')
+			source_channel, conversation_type, COALESCE(active_assist_id, ''), source_account_id
 		FROM tickets WHERE id=$1`, id))
 }
 
@@ -488,15 +496,17 @@ func (p *PostgresStore) ListTickets(ctx context.Context, f TicketFilter) ([]*dom
 			reporter_id, reporter_name, participants, conversation_id, assignee_user_id,
 			ai_conclusion, human_conclusion_md, resolution, repo_snapshots, tech_assist_prompt,
 			answered_at, closed_at, reopened_count, last_activity_at, created_at, updated_at, revision,
-			source_channel, conversation_type, COALESCE(active_assist_id, '')
+			source_channel, conversation_type, COALESCE(active_assist_id, ''), source_account_id
 		FROM tickets
 		WHERE ($1='' OR project_id=$1)
 		  AND ($2='' OR status=$2)
 		  AND ($3='' OR handling_mode=$3)
 		  AND ($4='' OR issue_kind=$4)
-		  AND ($5='' OR number ILIKE '%'||$5||'%' OR title ILIKE '%'||$5||'%' OR reporter_name ILIKE '%'||$5||'%')
+		  AND ($6='' OR conversation_id=$6)
+          AND ($7='' OR source_account_id=$7)
+          AND ($5='' OR number ILIKE '%'||$5||'%' OR title ILIKE '%'||$5||'%' OR reporter_name ILIKE '%'||$5||'%')
 		ORDER BY updated_at DESC`,
-		f.ProjectID, string(f.Status), string(f.HandlingMode), string(f.IssueKind), strings.TrimSpace(f.Query))
+		f.ProjectID, string(f.Status), string(f.HandlingMode), string(f.IssueKind), strings.TrimSpace(f.Query), f.ConversationID, f.AccountID)
 	if err != nil {
 		return nil, err
 	}
@@ -536,6 +546,24 @@ func (p *PostgresStore) updateTicketTx(ctx context.Context, tx pgx.Tx, t *domain
 	}
 	for _, ev := range events {
 		if err := insertEvent(ctx, tx, ev, false); err != nil {
+			return 0, err
+		}
+	}
+	if err := recordIMEffect(ctx, tx, t.ID); err != nil {
+		return 0, err
+	}
+	if t.HandlingMode == domain.HandlingModeHuman {
+		if err := cancelPendingIM(ctx, tx, t.ID); err != nil {
+			return 0, err
+		}
+	}
+	if out := imAppendAcknowledgement(ctx, t); out.ID != "" {
+		if _, err := insertIMDelivery(ctx, tx, out); err != nil {
+			return 0, err
+		}
+	}
+	if out := imStatusDelivery(t, domain.TicketStatus(previousStatus), events); out.ID != "" {
+		if _, err := insertIMDelivery(ctx, tx, out); err != nil {
 			return 0, err
 		}
 	}
@@ -599,7 +627,7 @@ func (p *PostgresStore) scanTicket(row pgx.Row) (*domain.Ticket, error) {
 		&t.ReporterID, &t.ReporterName, &partRaw, &t.ConversationID, &t.AssigneeUserID,
 		&concRaw, &t.HumanConclusionMD, &t.Resolution, &snapRaw, &t.TechAssistPrompt,
 		&t.AnsweredAt, &t.ClosedAt, &t.ReopenedCount, &t.LastActivityAt, &t.CreatedAt, &t.UpdatedAt, &t.Revision,
-		&t.SourceChannel, &t.ConversationType, &t.ActiveAssistID,
+		&t.SourceChannel, &t.ConversationType, &t.ActiveAssistID, &t.SourceAccountID,
 	); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound

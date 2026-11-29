@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -18,13 +18,13 @@ const (
 // DebugEntry is one bot callback kept for the in-process message debugger.
 // Raw is redacted: sessionWebhook and other credentials never leave the process.
 type DebugEntry struct {
+	AccountID         string    `json:"account_id,omitempty"`
 	ID                int64     `json:"id"`
 	ReceivedAt        time.Time `json:"received_at"`
 	Source            string    `json:"source"` // http | stream
 	OK                bool      `json:"ok"`
 	Error             string    `json:"error,omitempty"`
 	Duplicate         bool      `json:"duplicate,omitempty"`
-	Unrouted          bool      `json:"unrouted,omitempty"`
 	MsgID             string    `json:"msg_id,omitempty"`
 	MsgType           string    `json:"msg_type,omitempty"`
 	ConversationID    string    `json:"conversation_id,omitempty"`
@@ -39,11 +39,13 @@ type DebugEntry struct {
 }
 
 // DebugLog is a process-local ring of recent bot callbacks. It is not persisted.
+type debugBucket struct{ projectID, accountID string }
+
 type DebugLog struct {
 	mu      sync.Mutex
 	cap     int
 	next    int64
-	buckets map[string][]DebugEntry
+	buckets map[debugBucket][]DebugEntry
 }
 
 func NewDebugLog(capacity int) *DebugLog {
@@ -52,7 +54,7 @@ func NewDebugLog(capacity int) *DebugLog {
 	}
 	return &DebugLog{
 		cap:     capacity,
-		buckets: map[string][]DebugEntry{},
+		buckets: map[debugBucket][]DebugEntry{},
 	}
 }
 
@@ -61,64 +63,58 @@ func (l *DebugLog) Add(projectID string, e DebugEntry) {
 		return
 	}
 	projectID = strings.TrimSpace(projectID)
-	if projectID == "" {
-		e.Unrouted = true
+	if projectID == "" || e.AccountID == "" {
+		return
 	}
 	if e.ReceivedAt.IsZero() {
 		e.ReceivedAt = time.Now().UTC()
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	key := debugBucket{projectID, e.AccountID}
 	l.next++
 	e.ID = l.next
 	if e.MsgID != "" {
-		for _, prev := range l.buckets[projectID] {
-			if prev.MsgID == e.MsgID {
+		for _, prev := range l.buckets[key] {
+			if prev.MsgID == e.MsgID && prev.AccountID == e.AccountID && prev.ConversationID == e.ConversationID {
 				e.Duplicate = true
 				break
 			}
 		}
 	}
-	bucket := append(l.buckets[projectID], e)
+	bucket := append(l.buckets[key], e)
 	if len(bucket) > l.cap {
 		bucket = append([]DebugEntry(nil), bucket[len(bucket)-l.cap:]...)
 	}
-	l.buckets[projectID] = bucket
+	l.buckets[key] = bucket
 }
 
-// List returns newest first. includeUnrouted also returns callbacks the system
-// stream could not attach to a project.
-func (l *DebugLog) List(projectID string, includeUnrouted bool) []DebugEntry {
-	if l == nil {
-		return []DebugEntry{}
-	}
-	projectID = strings.TrimSpace(projectID)
+func (l *DebugLog) ListAccount(projectID, accountID string) []DebugEntry {
+	items := []DebugEntry{}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	items := append([]DebugEntry(nil), l.buckets[projectID]...)
-	if includeUnrouted && projectID != "" {
-		items = append(items, l.buckets[""]...)
-	}
-	sort.Slice(items, func(i, j int) bool { return items[i].ID > items[j].ID })
-	if items == nil {
-		return []DebugEntry{}
-	}
+	items = append(items, l.buckets[debugBucket{projectID, accountID}]...)
+	slices.Reverse(items)
 	return items
 }
 
-func (l *DebugLog) Clear(projectID string, includeUnrouted bool) int {
-	if l == nil {
-		return 0
-	}
-	projectID = strings.TrimSpace(projectID)
+func (l *DebugLog) LastAccountCallback(projectID, accountID string) *time.Time {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	n := len(l.buckets[projectID])
-	delete(l.buckets, projectID)
-	if includeUnrouted && projectID != "" {
-		n += len(l.buckets[""])
-		delete(l.buckets, "")
+	items := l.buckets[debugBucket{projectID, accountID}]
+	if len(items) == 0 {
+		return nil
 	}
+	latest := items[len(items)-1].ReceivedAt
+	return &latest
+}
+
+func (l *DebugLog) ClearAccount(projectID, accountID string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	key := debugBucket{projectID, accountID}
+	n := len(l.buckets[key])
+	delete(l.buckets, key)
 	return n
 }
 
@@ -133,7 +129,7 @@ func sensitiveDebugKey(k string) bool {
 	switch n {
 	case "sessionwebhook", "accesstoken", "refreshtoken", "appsecret", "clientsecret",
 		"secret", "token", "password", "passwd", "authorization", "decodekey",
-		"encodingaeskey", "apikey", "ticket":
+		"encodingaeskey", "apikey", "ticket", "downloadcode":
 		return true
 	default:
 		return false

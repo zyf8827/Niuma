@@ -83,6 +83,7 @@ type publicTicketReply struct {
 }
 
 type publicTicket struct {
+	Source            ticketSource        `json:"source"`
 	Number            string              `json:"number"`
 	Title             string              `json:"title"`
 	Status            domain.TicketStatus `json:"status"`
@@ -134,7 +135,7 @@ func (s *Server) handlePublicTicket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	view := publicTicket{
-		Number: tk.Number, Title: tk.Title, Status: tk.Status, Priority: tk.Priority,
+		Source: s.ticketSource(r.Context(), tk), Number: tk.Number, Title: tk.Title, Status: tk.Status, Priority: tk.Priority,
 		CreatedAt: tk.CreatedAt, UpdatedAt: tk.UpdatedAt, FixedVersion: tk.FixedVersion,
 		HumanConclusionMD: strings.TrimSpace(tk.HumanConclusionMD),
 		Milestones:        []ticket.Milestone{},
@@ -151,7 +152,7 @@ func (s *Server) handlePublicTicket(w http.ResponseWriter, r *http.Request) {
 			view.UserAdvice = strings.TrimSpace(tk.AIConclusion.UserAdvice)
 		}
 	case domain.TicketStatusWaitingInfo:
-		for _, question := range latestWaitingInfoQuestions(events) {
+		for _, question := range waitingInfoQuestions(domain.IMStatusEvent(tk.Status, events)) {
 			if guard.Check(nil, question, false) == nil {
 				view.PendingQuestions = append(view.PendingQuestions, question)
 			}

@@ -188,13 +188,13 @@ func updateTicketRow(ctx context.Context, tx pgx.Tx, t *domain.Ticket) (int64, e
 			assignee_user_id=$14, ai_conclusion=$15, human_conclusion_md=$16, resolution=$17,
 			repo_snapshots=$18, tech_assist_prompt=$19, answered_at=$20, closed_at=$21,
 			reopened_count=$22, last_activity_at=$23, updated_at=$24, participants=$25,
-			active_assist_id=$26, revision=revision+1
+			active_assist_id=$26, source_account_id=$28, source_channel=$29, conversation_type=$30, revision=revision+1
 		WHERE id=$1 AND revision=$27 RETURNING revision`,
 		t.ID, t.Title, t.Summary, string(t.Status), string(t.HandlingMode), t.Priority, t.Category,
 		string(t.IssueKind), t.AffectedVersion, t.FixedVersion, t.FixRef, t.FixedAt, t.FixedBy,
 		t.AssigneeUserID, concRaw, t.HumanConclusionMD, t.Resolution,
 		snapRaw, t.TechAssistPrompt, t.AnsweredAt, t.ClosedAt,
-		t.ReopenedCount, t.LastActivityAt, t.UpdatedAt, partRaw, nullIfEmpty(t.ActiveAssistID), t.Revision).Scan(&revision)
+		t.ReopenedCount, t.LastActivityAt, t.UpdatedAt, partRaw, nullIfEmpty(t.ActiveAssistID), t.Revision, t.SourceAccountID, t.SourceChannel, t.ConversationType).Scan(&revision)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, ErrConflict
 	}

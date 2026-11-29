@@ -274,8 +274,6 @@ export function SystemSettingsPage() {
           ...(data?.channel ?? {}),
           ...(v.channel ?? {}),
         };
-        delete ch.dingtalk_app_secret;
-        delete ch.has_dingtalk_app_secret;
         return ch;
       })(),
       harness: v.harness,
@@ -310,7 +308,6 @@ export function SystemSettingsPage() {
       }
       qc.invalidateQueries({ queryKey: ['system-config'] });
       qc.invalidateQueries({ queryKey: ['system-defaults'] });
-      qc.invalidateQueries({ queryKey: ['dingtalk-status'] });
     },
     onError: (e: Error) => message.error(e.message),
   });
@@ -340,7 +337,6 @@ export function SystemSettingsPage() {
       message.success('已恢复默认配置');
       qc.invalidateQueries({ queryKey: ['system-config'] });
       qc.invalidateQueries({ queryKey: ['system-defaults'] });
-      qc.invalidateQueries({ queryKey: ['dingtalk-status'] });
     },
     onError: (e: Error) => message.error(e.message),
   });
@@ -537,7 +533,7 @@ export function SystemSettingsPage() {
                   <Form.Item
                     name={['server', 'public_base_url']}
                     label="对外地址"
-                    extra={`不填时使用本机地址（当前为 ${data?.server?.default_public_base_url || 'http://127.0.0.1:18487'}）。正式部署必须填写外部能访问的根地址，例如 https://niuma.example.com。不要带路径。用于钉钉回调、机器人消息和通知里的工单链接。保存后持久化，重启后优先于配置文件和环境变量 NIUMA_PUBLIC_BASE_URL。`}
+                    extra={`不填时使用本机地址（当前为 ${data?.server?.default_public_base_url || 'http://127.0.0.1:18487'}）。正式部署必须填写外部能访问的根地址，例如 https://niuma.example.com。不要带路径。用于 IM 回调、机器人消息和通知里的工单链接。保存后持久化，重启后优先于配置文件和环境变量 NIUMA_PUBLIC_BASE_URL。`}
                     rules={[
                       {
                         validator: async (_, value: string) => {
@@ -1030,16 +1026,6 @@ export function SystemSettingsPage() {
                   </Typography.Title>
                   <Row gutter={16}>
                   <Col xs={24} sm={12} md={8}>
-                    <Form.Item name={['channel', 'dingtalk_poll_interval_sec']} label="钉钉群轮询间隔 (秒)">
-                      <InputNumber min={10} max={300} style={{ width: '100%' }} />
-                    </Form.Item>
-                  </Col>
-                  <Col xs={24} sm={12} md={8}>
-                    <Form.Item name={['channel', 'mention_immediate_pull_timeout_sec']} label="@ 触发拉取超时 (秒)">
-                      <InputNumber min={1} max={10} style={{ width: '100%' }} />
-                    </Form.Item>
-                  </Col>
-                  <Col xs={24} sm={12} md={8}>
                     <Form.Item name={['channel', 'repo_fetch_interval_minutes']} label="代码库同步间隔 (分钟)">
                       <InputNumber min={1} max={120} style={{ width: '100%' }} />
                     </Form.Item>
@@ -1059,11 +1045,21 @@ export function SystemSettingsPage() {
                       <InputNumber min={10} max={500} style={{ width: '100%' }} />
                     </Form.Item>
                   </Col>
+                  <Col xs={24} md={12}>
+                    <Form.Item
+                      name={['channel', 'dingtalk_poll_interval_sec']}
+                      label="dws 全局拉取间隔（秒）"
+                      extra="所有项目启用的钉钉群统一轮询。每轮结束后等待此间隔。"
+                      rules={[{ required: true, type: 'integer', min: 10, max: 300, message: '请输入 10 到 300 秒的整数' }]}
+                    >
+                      <InputNumber min={10} max={300} precision={0} style={{ width: '100%' }} />
+                    </Form.Item>
+                  </Col>
                   <Col span={24}>
                     <Form.Item
                       name={['channel', 'dws_config_dir']}
                       label="dws 助理账号配置目录"
-                      extra="留空默认使用 <data_dir>/dws；也可通过环境变量 NIUMA_DWS_CONFIG_DIR 指定。Web 保存后以保存值为准，环境变量仅在此前未通过 Web 保存时生效。"
+                      extra="默认为 <data_dir>/dws。凭证使用钉钉 CLI 的凭证库，需由具有写入权限的后端进程完成授权。"
                     >
                       <Input placeholder="./data/dws" allowClear />
                     </Form.Item>

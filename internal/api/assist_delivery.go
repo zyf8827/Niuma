@@ -12,6 +12,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"niuma/internal/channel/dingtalk"
 	"niuma/internal/config"
 	"niuma/internal/domain"
 	"niuma/internal/notify"
@@ -295,7 +296,25 @@ func (s *Server) sendAssistTarget(ctx context.Context, notifier *notify.Service,
 	if target.UserID != "" {
 		out.UserIDs = []string{target.UserID}
 	}
-	client := s.dingtalkOpenAPIClientForProject(prj)
+	var client *dingtalk.OpenAPIClient
+	if target.Type == string(notify.TargetDingTalkUser) {
+		accounts, err := s.store.ListIMAccounts(ctx, prj.ID)
+		if err != nil {
+			return "temporary_failure", "storage_unavailable"
+		}
+		var accountID string
+		for _, account := range accounts {
+			if account.Enabled && account.Platform == domain.IMDingTalk {
+				if accountID != "" {
+					return "failed", "ambiguous_dingtalk_account"
+				}
+				accountID = account.ID
+			}
+		}
+		s.dingtalk.mu.Lock()
+		client = s.dingtalk.projectOpenAPI[accountID]
+		s.dingtalk.mu.Unlock()
+	}
 	var direct func(context.Context, string, string, string) error
 	if client != nil && client.Configured() {
 		direct = func(ctx context.Context, id, title, markdown string) error {

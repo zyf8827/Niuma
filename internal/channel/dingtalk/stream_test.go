@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -116,6 +117,7 @@ func TestStreamClient_PingCallbackAckAndReconnect(t *testing.T) {
 	var debugN atomic.Int32
 
 	doneCh := make(chan struct{})
+	ackReceived := make(chan struct{}, 1)
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -167,6 +169,7 @@ func TestStreamClient_PingCallbackAckAndReconnect(t *testing.T) {
 				mu.Lock()
 				acks = append(acks, ackObj)
 				mu.Unlock()
+				ackReceived <- struct{}{}
 			}
 			<-doneCh
 		default:
@@ -192,14 +195,16 @@ func TestStreamClient_PingCallbackAckAndReconnect(t *testing.T) {
 			debugRaw = append([]byte(nil), raw...)
 			mu.Unlock()
 		},
-	}, func(_ context.Context, p ParsedCallback) {
-		mu.Lock()
-		received = append(received, p)
-		mu.Unlock()
-		select {
-		case gotMsg <- struct{}{}:
-		default:
-		}
+		Accept: func(_ context.Context, p ParsedCallback) error {
+			mu.Lock()
+			received = append(received, p)
+			mu.Unlock()
+			select {
+			case gotMsg <- struct{}{}:
+			default:
+			}
+			return nil
+		},
 	})
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -216,6 +221,12 @@ func TestStreamClient_PingCallbackAckAndReconnect(t *testing.T) {
 		t.Fatal("timed out waiting for stream callback message")
 	}
 
+	select {
+	case <-ackReceived:
+	case <-time.After(5 * time.Second):
+		close(doneCh)
+		t.Fatal("timed out waiting for the platform to read the callback ACK")
+	}
 	close(doneCh)
 	cancel()
 	<-runDone
@@ -297,13 +308,15 @@ func TestStreamClient_AutoReconnectOnAbruptDrop(t *testing.T) {
 		ReadTimeout:    2 * time.Second,
 		InitialBackoff: 20 * time.Millisecond,
 		MaxBackoff:     100 * time.Millisecond,
-	}, func(_ context.Context, _ ParsedCallback) {
-		if received.Add(1) >= 2 {
-			select {
-			case gotSecond <- struct{}{}:
-			default:
+		Accept: func(_ context.Context, _ ParsedCallback) error {
+			if received.Add(1) >= 2 {
+				select {
+				case gotSecond <- struct{}{}:
+				default:
+				}
 			}
-		}
+			return nil
+		},
 	})
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -392,11 +405,13 @@ func TestStreamClient_DetectsZombieConnectionAndReconnects(t *testing.T) {
 		ReadTimeout:    100 * time.Millisecond,
 		InitialBackoff: 20 * time.Millisecond,
 		MaxBackoff:     100 * time.Millisecond,
-	}, func(_ context.Context, _ ParsedCallback) {
-		select {
-		case gotMsg <- struct{}{}:
-		default:
-		}
+		Accept: func(_ context.Context, _ ParsedCallback) error {
+			select {
+			case gotMsg <- struct{}{}:
+			default:
+			}
+			return nil
+		},
 	})
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -424,5 +439,69 @@ func TestStreamClient_DetectsZombieConnectionAndReconnects(t *testing.T) {
 	}
 	if openCount.Load() < 2 || st.ReconnectCount < 1 {
 		t.Fatalf("expected reconnect after zombie timeout, openCount=%d reconnects=%d", openCount.Load(), st.ReconnectCount)
+	}
+}
+
+func TestStreamClient_AcknowledgesOnlyAcceptedCallback(t *testing.T) {
+	var attempts atomic.Int32
+	ackCode := make(chan float64, 2)
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1.0/gateway/connections/open" {
+			_ = json.NewEncoder(w).Encode(map[string]string{"endpoint": "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws", "ticket": "ticket"})
+			return
+		}
+		conn, brw, err := acceptWebSocket(w, r)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+		frame := []byte(`{"type":"CALLBACK","headers":{"messageId":"m","topic":"/v1.0/im/bot/messages/get"},"data":{"msgId":"m","conversationId":"g","msgtype":"text","text":{"content":"hello"}}}`)
+		if err := serverWriteWSText(conn, frame); err != nil {
+			return
+		}
+		_, raw, err := serverReadMaskedWSFrame(brw.Reader)
+		if err != nil {
+			ackCode <- 0
+			return
+		}
+		var ack struct {
+			Code float64 `json:"code"`
+		}
+		_ = json.Unmarshal(raw, &ack)
+		ackCode <- ack.Code
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	client := NewStreamClient(StreamConfig{BaseURL: srv.URL, AppKey: "app", AppSecret: "secret", InitialBackoff: 10 * time.Millisecond,
+		Accept: func(_ context.Context, p ParsedCallback) error {
+			if p.Message.PlatformMsgID != "m" {
+				t.Errorf("unexpected callback: %q", p.Message.PlatformMsgID)
+			}
+			if attempts.Add(1) == 1 {
+				return errors.New("cannot persist")
+			}
+			return nil
+		}})
+	done := make(chan struct{})
+	go func() { defer close(done); client.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+	select {
+	case code := <-ackCode:
+		if code != 0 {
+			t.Fatalf("callback rejected by store was acknowledged with %v", code)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	select {
+	case code := <-ackCode:
+		if code != 200 {
+			t.Fatalf("accepted callback ack = %v", code)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
 	}
 }

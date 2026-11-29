@@ -1,5 +1,5 @@
 -- NiuMa PostgreSQL + pgvector schema.
--- One baseline: later ALTERs are folded into the CREATE statements below.
+-- Initial schema for the first NiuMa release.
 -- Fresh databases run this file once. Do not put BEGIN/COMMIT in this file.
 
 CREATE EXTENSION IF NOT EXISTS vector;
@@ -48,7 +48,7 @@ COMMENT ON COLUMN projects.key IS '项目代号，全局唯一；数据目录中
 COMMENT ON COLUMN projects.name IS '项目名称';
 COMMENT ON COLUMN projects.description IS '项目说明';
 COMMENT ON COLUMN projects.profile_md IS '给 Agent 阅读的项目画像 Markdown';
-COMMENT ON COLUMN projects.agent_config IS '项目 Agent 配置 JSON：模型档位、沙箱、调度、工单、知识库、通知、外部源和钉钉群';
+COMMENT ON COLUMN projects.agent_config IS '项目 Agent 配置 JSON：模型档位、沙箱、调度、工单、知识库、通知和外部源';
 COMMENT ON COLUMN projects.status IS '项目状态：active 使用中，archived 已归档';
 COMMENT ON COLUMN projects.created_at IS '创建时间，UTC';
 COMMENT ON COLUMN projects.updated_at IS '最近一次项目变更时间，UTC';
@@ -123,8 +123,12 @@ CREATE TABLE IF NOT EXISTS tickets (
   last_activity_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  source_account_id TEXT NOT NULL DEFAULT '',
   UNIQUE (project_id, number)
 );
+CREATE INDEX IF NOT EXISTS tickets_im_conversation
+  ON tickets (project_id, source_channel, source_account_id, conversation_id, conversation_type)
+  WHERE status <> 'closed';
 
 COMMENT ON TABLE tickets IS '工单主表。状态只经状态机变更；escalated 与 human_handling 锁定人工处理';
 COMMENT ON COLUMN tickets.id IS '工单 ID，前缀 tkt';
@@ -147,7 +151,8 @@ COMMENT ON COLUMN tickets.reporter_id IS '报告人平台 ID';
 COMMENT ON COLUMN tickets.reporter_name IS '报告人显示名';
 COMMENT ON COLUMN tickets.participants IS '参与讨论者 JSON 数组，元素含 id 与 name';
 COMMENT ON COLUMN tickets.conversation_id IS '来源会话 ID';
-COMMENT ON COLUMN tickets.source_channel IS '来源渠道：web 或 dingtalk，可为空';
+COMMENT ON COLUMN tickets.source_channel IS '来源渠道：web、dingtalk、feishu 或 wecom';
+COMMENT ON COLUMN tickets.source_account_id IS '来源 IM 账号，Web 工单为空串';
 COMMENT ON COLUMN tickets.conversation_type IS '会话类型：group、direct，或空串';
 COMMENT ON COLUMN tickets.assignee_user_id IS '领取工单的内部用户 ID';
 COMMENT ON COLUMN tickets.ai_conclusion IS 'Agent 结论 JSON：摘要、证据、未验证缺口、技术原因、用户建议和置信度';
@@ -402,6 +407,8 @@ CREATE TABLE IF NOT EXISTS agent_events (
   UNIQUE (run_id, seq)
 );
 
+CREATE INDEX IF NOT EXISTS idx_agent_events_created_at ON agent_events(created_at);
+
 COMMENT ON TABLE agent_events IS '一次 Agent 运行中的有序事件';
 COMMENT ON COLUMN agent_events.id IS '事件 ID，前缀 aevt';
 COMMENT ON COLUMN agent_events.run_id IS '所属运行';
@@ -409,6 +416,7 @@ COMMENT ON COLUMN agent_events.seq IS '运行内序号，从 0 或 1 连续递�
 COMMENT ON COLUMN agent_events.type IS '事件类型：llm_request、llm_response、tool_call、tool_result、compaction、inbox_message、error';
 COMMENT ON COLUMN agent_events.payload IS '事件内容 JSON';
 COMMENT ON COLUMN agent_events.created_at IS '写入时间，UTC';
+COMMENT ON INDEX idx_agent_events_created_at IS '按写入时间清理过期运行明细时使用';
 
 CREATE TABLE IF NOT EXISTS llm_calls (
   id TEXT PRIMARY KEY,
@@ -591,7 +599,10 @@ CREATE TABLE IF NOT EXISTS qa_records (
   question_message_id TEXT NOT NULL DEFAULT '',
   answer_message_id TEXT NOT NULL DEFAULT '',
   conversation_input TEXT NOT NULL DEFAULT '',
-  delivered BOOLEAN NOT NULL DEFAULT FALSE
+  delivered BOOLEAN NOT NULL DEFAULT FALSE,
+  source_account_id TEXT NOT NULL DEFAULT '',
+  source_channel TEXT NOT NULL DEFAULT '',
+  conversation_type TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_qa_records_project_created
   ON qa_records (project_id, created_at DESC, id DESC);
@@ -616,6 +627,84 @@ COMMENT ON COLUMN qa_records.question_message_id IS '提问消息 ID';
 COMMENT ON COLUMN qa_records.answer_message_id IS '回答消息 ID';
 COMMENT ON COLUMN qa_records.conversation_input IS '送入问答的会话文本';
 COMMENT ON COLUMN qa_records.delivered IS '回答是否已发回会话';
+COMMENT ON COLUMN qa_records.source_account_id IS '来源 IM 账号';
+COMMENT ON COLUMN qa_records.source_channel IS '来源 IM 平台';
+COMMENT ON COLUMN qa_records.conversation_type IS '来源会话类型：group 或 direct';
+
+CREATE TABLE IF NOT EXISTS im_accounts (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  platform TEXT NOT NULL CHECK (platform IN ('dingtalk','feishu','wecom')),
+  mode TEXT NOT NULL CHECK (mode IN ('http','stream')),
+  app_key TEXT NOT NULL,
+  app_secret TEXT NOT NULL,
+  robot_code TEXT NOT NULL DEFAULT '',
+  enabled BOOLEAN NOT NULL,
+  conversation_ids TEXT[] NOT NULL DEFAULT '{}',
+  revision BIGINT NOT NULL DEFAULT 1,
+  shared_groups_verified BOOLEAN NOT NULL DEFAULT FALSE,
+  pull_context BOOLEAN NOT NULL DEFAULT FALSE,
+  callback_token TEXT NOT NULL DEFAULT '',
+  callback_aes_key TEXT NOT NULL DEFAULT ''
+);
+CREATE UNIQUE INDEX IF NOT EXISTS im_accounts_platform_app_key ON im_accounts (
+  platform, lower(app_key), (CASE WHEN platform='wecom' THEN robot_code ELSE '' END)
+);
+CREATE INDEX IF NOT EXISTS im_accounts_project ON im_accounts (project_id, id);
+
+COMMENT ON TABLE im_accounts IS '项目拥有的独立 IM 账号及连接配置';
+
+CREATE TABLE IF NOT EXISTS im_inbox (
+  id TEXT PRIMARY KEY,
+  dedupe_key TEXT NOT NULL UNIQUE,
+  session_key TEXT NOT NULL,
+  payload JSONB NOT NULL,
+  state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('context','pending','running','done','failed')),
+  next_at TIMESTAMPTZ NOT NULL,
+  lease_until TIMESTAMPTZ,
+  lease_token TEXT NOT NULL DEFAULT '',
+  attempts INT NOT NULL DEFAULT 0,
+  ticket_id TEXT NOT NULL DEFAULT '',
+  reply_id TEXT NOT NULL DEFAULT '',
+  result TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS im_inbox_window ON im_inbox (session_key, id DESC);
+CREATE INDEX IF NOT EXISTS im_inbox_pending ON im_inbox (next_at,id) WHERE state IN ('pending','running');
+
+CREATE INDEX IF NOT EXISTS im_inbox_blocked_account ON im_inbox ((payload->>'AccountID'))
+  WHERE state='pending' AND result='model_unconfigured';
+
+COMMENT ON TABLE im_inbox IS '按 Bot 和会话去重并可重试的入站消息';
+
+CREATE TABLE IF NOT EXISTS im_group_claims (
+  project_id TEXT NOT NULL,
+  conversation_id TEXT NOT NULL,
+  platform_message_id TEXT NOT NULL,
+  account_id TEXT NOT NULL,
+  PRIMARY KEY (project_id, conversation_id, platform_message_id)
+);
+
+COMMENT ON TABLE im_group_claims IS '同项目同群的一条平台消息只由一个 Bot 处理';
+
+CREATE TABLE IF NOT EXISTS im_outbox (
+  id TEXT PRIMARY KEY,
+  action_key TEXT NOT NULL UNIQUE,
+  session_key TEXT NOT NULL,
+  ticket_id TEXT NOT NULL DEFAULT '',
+  payload JSONB NOT NULL,
+  state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','sending','sent','failed','unknown','cancelled')),
+  next_at TIMESTAMPTZ NOT NULL,
+  lease_until TIMESTAMPTZ,
+  attempts INT NOT NULL DEFAULT 0,
+  result TEXT NOT NULL DEFAULT '',
+  receipt TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS im_outbox_pending ON im_outbox (next_at,id) WHERE state IN ('pending','sending');
+CREATE INDEX IF NOT EXISTS im_outbox_session ON im_outbox (session_key,id) WHERE state IN ('pending','sending');
+CREATE INDEX IF NOT EXISTS im_outbox_ticket ON im_outbox (ticket_id, id DESC) WHERE ticket_id <> '';
+
+COMMENT ON TABLE im_outbox IS '按原 Bot 和会话投递的待发送消息及平台回执';
 
 CREATE TABLE IF NOT EXISTS auth_sessions (
   token TEXT PRIMARY KEY,

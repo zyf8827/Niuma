@@ -56,10 +56,23 @@ export function withRecentProject(items: RecentProject[], project: Pick<Project,
   return [current, ...items.filter((item) => item.id !== current.id)].slice(0, RECENT_PROJECTS_LIMIT);
 }
 
+// The recent projects first, then the others in list order.
+function recentFirst(items: RecentProject[], projects: Pick<Project, 'id' | 'key' | 'name'>[]): RecentProject[] {
+  const recent = new Set(items.map((item) => item.id));
+  return [...items, ...projects.filter((project) => !recent.has(project.id))];
+}
+
 // The menu lists at most the limit: the recent projects first, then the rest in list order.
 export function projectsForMenu(items: RecentProject[], projects: Project[]): RecentProject[] {
-  const recent = new Set(items.map((item) => item.id));
-  return [...items, ...projects.filter((project) => !recent.has(project.id))].slice(0, RECENT_PROJECTS_LIMIT);
+  return recentFirst(items, projects).slice(0, RECENT_PROJECTS_LIMIT);
+}
+
+// Every project whose key or name contains the query, already lower-cased, the recent projects
+// first. Nothing is cut off: the menu scrolls the list instead.
+export function searchProjects(query: string, items: RecentProject[], projects: Project[]): RecentProject[] {
+  const matches = (project: Pick<Project, 'key' | 'name'>) =>
+    project.key.toLowerCase().includes(query) || project.name.toLowerCase().includes(query);
+  return recentFirst(items.filter(matches), projects.filter(matches));
 }
 
 // Drops projects that no longer exist and takes their current key and name. Returns the same

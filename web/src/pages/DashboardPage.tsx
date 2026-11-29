@@ -10,19 +10,7 @@ import { Button, Card, Col, List, Row, Space, Tag, Typography } from 'antd';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../api/client';
 import { PageHead } from '../components/PageHead';
-import { HandlingModeTag, IssueKindTag, TicketStatusTag, priorityText } from '../components/TicketBadges';
-import type { Ticket } from '../types/domain';
-
-function renderSourceBadge(t: Ticket) {
-  if (t.source_channel === 'dingtalk' || (!!t.conversation_id && t.source_channel !== 'web')) {
-    return t.conversation_type === 'direct' ? (
-      <Tag color="purple" style={{ marginInlineEnd: 0 }}>钉钉单聊</Tag>
-    ) : (
-      <Tag color="blue" style={{ marginInlineEnd: 0 }}>钉钉群聊</Tag>
-    );
-  }
-  return <Tag style={{ marginInlineEnd: 0 }}>Web</Tag>;
-}
+import { HandlingModeTag, IssueKindTag, TicketSourceTag, TicketStatusTag, priorityText } from '../components/TicketBadges';
 
 export function DashboardPage() {
   const navigate = useNavigate();
@@ -149,7 +137,7 @@ export function DashboardPage() {
                           {t.number}
                         </Typography.Text>
                         <Typography.Text strong>{t.title}</Typography.Text>
-                        {renderSourceBadge(t)}
+                        <TicketSourceTag source={t.source} />
                       </Space>
                     }
                     description={
@@ -197,7 +185,7 @@ export function DashboardPage() {
                     }
                     description={
                       <Space wrap size={8} style={{ marginTop: 4, fontSize: 12 }}>
-                        {renderSourceBadge(t)}
+                        <TicketSourceTag source={t.source} />
                         <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                           上报人：{t.reporter_name || '未知'} · 优先级：{priorityText(t.priority)}
                         </Typography.Text>

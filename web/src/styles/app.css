@@ -220,6 +220,44 @@ html {
   color: var(--niuma-text);
 }
 
+/* The project menu is a window of `--niuma-project-rows` rows, a search box, then the full list.
+   A search changes the rows, not the window's height, so the box under it stays in place.
+   --niuma-menu-row is the height of an antd dropdown item. */
+.niuma-project-menu {
+  --niuma-menu-row: 32px;
+}
+
+.niuma-project-menu .ant-dropdown-menu-item-group-title {
+  display: none;
+}
+
+.niuma-project-menu .ant-dropdown-menu-item-group-list {
+  height: calc(var(--niuma-project-rows) * var(--niuma-menu-row));
+  margin: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+/* The search box is a plain item, not a command: it does not light up when hovered. It fills the
+   item and swallows clicks, so clicking beside the input moves focus into it rather than picking
+   the item. */
+.niuma-project-menu.ant-dropdown-menu .ant-dropdown-menu-item.niuma-project-search-item:hover {
+  background: transparent;
+}
+
+.niuma-project-search {
+  padding: 5px 12px;
+  cursor: text;
+}
+
+/* The notice in an empty list is a disabled item, so that clicking it keeps the menu open. It is
+   a message, not a disabled command, so it takes neither the disabled look nor cursor. */
+.niuma-project-menu .niuma-project-menu-empty,
+.niuma-project-menu .niuma-project-menu-empty:hover {
+  color: var(--niuma-muted) !important;
+  cursor: default !important;
+}
+
 .niuma-topbar-actions {
   display: flex;
   flex: none;
@@ -334,36 +372,6 @@ html {
   color: var(--niuma-muted);
 }
 
-.niuma-scope-switch {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  align-self: center;
-  gap: 8px;
-  max-width: 320px;
-  height: 34px;
-  padding: 0 10px 0 8px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--niuma-text);
-  font: inherit;
-  font-size: 14px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: background-color 0.15s ease;
-}
-
-.niuma-scope-switch:hover {
-  background: #f1f5f9;
-}
-
-.niuma-scope-switch-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .niuma-key {
   display: inline-flex;
   flex: none;
@@ -438,47 +446,6 @@ html {
 
 .niuma-scope-tab.is-active .niuma-scope-tab-icon {
   color: #4338ca;
-}
-
-.niuma-scope-bot {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  align-self: center;
-  gap: 6px;
-  height: 28px;
-  margin-left: auto;
-  padding: 0 10px;
-  border-radius: 999px;
-  color: var(--niuma-muted);
-  font-size: 12px;
-  font-weight: 500;
-  white-space: nowrap;
-  text-decoration: none;
-  transition: background-color 0.15s ease, color 0.15s ease;
-}
-
-.niuma-scope-bot:hover {
-  background: #f1f5f9;
-  color: var(--niuma-text);
-}
-
-.niuma-scope-bot--on {
-  color: #1d4ed8;
-}
-
-.niuma-scope-bot .niuma-beacon,
-.niuma-scope-bot .niuma-beacon-dot {
-  width: 6px;
-  height: 6px;
-}
-
-.niuma-scope-bot .niuma-beacon-dot {
-  background: #cbd5e1;
-}
-
-.niuma-scope-bot--on .niuma-beacon-dot {
-  background: #2563eb;
 }
 
 .niuma-scope-breadcrumb {
@@ -1302,10 +1269,6 @@ html {
     padding-block: 4px;
   }
 
-  .niuma-scope-switch {
-    max-width: 220px;
-  }
-
   .niuma-scope-tabs {
     order: 3;
     flex: 1 0 100%;
@@ -1342,9 +1305,6 @@ html {
     padding-top: 16px;
   }
 
-  .niuma-scope-bot {
-    display: none;
-  }
 
   .ant-card-head {
     padding-inline: 14px !important;

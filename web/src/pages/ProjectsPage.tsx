@@ -86,7 +86,6 @@ export function ProjectsPage() {
           {filtered.map((p) => {
             const pTickets = allTickets.filter((t) => t.project_id === p.id);
             const openCount = pTickets.filter((t) => t.status !== 'closed').length;
-            const hasBot = Boolean(p.agent_config?.dingtalk_bot?.enabled);
             return (
               <Col key={p.id} xs={24} md={12} xl={8}>
                 <Card
@@ -105,7 +104,6 @@ export function ProjectsPage() {
                   }
                   extra={
                     <Space size={4}>
-                      {hasBot && <Tag color="blue">钉钉机器人</Tag>}
                       {p.status !== 'active' ? <Tag>已归档</Tag> : <Tag color="green">活跃</Tag>}
                     </Space>
                   }
@@ -160,9 +158,9 @@ export function ProjectsPage() {
                       type="text"
                       icon={<ApiOutlined />}
                       style={{ whiteSpace: 'nowrap' }}
-                      onClick={() => navigate(projectSectionPath(p.id, 'dingtalk'))}
+                      onClick={() => navigate(projectSectionPath(p.id, 'im'))}
                     >
-                      钉钉
+                      IM 接入
                     </Button>
                     <Button
                       size="small"

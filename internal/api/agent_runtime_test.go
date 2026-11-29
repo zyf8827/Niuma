@@ -48,7 +48,7 @@ func TestBuildAgentRuntime_Statuses(t *testing.T) {
 		t.Fatalf("archived project: %+v", snap.Projects[0])
 	}
 	erp := snap.Projects[1]
-	if erp.Channels[0].Kind != "dingtalk" || erp.Channels[0].Status != "active" || erp.Channels[1].Status != "active" {
+	if len(erp.Channels) != 1 || erp.Channels[0].Kind != "web" || erp.Channels[0].Status != "active" {
 		t.Fatalf("channels: %+v", erp.Channels)
 	}
 	if erp.Dispatcher.Status != "idle" {
@@ -156,17 +156,6 @@ func TestAgentRuntime_EnrichesFactsScheduleImportSummaryAndLiveAction(t *testing
 		t.Fatal(err)
 	}
 	prjCfg := domain.DefaultProjectAgentConfig()
-	prjCfg.DingTalkBot = &domain.DingTalkBotConfig{
-		Enabled:   true,
-		Mode:      "stream",
-		AppKey:    "dingappkey1234567890",
-		AppSecret: "SUPER_SECRET_SHOULD_NOT_LEAK",
-		RobotCode: "robot_code_998877",
-	}
-	prjCfg.DingTalkGroups = []domain.DingTalkGroupBinding{
-		{ConversationID: "cid_1", Name: "客户群A", Enabled: true, TriggerMode: "context"},
-		{ConversationID: "cid_2", Name: "客户群B", Enabled: false, TriggerMode: "mention"},
-	}
 	prjCfg.Curator.Enabled = true
 	prjCfg.Curator.LearnFromAutoClosed = true
 	prjCfg.Memory.AutoReflectEnabled = true
@@ -174,6 +163,16 @@ func TestAgentRuntime_EnrichesFactsScheduleImportSummaryAndLiveAction(t *testing
 		ID: "prj_1", Key: "ERP", Name: "企业 ERP", Status: "active", AgentConfig: prjCfg,
 	}); err != nil {
 		t.Fatal(err)
+	}
+
+	for _, account := range []*domain.IMAccount{
+		{ID: "ima_dt", ProjectID: "prj_1", Name: "钉钉客服", Platform: domain.IMDingTalk, AppKey: "ding-app", AppSecret: "SUPER_SECRET_SHOULD_NOT_LEAK", Mode: "stream", Enabled: true, PullContext: true, DwsGroupIDs: []string{"cid-1"}},
+		{ID: "ima_fs", ProjectID: "prj_1", Name: "飞书客服", Platform: domain.IMFeishu, AppKey: "feishu-app", AppSecret: "SUPER_SECRET_SHOULD_NOT_LEAK", Mode: "http", Enabled: true},
+		{ID: "ima_wx", ProjectID: "prj_1", Name: "企微客服", Platform: domain.IMWeCom, AppKey: "wecom-corp", RobotCode: "100001", AppSecret: "SUPER_SECRET_SHOULD_NOT_LEAK", Mode: "http"},
+	} {
+		if err := st.SaveIMAccount(ctx, account); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	now := time.Date(2026, 11, 27, 8, 0, 0, 0, time.UTC)
@@ -253,13 +252,25 @@ func TestAgentRuntime_EnrichesFactsScheduleImportSummaryAndLiveAction(t *testing
 	}
 	prj := snap.Projects[0]
 
-	// DingTalk channel facts
-	im := prj.Channels[0]
-	if factValue(im.Facts, "机器人") != "项目专属 · Stream 长连接" {
-		t.Fatalf("unexpected bot fact: %+v", im.Facts)
+	channels := map[string]RuntimeNode{}
+	for _, node := range prj.Channels {
+		channels[node.ID] = node
 	}
-	if factValue(im.Facts, "绑定群聊") != "1 个已启用（1 上下文感知）" {
-		t.Fatalf("unexpected groups fact: %+v", im.Facts)
+	if len(channels) != 4 {
+		t.Fatalf("runtime channels: %+v", channels)
+	}
+	dt := channels["ima_dt"]
+	if dt.Kind != "im" || dt.Status != "standby" || factValue(dt.Facts, "接入模式") != "Stream 长连接" ||
+		factValue(dt.Facts, "dws 群上下文") != "已启用（1 个群）" || factValue(dt.Facts, "绑定群聊") != "" {
+		t.Fatalf("stream channel: %+v", dt)
+	}
+	fs := channels["ima_fs"]
+	if fs.Kind != "im" || fs.Status != "standby" || factValue(fs.Facts, "平台") != "飞书" || fs.CurrentAction != "等待 HTTP 回调" {
+		t.Fatalf("feishu channel: %+v", fs)
+	}
+	wx := channels["ima_wx"]
+	if wx.Kind != "im" || wx.Status != "disabled" || factValue(wx.Facts, "平台") != "企业微信" || factValue(wx.Facts, "绑定群聊") != "" {
+		t.Fatalf("wecom channel: %+v", wx)
 	}
 
 	byKind := map[string]RuntimeNode{}

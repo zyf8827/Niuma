@@ -30,9 +30,9 @@ func requestMapKey(ticketID string, key domain.RequestKey) string {
 	return ticketID + "\x00" + key.Actor + "\x00" + key.Operation + "\x00" + key.ClientRequestID
 }
 
-func (m *MemoryStore) CommitTicketWrite(_ context.Context, t *domain.Ticket, key *domain.RequestKey, status int, events []*domain.TicketEvent, build func() ([]byte, error)) (WriteResult, error) {
+func (m *MemoryStore) CommitTicketWrite(ctx context.Context, t *domain.Ticket, key *domain.RequestKey, status int, events []*domain.TicketEvent, build func() ([]byte, error)) (WriteResult, error) {
 	m.mu.Lock()
-	result, err := m.commitTicketWriteLocked(t, key, status, events, build)
+	result, err := m.commitTicketWriteLocked(ctx, t, key, status, events, build)
 	var projectID, ticketID string
 	if t != nil {
 		projectID, ticketID = t.ProjectID, t.ID
@@ -44,7 +44,7 @@ func (m *MemoryStore) CommitTicketWrite(_ context.Context, t *domain.Ticket, key
 	return result, err
 }
 
-func (m *MemoryStore) commitTicketWriteLocked(t *domain.Ticket, key *domain.RequestKey, status int, events []*domain.TicketEvent, build func() ([]byte, error)) (WriteResult, error) {
+func (m *MemoryStore) commitTicketWriteLocked(ctx context.Context, t *domain.Ticket, key *domain.RequestKey, status int, events []*domain.TicketEvent, build func() ([]byte, error)) (WriteResult, error) {
 	if t == nil {
 		return WriteResult{}, ErrNotFound
 	}
@@ -74,6 +74,13 @@ func (m *MemoryStore) commitTicketWriteLocked(t *domain.Ticket, key *domain.Requ
 			return WriteResult{}, err
 		}
 		body = built
+	}
+	if err := m.recordIMEffectLocked(ctx, t.ID); err != nil {
+		m.restoreTicketLocked(t, snapshot, eventCount, priorRevision)
+		return WriteResult{}, err
+	}
+	if out := imAppendAcknowledgement(ctx, t); out.ID != "" {
+		_, _ = m.queueIMDeliveryLocked(out)
 	}
 	m.afterTicketUpdateLocked(existing, t, events)
 	if key != nil && key.Valid() {
@@ -683,6 +690,12 @@ func evidenceStillHolds(events []*domain.TicketEvent, evidence []domain.Evidence
 }
 
 func (m *MemoryStore) afterTicketUpdateLocked(existing, t *domain.Ticket, events []*domain.TicketEvent) {
+	if t.HandlingMode == domain.HandlingModeHuman {
+		m.cancelPendingIMLocked(t.ID)
+	}
+	if out := imStatusDelivery(t, existing.Status, events); out.ID != "" {
+		_, _ = m.queueIMDeliveryLocked(out)
+	}
 	if originalChanged(existing, t) {
 		if m.kbReviews[t.ID] != nil {
 			m.enqueueKBReview(t.ID, true)

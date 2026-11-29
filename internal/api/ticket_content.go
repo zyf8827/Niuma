@@ -24,6 +24,7 @@ import (
 )
 
 type ticketDetail struct {
+	Source ticketSource `json:"source"`
 	*domain.Ticket
 	SymptomText    string            `json:"symptom_text,omitempty"`
 	SymptomVersion int64             `json:"symptom_version,omitempty"`
@@ -33,7 +34,7 @@ type ticketDetail struct {
 }
 
 func (s *Server) presentTicket(ctx context.Context, tk *domain.Ticket) ticketDetail {
-	view := ticketDetail{Ticket: tk, ActiveAssistID: tk.ActiveAssistID, Revision: tk.Revision}
+	view := ticketDetail{Ticket: tk, Source: s.ticketSource(ctx, tk), ActiveAssistID: tk.ActiveAssistID, Revision: tk.Revision}
 	if item, err := s.store.GetSymptom(ctx, tk.ID); err == nil && item != nil {
 		view.SymptomText = item.Text
 		view.SymptomVersion = item.Version

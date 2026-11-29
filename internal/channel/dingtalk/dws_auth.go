@@ -17,19 +17,17 @@ import (
 )
 
 type DwsAuthStatus struct {
-	Installed     bool           `json:"installed"`
-	BinaryPath    string         `json:"binary_path,omitempty"`
-	Version       string         `json:"version,omitempty"`
-	ConfigDir     string         `json:"config_dir"`
-	Authenticated bool           `json:"authenticated"`
-	Profile       string         `json:"profile,omitempty"`
-	CorpName      string         `json:"corp_name,omitempty"`
-	CorpID        string         `json:"corp_id,omitempty"`
-	UserName      string         `json:"user_name,omitempty"`
-	UserID        string         `json:"user_id,omitempty"`
-	Message       string         `json:"message,omitempty"`
-	Hint          string         `json:"hint,omitempty"`
-	Raw           map[string]any `json:"raw,omitempty"`
+	Installed     bool   `json:"installed"`
+	BinaryPath    string `json:"binary_path,omitempty"`
+	Version       string `json:"version,omitempty"`
+	ConfigDir     string `json:"config_dir"`
+	Authenticated bool   `json:"authenticated"`
+	Profile       string `json:"profile,omitempty"`
+	CorpName      string `json:"corp_name,omitempty"`
+	CorpID        string `json:"corp_id,omitempty"`
+	UserName      string `json:"user_name,omitempty"`
+	UserID        string `json:"user_id,omitempty"`
+	Message       string `json:"message,omitempty"`
 }
 
 type DwsLoginSession struct {
@@ -37,7 +35,6 @@ type DwsLoginSession struct {
 	Status          string     `json:"status"` // starting | waiting_user | completed | failed | cancelled
 	VerificationURL string     `json:"verification_url,omitempty"`
 	UserCode        string     `json:"user_code,omitempty"`
-	Output          string     `json:"output,omitempty"`
 	Error           string     `json:"error,omitempty"`
 	StartedAt       time.Time  `json:"started_at"`
 	EndedAt         *time.Time `json:"ended_at,omitempty"`
@@ -58,13 +55,8 @@ func (c *DwsClient) Status(ctx context.Context) (*DwsAuthStatus, error) {
 		return &DwsAuthStatus{
 			Installed: false,
 			ConfigDir: c.ConfigDir,
-			Message:   "未检测到 dws CLI（请先在运行环境中安装 @dingtalk-real-ai/dws）",
+			Message:   "未检测到 dws CLI（请先在运行环境中安装钉钉 CLI）",
 		}, nil
-	}
-	if c.ConfigDir != "" {
-		if err := os.MkdirAll(c.ConfigDir, 0o700); err != nil {
-			return nil, fmt.Errorf("create dws config dir: %w", err)
-		}
 	}
 
 	out, runErr := c.run(ctx, "auth", "status", "--format", "json")
@@ -76,9 +68,7 @@ func (c *DwsClient) Status(ctx context.Context) (*DwsAuthStatus, error) {
 
 	var parsed map[string]any
 	if len(out) > 0 && json.Unmarshal(out, &parsed) == nil {
-		st.Authenticated = boolField(parsed, "authenticated")
-		st.Message = firstStringField(parsed, "message", "msg")
-		st.Hint = firstStringField(parsed, "hint")
+		st.Authenticated = runErr == nil && boolField(parsed, "authenticated")
 		st.Profile = firstStringField(parsed, "profile", "current_profile", "currentProfile")
 		st.CorpName = firstStringField(parsed, "corp_name", "corpName", "org_name", "orgName")
 		st.CorpID = firstStringField(parsed, "corp_id", "corpId", "org_id", "orgId")
@@ -106,14 +96,18 @@ func (c *DwsClient) Status(ctx context.Context) (*DwsAuthStatus, error) {
 				}
 			}
 		}
-		st.Raw = sanitizeDwsMap(parsed)
+		if !st.Authenticated {
+			detail := string(out)
+			if runErr != nil {
+				detail += runErr.Error()
+			}
+			st.Message = dwsAuthMessage(detail, "请使用设备码登录 dws")
+		}
 		return st, nil
 	}
 
 	if runErr != nil {
-		st.Authenticated = false
-		st.Message = runErr.Error()
-		return st, nil
+		st.Message = dwsAuthMessage(runErr.Error(), "暂时无法检查 dws 登录状态，请刷新后重试")
 	}
 	return st, nil
 }
@@ -146,20 +140,20 @@ func firstStringField(m map[string]any, keys ...string) string {
 	return ""
 }
 
-func sanitizeDwsMap(in map[string]any) map[string]any {
-	out := make(map[string]any, len(in))
-	for k, v := range in {
-		lower := strings.ToLower(k)
-		if strings.Contains(lower, "token") || strings.Contains(lower, "secret") || strings.Contains(lower, "password") {
-			continue
-		}
-		if sub, ok := v.(map[string]any); ok {
-			out[k] = sanitizeDwsMap(sub)
-			continue
-		}
-		out[k] = v
+func dwsAuthMessage(detail, fallback string) string {
+	detail = strings.ToLower(detail)
+	switch {
+	case strings.Contains(detail, "read-only file system"):
+		return "dws 凭证目录所在文件系统为只读，请在有写入权限的环境中启动后端"
+	case strings.Contains(detail, "save to keychain"),
+		strings.Contains(detail, "permission denied"), strings.Contains(detail, "保存 token 失败"):
+		return "无法写入 dws 凭证，请检查配置目录的写入权限"
+	case strings.Contains(detail, "auth_refresh_failed"), strings.Contains(detail, "刷新失败"),
+		strings.Contains(detail, "authcode.notfound"), strings.Contains(detail, "token_expired"):
+		return "dws 授权已失效，请使用设备码登录"
+	default:
+		return fallback
 	}
-	return out
 }
 
 var (
@@ -210,10 +204,9 @@ func (m *DwsDeviceLoginManager) Start(binary, configDir string, intl, recommend 
 	if _, err := exec.LookPath(binary); err != nil {
 		return nil, errors.New("未检测到 dws CLI，请先在运行环境中安装 dws")
 	}
-	if configDir != "" {
-		if err := os.MkdirAll(configDir, 0o700); err != nil {
-			return nil, fmt.Errorf("create dws config dir: %w", err)
-		}
+	env, err := dwsEnv(configDir)
+	if err != nil {
+		return nil, errors.New("无法准备 dws 配置目录，请检查该目录的写入权限")
 	}
 
 	args := []string{"auth", "login", "--device", "--no-browser"}
@@ -231,11 +224,7 @@ func (m *DwsDeviceLoginManager) Start(binary, configDir string, intl, recommend 
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	cmd := exec.CommandContext(ctx, binary, args...)
-	env := append(os.Environ(), "NO_COLOR=1", "DWS_LANG=zh")
-	if configDir != "" {
-		env = append(env, "DWS_CONFIG_DIR="+configDir)
-	}
-	cmd.Env = env
+	cmd.Env = append(env, "NO_COLOR=1", "DWS_LANG=zh")
 	cmd.Stdout = pw
 	cmd.Stderr = pw
 
@@ -272,20 +261,18 @@ func (m *DwsDeviceLoginManager) Start(binary, configDir string, intl, recommend 
 		defer cancel()
 		defer func() { _ = pr.Close() }()
 
-		var buf strings.Builder
+		var output string
 		chunk := make([]byte, 4096)
 		for {
 			n, readErr := pr.Read(chunk)
 			if n > 0 {
-				buf.Write(chunk[:n])
-				text := ansiEscapeRe.ReplaceAllString(buf.String(), "")
-				if len(text) > 16384 {
-					text = text[len(text)-16384:]
+				output += string(chunk[:n])
+				if len(output) > 16384 {
+					output = output[len(output)-16384:]
 				}
-				u, c := ParseDeviceFlowOutput(text)
+				u, c := ParseDeviceFlowOutput(output)
 				m.mu.Lock()
 				if m.session == sess {
-					sess.Output = text
 					if u != "" {
 						sess.VerificationURL = u
 					}
@@ -305,7 +292,7 @@ func (m *DwsDeviceLoginManager) Start(binary, configDir string, intl, recommend 
 				if readErr != io.EOF {
 					m.mu.Lock()
 					if m.session == sess && sess.Error == "" {
-						sess.Error = readErr.Error()
+						sess.Error = "无法读取设备码授权结果"
 					}
 					m.mu.Unlock()
 				}
@@ -320,6 +307,7 @@ func (m *DwsDeviceLoginManager) Start(binary, configDir string, intl, recommend 
 		isCurrent := m.session == sess
 		if isCurrent {
 			sess.EndedAt = &ended
+			sess.VerificationURL, sess.UserCode = "", ""
 			switch {
 			case errors.Is(ctx.Err(), context.Canceled):
 				sess.Status = "cancelled"
@@ -328,7 +316,10 @@ func (m *DwsDeviceLoginManager) Start(binary, configDir string, intl, recommend 
 				}
 			case waitErr != nil:
 				sess.Status = "failed"
-				sess.Error = waitErr.Error()
+				sess.Error = dwsAuthMessage(output, "设备码授权未完成，请重新登录")
+				if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+					sess.Error = "设备码授权超时，请重新登录"
+				}
 			default:
 				sess.Status = "completed"
 				sess.Error = ""

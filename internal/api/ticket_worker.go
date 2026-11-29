@@ -403,7 +403,6 @@ func (s *Server) ProcessTicketAgentEvent(ctx context.Context) error {
 			}
 			s.NotifyTicket(ctx, prj, updated, notify.KindIssueConfirmed, "initial", reason)
 		}
-		s.dispatchTicketOutboundToDingTalk(ctx, prj, updated, tk.Status)
 	}
 	return s.store.CompleteTicketAgentEvent(ctx, ev.ID, token)
 }

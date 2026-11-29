@@ -20,6 +20,9 @@ import (
 
 const defaultOpenAPIBase = "https://api.dingtalk.com"
 
+var ErrSendRetryable = errors.New("dingtalk did not accept message yet")
+var ErrSendRejected = errors.New("dingtalk rejected message")
+
 // OpenAPIClient calls DingTalk Enterprise Internal App APIs (OAuth2 token + robot groupMessages send).
 type OpenAPIClient struct {
 	BaseURL    string
@@ -249,15 +252,24 @@ func (c *OpenAPIClient) postRobotMessage(ctx context.Context, tok, path string, 
 		return "", err
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	if resp.StatusCode == http.StatusUnauthorized {
 		c.mu.Lock()
 		c.accessToken = ""
 		c.tokenExpiresAt = time.Time{}
 		c.mu.Unlock()
 	}
+	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusUnauthorized {
+		return "", fmt.Errorf("%w: %d", ErrSendRetryable, resp.StatusCode)
+	}
+	if resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != http.StatusRequestTimeout {
+		return "", fmt.Errorf("%w: %d", ErrSendRejected, resp.StatusCode)
+	}
 	if resp.StatusCode >= 300 {
-		return "", fmt.Errorf("dingtalk %s returned %d: %s", path, resp.StatusCode, strings.TrimSpace(string(raw)))
+		return "", fmt.Errorf("dingtalk %s returned %d", path, resp.StatusCode)
+	}
+	if readErr != nil {
+		return "", readErr
 	}
 	var parsed struct {
 		ProcessQueryKey string `json:"processQueryKey"`
@@ -268,16 +280,16 @@ func (c *OpenAPIClient) postRobotMessage(ctx context.Context, tok, path string, 
 	}
 	if json.Unmarshal(raw, &parsed) == nil {
 		if parsed.Code != "" {
-			return "", fmt.Errorf("dingtalk %s error %s: %s", path, parsed.Code, parsed.Message)
+			return "", fmt.Errorf("%w: %s", ErrSendRejected, parsed.Code)
 		}
 		if parsed.ErrCode != 0 {
-			return "", fmt.Errorf("dingtalk %s error %d: %s", path, parsed.ErrCode, parsed.ErrMsg)
+			return "", fmt.Errorf("%w: %d", ErrSendRejected, parsed.ErrCode)
 		}
 		if strings.TrimSpace(parsed.ProcessQueryKey) != "" {
 			return strings.TrimSpace(parsed.ProcessQueryKey), nil
 		}
 	}
-	return domain.NewID("dtapi"), nil
+	return "", errors.New("dingtalk send response missing receipt")
 }
 
 // DownloadRobotMessageFile exchanges a DingTalk Stream/Webhook downloadCode for a temporary URL

@@ -120,7 +120,14 @@ func AutoCloseAnsweredWithHook(ctx context.Context, st store.Store, autoCloseAft
 			}
 			projectWindows[tk.ProjectID] = window
 		}
-		if !ticket.ShouldAutoClose(tk, now, window) {
+		if tk.AnsweredAt == nil || tk.HandlingMode == domain.HandlingModeHuman || !ticket.ShouldAutoClose(tk, now, window) {
+			continue
+		}
+		started, err := customerResponseWindow(ctx, st, tk, *tk.AnsweredAt)
+		if err != nil {
+			return closed, err
+		}
+		if started.IsZero() || now.Sub(started) < window {
 			continue
 		}
 		if err := ticket.Transition(tk, domain.TicketStatusClosed, now); err != nil {

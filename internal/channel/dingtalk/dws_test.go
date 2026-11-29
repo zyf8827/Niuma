@@ -7,41 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"niuma/internal/channel"
 )
-
-func TestDedupeIngester_MergesPushAndPull(t *testing.T) {
-	ing := NewDedupeIngester()
-	now := time.Now().UTC()
-
-	// Pull sees message first (without MentionsBot flag)
-	isNew, _ := ing.Ingest(channel.InboundMessage{
-		ConvPlatformID: "cid_1",
-		PlatformMsgID:  "msg_100",
-		Text:           "@机器人 订单报错",
-		SentAt:         now,
-		Source:         channel.SourcePull,
-	})
-	if !isNew {
-		t.Fatalf("expected first ingest to be new")
-	}
-
-	// Push arrives for same message with MentionsBot=true -> deduped & merged
-	isNew, merged := ing.Ingest(channel.InboundMessage{
-		ConvPlatformID: "cid_1",
-		PlatformMsgID:  "msg_100",
-		MentionsBot:    true,
-		SentAt:         now,
-		Source:         channel.SourcePush,
-	})
-	if isNew {
-		t.Fatalf("expected duplicate push message to be deduplicated")
-	}
-	if !merged.MentionsBot || merged.Text != "@机器人 订单报错" {
-		t.Fatalf("expected merged MentionsBot and text, got %+v", merged)
-	}
-}
 
 func TestParseDeviceFlowOutput(t *testing.T) {
 	raw := "\x1b[36m请打开 https://login.dingtalk.com/oauth2/device?code=1 授权，验证码: ABCD-1234\x1b[0m\n"
@@ -55,13 +21,21 @@ func TestDwsDeviceLoginManager_AndClientStatusLogout(t *testing.T) {
 	tmp := t.TempDir()
 	cfgDir := filepath.Join(tmp, "dws-cfg")
 	script := filepath.Join(tmp, "dws")
+	keychainDir := filepath.Join(tmp, "cli-keychain")
+	t.Setenv("DWS_KEYCHAIN_DIR", keychainDir)
+	t.Setenv("TEST_DWS_KEYCHAIN_DIR", keychainDir)
+	if err := os.Mkdir(keychainDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	body := `#!/bin/sh
 set -e
+[ "$DWS_KEYCHAIN_DIR" = "$TEST_DWS_KEYCHAIN_DIR" ]
+[ -d "$DWS_KEYCHAIN_DIR" ]
 if [ "$1" = "auth" ] && [ "$2" = "status" ]; then
-  if [ -f "$DWS_CONFIG_DIR/.authed" ]; then
+  if [ -f "$DWS_KEYCHAIN_DIR/.authed" ]; then
     echo '{"authenticated":true,"corp_name":"测试公司","user_name":"助理号","version_check":{"current":"v1.0.69"}}'
   else
-    echo '{"authenticated":false,"message":"未登录"}'
+    echo '{"authenticated":false,"message":"Token 刷新失败：旧版登录态","hint":"internal profile details"}'
   fi
   exit 0
 fi
@@ -69,12 +43,12 @@ if [ "$1" = "auth" ] && [ "$2" = "login" ]; then
   echo "请访问: https://login.dingtalk.com/device"
   echo "设备码: WXYZ-9876"
   sleep 0.1
-  touch "$DWS_CONFIG_DIR/.authed"
+  touch "$DWS_KEYCHAIN_DIR/.authed"
   echo "登录成功"
   exit 0
 fi
 if [ "$1" = "auth" ] && [ "$2" = "logout" ]; then
-  rm -f "$DWS_CONFIG_DIR/.authed"
+  rm -f "$DWS_KEYCHAIN_DIR/.authed"
   echo '{"success":true}'
   exit 0
 fi
@@ -87,7 +61,7 @@ exit 1
 	client := NewDwsClient(cfgDir)
 	client.Binary = script
 	stBefore, err := client.Status(context.Background())
-	if err != nil || !stBefore.Installed || stBefore.Authenticated {
+	if err != nil || !stBefore.Installed || stBefore.Authenticated || stBefore.Message != "dws 授权已失效，请使用设备码登录" {
 		t.Fatalf("expected installed unauthenticated status, got %+v err=%v", stBefore, err)
 	}
 
@@ -214,5 +188,24 @@ echo '{"messages":[{"messageId":"msg_bot_1","text":"您好，我是答疑助手"
 	}
 	if !msgs[0].IsBot || msgs[0].SenderName != "听鉴答疑助手" || msgs[0].SenderID != "DTwEh123" {
 		t.Fatalf("unexpected parsed robot message: %+v", msgs[0])
+	}
+}
+
+func TestDwsDeviceLoginShowsCredentialWriteFailure(t *testing.T) {
+	temp := t.TempDir()
+	script := filepath.Join(temp, "dws")
+	if err := os.WriteFile(script, []byte(`#!/bin/sh
+echo "save to keychain: open /private/keychain/token: read-only file system" >&2
+exit 2
+`), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	manager := NewDwsDeviceLoginManager()
+	if _, err := manager.Start(script, filepath.Join(temp, "config"), false, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	session := manager.WaitForCode(time.Second)
+	if session.Status != "failed" || session.Error != "dws 凭证目录所在文件系统为只读，请在有写入权限的环境中启动后端" {
+		t.Fatalf("expected credential write error, got %+v", session)
 	}
 }

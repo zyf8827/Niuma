@@ -27,7 +27,7 @@ func TestQARecord_PostgresHandoffAndProjectIsolation(t *testing.T) {
 	}
 	record := domain.QARecord{
 		ID: domain.NewID("qa"), ProjectID: project.ID, Question: "导出仍报错",
-		Status: domain.QAAnswered, ConversationID: "conv", SenderID: "asker", AnswerMessageID: "answer", Delivered: true, Conclusion: "需要排查", TokensIn: 10, CachedTokensIn: 4, TokensOut: 3, CreatedAt: now,
+		Status: domain.QAAnswered, SourceAccountID: "bot", SourceChannel: domain.IMFeishu, ConversationType: "group", ConversationID: "conv", SenderID: "asker", AnswerMessageID: "answer", Delivered: true, Conclusion: "需要排查", TokensIn: 10, CachedTokensIn: 4, TokensOut: 3, CreatedAt: now,
 	}
 	pending := record
 	pending.Status = domain.QARunning
@@ -55,7 +55,7 @@ func TestQARecord_PostgresHandoffAndProjectIsolation(t *testing.T) {
 		items[0].Status != domain.QAAnswered || items[0].CachedTokensIn != 4 || items[0].TokensIn != 10 || items[0].TokensOut != 3 {
 		t.Fatalf("records = %+v, err = %v", items, err)
 	}
-	match, err := st.FindQAFeedback(ctx, project.ID, "conv", "asker", "answer", now.Add(-time.Minute))
+	match, err := st.FindQAFeedback(ctx, project.ID, "conv", "asker", "answer", now.Add(-time.Minute), "bot", domain.IMFeishu, "group")
 	if err != nil || match == nil || match.ID != record.ID || match.TicketID != ticket.ID {
 		t.Fatalf("feedback match = %+v, err = %v", match, err)
 	}

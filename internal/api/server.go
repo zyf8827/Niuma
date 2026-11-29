@@ -21,7 +21,7 @@ import (
 	"niuma/internal/agents/curator"
 	"niuma/internal/agents/kbmigrator"
 	"niuma/internal/auth"
-	"niuma/internal/channel/dingtalk"
+	"niuma/internal/channel/imhttp"
 	"niuma/internal/config"
 	"niuma/internal/domain"
 	"niuma/internal/harness/llm"
@@ -44,6 +44,7 @@ type ScheduleLookup interface {
 
 type Server struct {
 	repoSyncMu     sync.Mutex
+	imConfigMu     sync.Mutex
 	cfgMu          sync.RWMutex
 	cfg            *config.Config
 	ticketLinkKey  func() ([]byte, error)
@@ -55,6 +56,7 @@ type Server struct {
 	repos          *repo.Service
 	notifier       *notify.Service
 	dingtalk       *dingtalkHub
+	imHTTP         imhttp.Client
 	mediaIndex     *media.MediaVectorIndex
 	sse            *SSEBroker
 	live           *LiveBroker
@@ -83,7 +85,7 @@ func NewServer(cfg *config.Config, st store.Store, authSvc *auth.Service, mem *m
 		sandbox:        sbx,
 		repos:          repo.NewService(cfg.Storage.DataDir),
 		notifier:       newNotifyService(cfg.Notify),
-		dingtalk:       newDingTalkHub(cfg.Storage.DataDir, cfg.Channel.DwsConfigDir),
+		dingtalk:       newDingTalkHub(),
 		mediaIndex:     media.NewMediaVectorIndexWithFile(filepath.Join(cfg.Storage.DataDir, "media_index.json")),
 		sse:            NewSSEBroker(),
 		live:           NewLiveBroker(),
@@ -114,7 +116,9 @@ func (s *Server) Router() http.Handler {
 		r.Get("/auth/login-options", s.handleLoginOptions)
 		r.Post("/auth/login", s.handleLogin)
 		r.Post("/auth/logout", s.handleLogout)
-		r.Post("/webhooks/dingtalk/{project_id}", s.handleDingTalkWebhook)
+		r.Post("/webhooks/dingtalk/accounts/{account_id}", s.handleIMAccountWebhook)
+		r.Post("/webhooks/{platform}/accounts/{account_id}", s.handleExternalIMCallback)
+		r.Get("/webhooks/{platform}/accounts/{account_id}", s.handleExternalIMCallback)
 
 		r.Group(func(r chi.Router) {
 			r.Use(s.auth.RequireAuth)
@@ -129,10 +133,12 @@ func (s *Server) Router() http.Handler {
 			// Projects & Agent Settings
 			r.Get("/projects", s.handleListProjects)
 			r.With(requireSuperAdmin).Post("/projects", s.handleCreateProject)
+			r.With(requireSuperAdmin).Get("/projects/{id}/im/accounts", s.handleListIMAccounts)
+			r.With(requireSuperAdmin).Post("/projects/{id}/im/accounts", s.handleSaveIMAccount)
+			r.With(requireSuperAdmin).Patch("/projects/{id}/im/accounts/{account_id}", s.handleSaveIMAccount)
+			r.With(requireSuperAdmin).Get("/projects/{id}/im/accounts/{account_id}/debug", s.handleIMAccountDebug)
+			r.With(requireSuperAdmin).Delete("/projects/{id}/im/accounts/{account_id}/debug", s.handleIMAccountDebug)
 			r.Get("/projects/{id}", s.handleGetProject)
-			r.Get("/projects/{id}/dingtalk/status", s.handleGetProjectDingTalkStatus)
-			r.Get("/projects/{id}/dingtalk/debug", s.handleListDingTalkDebug)
-			r.Delete("/projects/{id}/dingtalk/debug", s.handleClearDingTalkDebug)
 			r.With(requireSuperAdmin).Put("/projects/{id}/profile", s.handleUpdateProjectProfile)
 			r.With(requireSuperAdmin).Put("/projects/{id}/agent-config", s.handleUpdateAgentConfig)
 			r.With(requireSuperAdmin).Post("/projects/{id}/external-sources/test", s.handleTestExternalSource)
@@ -181,6 +187,8 @@ func (s *Server) Router() http.Handler {
 			r.Get("/tickets/{id}/tech-assist/file", s.handleGetTechAssistFile)
 			r.Post("/tickets/{id}/mark-fixed", s.handleMarkFixed)
 			r.Post("/tickets/{id}/relay-reply", s.handleTicketRelayReply)
+			r.Get("/tickets/{id}/im-deliveries/{delivery_id}", s.handleIMDelivery)
+			r.Get("/tickets/{id}/im-deliveries", s.handleListIMDeliveries)
 			r.Put("/tickets/{id}/human-conclusion", s.handlePutHumanConclusion)
 			r.Get("/tickets/{id}/export", s.handleExportTicket)
 
@@ -203,7 +211,6 @@ func (s *Server) Router() http.Handler {
 			r.With(requireSuperAdmin).Post("/system/models/test", s.handleTestModel)
 			r.With(requireSuperAdmin).Get("/system/model-usage", s.handleSystemModelUsage)
 			r.With(requireSuperAdmin).Post("/system/sandboxes/check", s.handleCheckSandbox)
-			r.With(requireSuperAdmin).Get("/system/dingtalk/status", s.handleGetDingTalkStatus)
 			r.With(requireSuperAdmin).Get("/system/dws/status", s.handleGetDwsStatus)
 			r.With(requireSuperAdmin).Get("/system/dws/groups", s.handleListDwsGroups)
 			r.With(requireSuperAdmin).Post("/system/dws/login/device", s.handleStartDwsDeviceLogin)
@@ -232,78 +239,6 @@ func requireSuperAdmin(next http.Handler) http.Handler {
 			return
 		}
 		next.ServeHTTP(w, r)
-	})
-}
-
-func (s *Server) handleDingTalkWebhook(w http.ResponseWriter, r *http.Request) {
-	projectID := chi.URLParam(r, "project_id")
-	prj, err := s.store.GetProject(r.Context(), projectID)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeErr(w, http.StatusNotFound, "project not found")
-			return
-		}
-		writeErr(w, http.StatusInternalServerError, "无法读取项目")
-		return
-	}
-	var appSecret string
-	if prj.AgentConfig.DingTalkBot != nil && prj.AgentConfig.DingTalkBot.Enabled {
-		appSecret = strings.TrimSpace(prj.AgentConfig.DingTalkBot.AppSecret)
-	}
-	if appSecret == "" {
-		s.cfgMu.RLock()
-		appSecret = strings.TrimSpace(s.cfg.Channel.DingTalkAppSecret)
-		s.cfgMu.RUnlock()
-	}
-	raw, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, "read body failed")
-		return
-	}
-	if appSecret != "" {
-		if err := dingtalk.VerifyCallbackSignature(appSecret, r.Header.Get("timestamp"), r.Header.Get("sign"), time.Now().UTC()); err != nil {
-			s.logger.Warn("dingtalk callback signature invalid", "project_id", projectID, "error", err)
-			parsed, _ := dingtalk.ParseBotCallbackFull(raw)
-			s.recordDingTalkInbound(projectID, "http", raw, parsed, err)
-			writeErr(w, http.StatusUnauthorized, "invalid dingtalk callback signature")
-			return
-		}
-	}
-	parsed, err := dingtalk.ParseBotCallbackFull(raw)
-	if err != nil {
-		s.recordDingTalkInbound(projectID, "http", raw, dingtalk.ParsedCallback{}, err)
-		writeErr(w, http.StatusBadRequest, "invalid dingtalk callback: "+err.Error())
-		return
-	}
-	if strings.TrimSpace(parsed.Message.ConvPlatformID) == "" || strings.TrimSpace(parsed.Message.PlatformMsgID) == "" {
-		miss := errors.New("conversationId and msgId are required")
-		s.recordDingTalkInbound(projectID, "http", raw, parsed, miss)
-		writeErr(w, http.StatusBadRequest, "conversationId and msgId are required")
-		return
-	}
-	s.recordDingTalkInbound(projectID, "http", raw, parsed, nil)
-
-	s.dingtalk.callbackWG.Add(1)
-	go func(pid string, p dingtalk.ParsedCallback) {
-		defer s.dingtalk.callbackWG.Done()
-		// Covers a configured dispatcher run (up to 10 minutes) when debounce is off and the call stays inline.
-		bgCtx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
-		defer cancel()
-		action, ticketID, procErr := s.ProcessDingTalkMessageWithExpiry(bgCtx, pid, p.Message, p.SessionWebhook, p.SessionWebhookExpiresAt)
-		if procErr != nil {
-			s.logger.Warn("dingtalk callback processing failed",
-				"project_id", pid, "conv", p.Message.ConvPlatformID, "msg_id", p.Message.PlatformMsgID, "error", procErr)
-			return
-		}
-		s.logger.Info("dingtalk callback processed",
-			"project_id", pid, "conv", p.Message.ConvPlatformID, "msg_id", p.Message.PlatformMsgID,
-			"action", action, "ticket_id", ticketID, "mentions_bot", p.Message.MentionsBot)
-	}(projectID, parsed)
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"accepted": true,
-		"async":    true,
-		"msg_id":   parsed.Message.PlatformMsgID,
 	})
 }
 
@@ -378,12 +313,6 @@ func publicProject(p *domain.Project) domain.Project {
 			clean[i] = src
 		}
 		public.AgentConfig.ExternalSources = clean
-	}
-	if p.AgentConfig.DingTalkBot != nil {
-		botCopy := *p.AgentConfig.DingTalkBot
-		botCopy.HasAppSecret = strings.TrimSpace(botCopy.AppSecret) != ""
-		botCopy.AppSecret = ""
-		public.AgentConfig.DingTalkBot = &botCopy
 	}
 	return public
 }
@@ -489,7 +418,6 @@ func (s *Server) handleUpdateProjectProfile(w http.ResponseWriter, r *http.Reque
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	s.reconfigureDingTalk()
 	writeJSON(w, http.StatusOK, publicProject(p))
 }
 
@@ -546,55 +474,6 @@ func (s *Server) handleUpdateAgentConfig(w http.ResponseWriter, r *http.Request)
 			src.HasHeaders = len(src.Headers) > 0
 		}
 	}
-	if cfg.DingTalkBot != nil {
-		bot := *cfg.DingTalkBot
-		bot.Mode = strings.ToLower(strings.TrimSpace(bot.Mode))
-		if bot.Mode == "" {
-			bot.Mode = "http"
-		}
-		if bot.Mode != "http" && bot.Mode != "stream" {
-			writeErr(w, http.StatusBadRequest, "dingtalk_bot.mode 仅支持 http 或 stream")
-			return
-		}
-		bot.AppKey = strings.TrimSpace(bot.AppKey)
-		bot.RobotCode = strings.TrimSpace(bot.RobotCode)
-		bot.AppSecret = strings.TrimSpace(bot.AppSecret)
-		if bot.AppSecret == "" && p.AgentConfig.DingTalkBot != nil {
-			bot.AppSecret = p.AgentConfig.DingTalkBot.AppSecret
-		}
-		bot.HasAppSecret = strings.TrimSpace(bot.AppSecret) != ""
-		if bot.Enabled && bot.AppKey != "" {
-			if allProjects, listErr := s.store.ListProjects(r.Context()); listErr == nil {
-				for _, other := range allProjects {
-					if other == nil || other.ID == p.ID || other.AgentConfig.DingTalkBot == nil || !other.AgentConfig.DingTalkBot.Enabled {
-						continue
-					}
-					if strings.EqualFold(strings.TrimSpace(other.AgentConfig.DingTalkBot.AppKey), bot.AppKey) {
-						writeErr(w, http.StatusBadRequest, "该钉钉机器人 AppKey 已绑定到项目「"+other.Name+"」，每个项目需绑定独立机器人")
-						return
-					}
-				}
-			}
-		}
-		cfg.DingTalkBot = &bot
-	}
-	if len(cfg.DingTalkGroups) > 0 {
-		var normalized []domain.DingTalkGroupBinding
-		seen := map[string]bool{}
-		for _, g := range cfg.DingTalkGroups {
-			g.ConversationID = strings.TrimSpace(g.ConversationID)
-			g.Name = strings.TrimSpace(g.Name)
-			if g.ConversationID == "" || seen[g.ConversationID] {
-				continue
-			}
-			if g.TriggerMode != "" {
-				g.TriggerMode = g.EffectiveTriggerMode()
-			}
-			seen[g.ConversationID] = true
-			normalized = append(normalized, g)
-		}
-		cfg.DingTalkGroups = normalized
-	}
 	// Enforce: all models are defined centrally in System Settings; projects may only select existing system model profiles.
 	s.cfgMu.RLock()
 	validProfiles := s.cfg.LLM.ModelProfiles
@@ -635,7 +514,6 @@ func (s *Server) handleUpdateAgentConfig(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	s.reconfigureDingTalk()
 	writeJSON(w, http.StatusOK, publicProject(p))
 }
 
@@ -807,7 +685,7 @@ func (s *Server) handleListTickets(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	writeJSON(w, http.StatusOK, map[string]any{"items": s.ticketListItems(r.Context(), items, q.Get("project_id"))})
 }
 
 func (s *Server) handleListProjectTickets(w http.ResponseWriter, r *http.Request) {
@@ -823,7 +701,7 @@ func (s *Server) handleListProjectTickets(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	writeJSON(w, http.StatusOK, map[string]any{"items": s.ticketListItems(r.Context(), items, chi.URLParam(r, "id"))})
 }
 
 func (s *Server) handleCreateTicket(w http.ResponseWriter, r *http.Request) {
@@ -1404,24 +1282,28 @@ func (s *Server) handleGetSystemConfig(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, s.systemConfigBody(false))
 }
 
-type channelConfigUpdateInput struct {
-	config.ChannelConfig
-	NewDingTalkAppSecret string `json:"dingtalk_app_secret"`
-}
-
 func (s *Server) handleUpdateSystemConfig(w http.ResponseWriter, r *http.Request) {
+	s.imConfigMu.Lock()
+	defer s.imConfigMu.Unlock()
 	var body struct {
-		Server    *publicServerConfig       `json:"server"`
-		LLM       *llmConfigUpdateInput     `json:"llm"`
-		Sandbox   *config.SandboxConfig     `json:"sandbox"`
-		Channel   *channelConfigUpdateInput `json:"channel"`
-		Harness   *config.HarnessConfig     `json:"harness"`
-		Notify    *config.NotifyConfig      `json:"notify"`
-		Retention *config.RetentionConfig   `json:"retention"`
+		Server    *publicServerConfig     `json:"server"`
+		LLM       *llmConfigUpdateInput   `json:"llm"`
+		Sandbox   *config.SandboxConfig   `json:"sandbox"`
+		Channel   *config.ChannelConfig   `json:"channel"`
+		Harness   *config.HarnessConfig   `json:"harness"`
+		Notify    *config.NotifyConfig    `json:"notify"`
+		Retention *config.RetentionConfig `json:"retention"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid config payload: "+err.Error())
 		return
+	}
+	if body.Channel != nil {
+		secs := body.Channel.DingTalkPollIntervalSec
+		if secs != 0 && (secs < config.DwsPollIntervalMin || secs > config.DwsPollIntervalMax) {
+			writeErr(w, http.StatusBadRequest, "dws 拉取间隔须为 10 到 300 秒")
+			return
+		}
 	}
 	var publicBase string
 	if body.Server != nil {
@@ -1487,26 +1369,8 @@ func (s *Server) handleUpdateSystemConfig(w http.ResponseWriter, r *http.Request
 		s.cfg.Sandbox = *body.Sandbox
 	}
 	if body.Channel != nil {
-		mode := strings.ToLower(strings.TrimSpace(body.Channel.DingTalkBotMode))
-		if mode == "" {
-			mode = "http"
-		}
-		if mode != "http" && mode != "stream" {
-			s.cfgMu.Unlock()
-			writeErr(w, http.StatusBadRequest, "dingtalk_bot_mode 仅支持 http 或 stream")
-			return
-		}
-		ch := body.Channel.ChannelConfig
-		ch.DingTalkBotMode = mode
-		ch.DingTalkAppKey = strings.TrimSpace(ch.DingTalkAppKey)
-		ch.DingTalkRobotCode = strings.TrimSpace(ch.DingTalkRobotCode)
-		if sec := strings.TrimSpace(body.Channel.NewDingTalkAppSecret); sec != "" {
-			ch.DingTalkAppSecret = sec
-		} else {
-			ch.DingTalkAppSecret = s.cfg.Channel.DingTalkAppSecret
-		}
+		ch := *body.Channel
 		ch.DingTalkOpenAPIBase = s.cfg.Channel.DingTalkOpenAPIBase
-		ch.HasDingTalkAppSecret = strings.TrimSpace(ch.DingTalkAppSecret) != ""
 		s.cfg.Channel = ch
 	}
 	if body.Harness != nil {
@@ -1564,7 +1428,7 @@ type publicServerConfig struct {
 // Session secret, database URL, and provider keys stay out of the payload.
 func (s *Server) systemConfigBody(embeddingChanged bool) map[string]any {
 	ch := s.cfg.Channel
-	ch.HasDingTalkAppSecret = strings.TrimSpace(ch.DingTalkAppSecret) != ""
+	ch.DingTalkPollIntervalSec = ch.DwsPollSeconds()
 	resp := map[string]any{
 		"server": publicServerConfig{
 			PublicBaseURL:        s.cfg.Server.PublicBaseURL,

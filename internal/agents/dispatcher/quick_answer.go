@@ -82,6 +82,7 @@ func (o *Orchestrator) handleQA(ctx context.Context, create *createTicketTool, p
 		ID: domain.NewID("qa"), ProjectID: create.prj.ID, Question: question,
 		Status: domain.QARunning, CreatedAt: time.Now().UTC(),
 		ConversationID: create.convID, SenderID: create.inbound.SenderID,
+		SourceAccountID: create.inbound.AccountID, SourceChannel: create.inbound.Channel, ConversationType: string(create.inbound.ConvType),
 		QuestionMessageID: create.inbound.PlatformMsgID, ConversationInput: input.String(),
 	}
 	if err := o.store.SaveQARecord(ctx, record); err != nil {
@@ -130,14 +131,21 @@ func (o *Orchestrator) handleQA(ctx context.Context, create *createTicketTool, p
 		result, err := create.Run(ctx, args, nil)
 		if err != nil || result.IsError {
 			record.TransferFailed = true
+			if err == nil {
+				err = errors.New("QA handoff ticket write failed")
+			}
 			return tool.Result{Output: "转工单失败", Yields: true}, errors.Join(err, save())
 		}
 		return result, nil
 	}
 	if create.replyTool != nil {
+		if record.Status == domain.QAAnswered {
+			create.replyTool.qaRecordID = record.ID
+			defer func() { create.replyTool.qaRecordID = "" }()
+		}
 		args, _ := json.Marshal(map[string]any{"text": record.Conclusion, "mention_ids": []string{create.inbound.SenderID}})
 		result, err := create.replyTool.Run(ctx, args, nil)
-		if err == nil && !result.IsError && record.Status == domain.QAAnswered {
+		if err == nil && !result.IsError && record.Status == domain.QAAnswered && strings.HasPrefix(result.Output, "sent:") {
 			record.Delivered = true
 			record.AnswerMessageID = strings.TrimPrefix(result.Output, "sent:")
 			return result, save()
@@ -159,11 +167,11 @@ func FindQAFeedback(ctx context.Context, st store.Store, projectID, convID strin
 		return nil, nil
 	}
 	since := time.Now().Add(-30 * time.Minute)
-	previous, err := st.FindQAFeedback(ctx, projectID, convID, in.SenderID, in.ReplyToMsgID, since)
-	// DingTalk session webhooks return a local ID rather than a quotable platform ID.
-	if err == nil && previous == nil && in.ReplyToMsgID != "" {
-		previous, err = st.FindQAFeedback(ctx, projectID, convID, in.SenderID, "", since)
-		if previous != nil && previous.AnswerMessageID != "" && !strings.HasPrefix(previous.AnswerMessageID, "dtmsg_") {
+	previous, err := st.FindQAFeedback(ctx, projectID, convID, in.SenderID, in.ReplyToMsgID, since, in.AccountID, in.Channel, string(in.ConvType))
+	// Transports without a quotable answer can still match a unique recent answer on explicit triggers.
+	if err == nil && previous == nil && in.ReplyToMsgID != "" && (in.MentionsBot || in.ConvType == channel.ConvDirect) {
+		previous, err = st.FindQAFeedback(ctx, projectID, convID, in.SenderID, "", since, in.AccountID, in.Channel, string(in.ConvType))
+		if previous != nil && previous.AnswerMessageID != "" {
 			previous = nil
 		}
 	}

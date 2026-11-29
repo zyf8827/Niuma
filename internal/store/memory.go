@@ -33,6 +33,10 @@ type MemoryStore struct {
 	users            map[string]*domain.User
 	sessions         map[string]authSessionRecord
 	projects         map[string]*domain.Project
+	imAccounts       map[string]domain.IMAccount
+	imInbox          map[string]domain.IMInbound
+	imOutbox         map[string]domain.IMDelivery
+	imGroupClaims    map[[3]string]string
 	projectRepos     map[string]*domain.ProjectRepo
 	agentLeases      map[string]ticketAgentLease
 	tickets          map[string]*domain.Ticket
@@ -58,6 +62,8 @@ func (m *MemoryStore) SetChangeNotifier(fn Notifier) { m.changes.set(fn) }
 func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{
 		users:         make(map[string]*domain.User),
+		imInbox:       make(map[string]domain.IMInbound),
+		imOutbox:      make(map[string]domain.IMDelivery),
 		sessions:      make(map[string]authSessionRecord),
 		projects:      make(map[string]*domain.Project),
 		projectRepos:  make(map[string]*domain.ProjectRepo),
@@ -340,7 +346,7 @@ func cloneTicket(t *domain.Ticket) *domain.Ticket {
 	return &cp
 }
 
-func (m *MemoryStore) CreateTicket(_ context.Context, t *domain.Ticket, events ...*domain.TicketEvent) error {
+func (m *MemoryStore) CreateTicket(ctx context.Context, t *domain.Ticket, events ...*domain.TicketEvent) error {
 	m.mu.Lock()
 	var qaIDs []string
 	for _, event := range events {
@@ -355,6 +361,13 @@ func (m *MemoryStore) CreateTicket(_ context.Context, t *domain.Ticket, events .
 	if err := m.checkSourceKeysLocked(t.ID, events); err != nil {
 		m.mu.Unlock()
 		return err
+	}
+	if err := m.recordIMEffectLocked(ctx, t.ID); err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	if ack := imAcknowledgement(ctx, t); ack.ID != "" {
+		_, _ = m.queueIMDeliveryLocked(ack)
 	}
 	m.tickets[t.ID] = cloneTicket(t)
 	for _, event := range events {
@@ -385,7 +398,7 @@ func (m *MemoryStore) ListTickets(_ context.Context, f TicketFilter) ([]*domain.
 	q := strings.ToLower(strings.TrimSpace(f.Query))
 	var out []*domain.Ticket
 	for _, t := range m.tickets {
-		if f.ProjectID != "" && t.ProjectID != f.ProjectID {
+		if f.ProjectID != "" && t.ProjectID != f.ProjectID || f.ConversationID != "" && f.ConversationID != t.ConversationID || f.AccountID != "" && f.AccountID != t.SourceAccountID {
 			continue
 		}
 		if f.Status != "" && t.Status != f.Status {

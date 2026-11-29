@@ -19,6 +19,7 @@ interface Description {
 }
 
 const eventMeta: Record<string, { label: string; color: string; dot: Description['dot'] }> = {
+  im_delivery_confirmed: { label: 'IM 投递', color: 'green', dot: 'green' },
   im_message: { label: 'IM 消息', color: 'blue', dot: 'blue' },
   web_question: { label: '网页提问', color: 'blue', dot: 'blue' },
   supplement_received: { label: '收到补充材料', color: 'blue', dot: 'blue' },
@@ -64,7 +65,7 @@ export function resolutionLabel(value?: unknown): string {
 
 // Reasons that are identifiers rather than free text; anything else is shown as written.
 const statusReasonLabels: Record<string, string> = {
-  dingtalk_dispatcher_created: '钉钉调度建单',
+  dingtalk_dispatcher_created: 'IM 调度建单',
   'ticket created': '创建工单',
   auto_closed: '超时自动关闭',
   waiting_info_timeout: '等待补充超时',
@@ -408,6 +409,9 @@ function describeEvent(ev: TicketEvent): Description {
   const base = { label: meta.label, color: meta.color, dot: meta.dot, actor: actorLabel(ev, p) };
 
   switch (ev.type) {
+    case 'im_delivery_confirmed':
+      return { ...base, summary: <Headline>原 IM 平台已确认发送</Headline> };
+
     case 'im_message':
       return { ...base, summary: <Quote>{textOf(p.text) || '（无文字内容）'}</Quote> };
 
@@ -593,7 +597,7 @@ function describeEvent(ev: TicketEvent): Description {
       return describeConclusion(p, base.actor);
 
     case 'human_relay_sent': {
-      const target = textOf(p.conversation_type) === 'direct' ? '钉钉单聊' : '钉钉群';
+      const target = textOf(p.conversation_type) === 'direct' ? '原单聊' : '原群聊';
       return {
         ...base,
         summary: (

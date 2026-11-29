@@ -2,6 +2,7 @@ package channel
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"regexp"
 	"strings"
@@ -38,6 +39,8 @@ type InboundAttachment struct {
 }
 
 type InboundMessage struct {
+	ProjectID      string
+	AccountID      string
 	Channel        string
 	ConvPlatformID string
 	ConvType       ConvType
@@ -96,4 +99,46 @@ func (g *OutboundGuard) Check(ticket *domain.Ticket, content string, isHumanManu
 		}
 	}
 	return nil
+}
+
+// ConversationRef identifies one route. A direct conversation includes its peer.
+type ConversationRef struct {
+	ProjectID, Platform, AccountID string
+	Kind                           ConvType
+	ConversationID, PeerID         string
+}
+
+func (m InboundMessage) ConversationRef() ConversationRef {
+	ref := ConversationRef{ProjectID: m.ProjectID, Platform: m.Channel, AccountID: m.AccountID, Kind: m.ConvType, ConversationID: m.ConvPlatformID}
+	if m.ConvType == ConvDirect {
+		ref.PeerID = m.SenderID
+	}
+	return ref
+}
+
+func (r ConversationRef) Key() string {
+	raw, _ := json.Marshal(r)
+	return string(raw)
+}
+
+func (m InboundMessage) DedupeKey() string {
+	raw, _ := json.Marshal([2]string{m.ConversationRef().Key(), m.PlatformMsgID})
+	return string(raw)
+}
+
+func (r ConversationRef) MatchesTicket(t *domain.Ticket) bool {
+	return t != nil && t.ProjectID == r.ProjectID && t.SourceChannel == r.Platform &&
+		t.SourceAccountID == r.AccountID && t.ConversationType == string(r.Kind) &&
+		t.ConversationID == r.ConversationID && (r.Kind != ConvDirect || r.PeerID != "" && t.ReporterID == r.PeerID)
+}
+
+func (m InboundMessage) TicketSourceKey() string {
+	if m.PlatformMsgID == "" {
+		return ""
+	}
+	return domain.SourceKey("im", m.DedupeKey())
+}
+
+type TicketSender interface {
+	SendTicketText(ctx context.Context, ticket *domain.Ticket, convID, text string, mentions []string, qaRecordID string) (id string, queued bool, err error)
 }

@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"niuma/internal/channel"
@@ -19,6 +18,8 @@ import (
 )
 
 var ErrAuthExpired = errors.New("dws assistant auth expired or unauthenticated")
+
+var ErrDwsRateLimited = errors.New("dws group polling rate limited")
 
 // DwsClient invokes the official DingTalk Workspace CLI (`dws`) with an isolated assistant config dir
 // to pull full group chat history (D08), list joined groups, send fallback messages, and read DingTalk docs.
@@ -79,11 +80,14 @@ func (c *DwsClient) CheckAuthStatus(ctx context.Context) error {
 
 // ListGroups returns DingTalk groups joined by the currently authenticated dws assistant account.
 func (c *DwsClient) ListGroups(ctx context.Context) ([]DwsGroup, error) {
-	out, err := c.run(ctx, "chat", "+my-groups", "--format", "json")
+	out, err := c.run(ctx, "chat", "+my-groups", "--format", "json", "--page-all", "--page-delay", "100")
 	if err != nil {
 		return nil, err
 	}
 	rawList := extractJSONObjectList(out, "groups", "items", "conversations", "data")
+	if rawList == nil {
+		return nil, errors.New("unexpected dws group list response")
+	}
 	groups := make([]DwsGroup, 0, len(rawList))
 	for _, m := range rawList {
 		convID := firstStringField(m, "openConversationId", "open_conversation_id", "conversationId", "conversation_id", "id")
@@ -131,6 +135,9 @@ func (c *DwsClient) ListGroupMessages(ctx context.Context, groupID string, limit
 	out, err := c.run(ctx, "chat", "message", "list", "--conversation-id", groupID, "--limit", fmt.Sprintf("%d", limit), "--format", "json")
 	if err != nil {
 		return nil, err
+	}
+	if dwsRateLimited(out) {
+		return nil, ErrDwsRateLimited
 	}
 	rawList := extractJSONObjectList(out, "messages", "items", "data")
 	if rawList == nil {
@@ -276,14 +283,11 @@ func (c *DwsClient) DownloadMessageResource(ctx context.Context, convID, msgID, 
 
 	cmd := exec.CommandContext(runCtx, bin, args...)
 	cmd.Dir = destDir
-	cmd.Env = os.Environ()
-	if c.ConfigDir != "" {
-		if absCfg, err := filepath.Abs(c.ConfigDir); err == nil {
-			cmd.Env = append(cmd.Env, "DWS_CONFIG_DIR="+absCfg)
-		} else {
-			cmd.Env = append(cmd.Env, "DWS_CONFIG_DIR="+c.ConfigDir)
-		}
+	env, err := dwsEnv(c.ConfigDir)
+	if err != nil {
+		return "", err
 	}
+	cmd.Env = env
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -376,50 +380,53 @@ func parseDwsTimestamp(m map[string]any, keys ...string) time.Time {
 	return time.Now().UTC()
 }
 
+func dwsRateLimited(raw []byte) bool {
+	type failure struct {
+		Reason     string `json:"reason"`
+		StatusCode int    `json:"status_code"`
+	}
+	var response struct {
+		failure
+		Error failure `json:"error"`
+	}
+	return json.Unmarshal(raw, &response) == nil &&
+		(response.Reason == "rate_limited" || response.StatusCode == 429 ||
+			response.Error.Reason == "rate_limited" || response.Error.StatusCode == 429)
+}
+
+// dwsEnv selects the assistant configuration. The CLI resolves its own credential storage.
+func dwsEnv(configDir string) ([]string, error) {
+	env := os.Environ()
+	if configDir == "" {
+		return env, nil
+	}
+	dir, err := filepath.Abs(configDir)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	return append(env, "DWS_CONFIG_DIR="+dir), nil
+}
+
 func (c *DwsClient) run(ctx context.Context, args ...string) ([]byte, error) {
 	tctx, cancel := context.WithTimeout(ctx, c.Timeout)
 	defer cancel()
 	cmd := exec.CommandContext(tctx, c.Binary, args...)
-	if c.ConfigDir != "" {
-		cmd.Env = append(cmd.Environ(), "DWS_CONFIG_DIR="+c.ConfigDir)
+	env, err := dwsEnv(c.ConfigDir)
+	if err != nil {
+		return nil, err
 	}
+	cmd.Env = env
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("dws %s: %w (%s)", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+		if dwsRateLimited(stdout.Bytes()) || dwsRateLimited(stderr.Bytes()) || strings.Contains(strings.ToLower(stderr.String()), "http 429") {
+			return stdout.Bytes(), ErrDwsRateLimited
+		}
+		return stdout.Bytes(), fmt.Errorf("dws %s: %w (%s)", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
 	}
 	return stdout.Bytes(), nil
-}
-
-// DedupeIngester merges messages from Push (Stream bot @callback) and Pull (dws poll) by (conv, msgID).
-type DedupeIngester struct {
-	mu   sync.Mutex
-	seen map[string]channel.InboundMessage
-}
-
-func NewDedupeIngester() *DedupeIngester {
-	return &DedupeIngester{seen: make(map[string]channel.InboundMessage)}
-}
-
-// Ingest returns true if this is a newly seen message; if already seen from the other source, merges MentionsBot and returns false.
-func (d *DedupeIngester) Ingest(msg channel.InboundMessage) (isNew bool, merged channel.InboundMessage) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	key := msg.ConvPlatformID + "::" + msg.PlatformMsgID
-	if prev, exists := d.seen[key]; exists {
-		if msg.MentionsBot {
-			prev.MentionsBot = true
-		}
-		if prev.Text == "" && msg.Text != "" {
-			prev.Text = msg.Text
-		}
-		if prev.ReplyToMsgID == "" && msg.ReplyToMsgID != "" {
-			prev.ReplyToMsgID = msg.ReplyToMsgID
-		}
-		d.seen[key] = prev
-		return false, prev
-	}
-	d.seen[key] = msg
-	return true, msg
 }

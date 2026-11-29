@@ -74,8 +74,14 @@ func ApplyWaitingTimeoutsWithNotify(ctx context.Context, st store.Store, now tim
 				}
 				target, reason = domain.TicketStatusEscalated, "tech_assist_timeout"
 			}
-			if status == domain.TicketStatusWaitingInfo && (tk.LastActivityAt.IsZero() || now.Sub(tk.LastActivityAt) < age) {
-				continue
+			if status == domain.TicketStatusWaitingInfo {
+				started, err := customerResponseWindow(ctx, st, tk, tk.LastActivityAt)
+				if err != nil {
+					return count, err
+				}
+				if started.IsZero() || now.Sub(started) < age {
+					continue
+				}
 			}
 			if target == domain.TicketStatusClosed {
 				tk.Resolution = reason
@@ -100,4 +106,23 @@ func ApplyWaitingTimeoutsWithNotify(ctx context.Context, st store.Store, now tim
 		}
 	}
 	return count, nil
+}
+
+// customerResponseWindow uses confirmed delivery for IM tickets and supports later ticket activity.
+func customerResponseWindow(ctx context.Context, st store.Store, tk *domain.Ticket, activity time.Time) (time.Time, error) {
+	if tk.SourcePlatform() == "web" {
+		return activity, nil
+	}
+	if tk.SourceAccountID == "" {
+		return time.Time{}, nil
+	}
+	events, err := st.ListTicketEvents(ctx, tk.ID)
+	if err != nil {
+		return time.Time{}, err
+	}
+	sent := domain.IMStatusSentAt(tk, events)
+	if !sent.IsZero() && activity.After(sent) {
+		sent = activity
+	}
+	return sent, nil
 }

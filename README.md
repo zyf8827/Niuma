@@ -68,9 +68,9 @@
   - 入库轻预处理：离线 RapidOCR + VLM 描述 + `ffmpeg` 场景突变与定时保底抽帧 + 长音频防打爆截断与分段切片 ASR。
   - 排障按需深挖：Agent 可主动调用 `ocr_parse`、`video_extract_frames`、`visual_similar_search` 等多模态工具定位报错细节与历史相似视觉工单。
 
-### 5. 统一模型配置中心与钉钉接入
+### 5. 统一模型配置中心与 IM 接入
 - **集中式模型管理**：所有 LLM Provider 与 Model Profile（对话、视觉、OCR、ASR、Embedding、Rerank）统一在「系统设置」维护，支持 OpenAI / vLLM 标准接口协议；项目级**仅允许选择**系统已定义的模型配置，按 `项目角色 > 项目默认 > 系统角色默认 > 系统全局默认` 四级继承。
-- **钉钉双通道同步**：结合钉钉机器人回调/Stream（实时接收 `@bot`）与 `dws` 定时/即时拉取，补全群聊非 `@` 上下文并按 `(conv, msgId)` 幂等去重；支持多渠道通知（钉钉 / 邮件 / Webhook / 站内信）与告警去重。
+- **独立 IM 账号**。一个项目可绑定多个钉钉、飞书和企业微信 Bot。钉钉支持 HTTP、Stream 和可选的 dws 群上下文轮询。三种平台的消息按账号与会话隔离，工单回信发往原会话。
 
 ---
 
@@ -80,7 +80,7 @@
 
 ![牛马运行架构。钉钉消息由调度 Agent 分流到知识问答或工单排障。工作台也可建单、补充证据或接管。工单任务由 Go 进程内的调度器认领，结论须经证据核验。后台任务负责知识库迁移、关单知识整理和角色记忆反思。](docs/assets/niuma-architecture.png)
 
-调度 Agent 统一回复钉钉消息，知识问答可以直接答复，也可以转成工单。工单 Agent 按事件排查，技术人员在工作台补充证据后可继续由 AI 跟进，人工接管后 AI 静默。符合条件的工单关闭后，策展 Agent 会将可复用的经验写入项目知识库。[查看接线细节与运行边界](docs/agents/项目现状与边界.md)
+调度 Agent 统一回复 IM 消息，知识问答可以直接答复，也可以转成工单。工单 Agent 按事件排查，技术人员在工作台补充证据后可继续由 AI 跟进，人工接管后 AI 静默。符合条件的工单关闭后，策展 Agent 会将可复用的经验写入项目知识库。[查看接线细节与运行边界](docs/agents/项目现状与边界.md)
 
 ### 工单状态机
 
@@ -218,7 +218,7 @@ NiuMa/
 │   │   └── curator/            # 知识库策展 + Pinned 安全记忆反思
 │   ├── api/                    # chi HTTP 路由、Webhook、SSE 实时事件流
 │   ├── auth/                   # 登录会话与 RBAC 权限控制
-│   ├── channel/                # IM 渠道抽象与钉钉实现（Bot 卡片 / Callback / dws 拉取去重）
+│   ├── channel/                # IM 渠道抽象与钉钉、飞书、企业微信适配
 │   ├── config/                 # 分层配置加载、默认值审计与系统/项目模型校验
 │   ├── conversation/           # 多并发群聊会话归因器（Correlator）
 │   ├── domain/                 # 核心领域模型（Project / Ticket / Memory / Config）

@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"niuma/internal/auth"
+	"niuma/internal/channel/dingtalk"
 	"niuma/internal/config"
 	"niuma/internal/domain"
 	"niuma/internal/store"
@@ -54,6 +56,9 @@ if [ "$1" = "auth" ] && [ "$2" = "login" ]; then
     exit 0
   fi
   sleep 0.1
+  if [ -f "$DWS_CONFIG_DIR/.fail" ]; then
+    exit 2
+  fi
   touch "$DWS_CONFIG_DIR/.authed"
   exit 0
 fi
@@ -85,9 +90,6 @@ exit 1
 	s := NewServer(cfg, st, authSvc, nil, nil, nil, slog.Default())
 	s.dingtalk.mu.Lock()
 	s.dingtalk.dwsBinary = fakeDws
-	if s.dingtalk.dwsClient != nil {
-		s.dingtalk.dwsClient.Binary = fakeDws
-	}
 	s.dingtalk.mu.Unlock()
 	router := s.Router()
 
@@ -143,6 +145,37 @@ exit 1
 		t.Fatal("device login did not complete in time")
 	}
 
+	// A failed authorization attempt leaves the active credentials usable.
+	failMarker := filepath.Join(cfg.Channel.DwsConfigDir, ".fail")
+	if err := os.WriteFile(failMarker, []byte("1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if res := doReq(http.MethodPost, "/api/v1/system/dws/login/device", adminTok, `{}`); res.Code != http.StatusOK {
+		t.Fatalf("start retry: %d", res.Code)
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		res := doReq(http.MethodGet, "/api/v1/system/dws/login/device", adminTok, "")
+		if strings.Contains(res.Body.String(), `"status":"failed"`) {
+			if !strings.Contains(res.Body.String(), `"authenticated":true`) {
+				t.Fatalf("retry result lost current credential status: %s", res.Body.String())
+			}
+			status := doReq(http.MethodGet, "/api/v1/system/dws/status", adminTok, "")
+			if status.Code != http.StatusOK || !strings.Contains(status.Body.String(), `"login_session":null`) ||
+				!strings.Contains(status.Body.String(), `"authenticated":true`) {
+				t.Fatalf("status should omit past failure while authorized: %d %s", status.Code, status.Body.String())
+			}
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if time.Now().After(deadline) {
+		t.Fatal("failed login did not complete")
+	}
+	if err := os.Remove(failMarker); err != nil {
+		t.Fatal(err)
+	}
+
 	// Logout clears auth.
 	outResp := doReq(http.MethodPost, "/api/v1/system/dws/logout", adminTok, `{}`)
 	if outResp.Code != http.StatusOK || !strings.Contains(outResp.Body.String(), `"authenticated":false`) {
@@ -159,5 +192,75 @@ exit 1
 	cancelResp := doReq(http.MethodPost, "/api/v1/system/dws/login/cancel", adminTok, `{}`)
 	if cancelResp.Code != http.StatusOK || !strings.Contains(cancelResp.Body.String(), `"status":"cancelled"`) {
 		t.Fatalf("cancel login failed: %d %s", cancelResp.Code, cancelResp.Body.String())
+	}
+
+	if err := st.CreateProject(ctx, &domain.Project{ID: "manual", Key: "MAN", Name: "Manual"}); err != nil {
+		t.Fatal(err)
+	}
+	const path = "/api/v1/projects/manual/im/accounts"
+	const bot = `{"platform":"dingtalk","name":"钉钉","app_key":"bot-key","app_secret":"test-secret","enabled":true,"pull_context":true`
+	if res := doReq(http.MethodPost, path, adminTok, bot+`}`); res.Code != http.StatusBadRequest {
+		t.Fatalf("enable polling without groups: %d", res.Code)
+	}
+	configured := doReq(http.MethodPost, path, adminTok, bot+`,"dws_group_ids":[" cid_manual ","cid_manual",""]}`)
+	if configured.Code != http.StatusCreated || !strings.Contains(configured.Body.String(), `"dws_group_ids":["cid_manual"]`) {
+		t.Fatalf("save manual group without dws login or a bot callback: %d %s", configured.Code, configured.Body.String())
+	}
+}
+
+func TestDwsPollingSharesOneIntervalAndStopsOnRateLimit(t *testing.T) {
+	ctx := t.Context()
+	st := store.NewMemoryStore()
+	for _, id := range []string{"project-a", "project-b"} {
+		if err := st.CreateProject(ctx, &domain.Project{ID: id, Key: id, Name: id}); err != nil {
+			t.Fatal(err)
+		}
+		account := &domain.IMAccount{ID: id + "-bot", ProjectID: id, Platform: domain.IMDingTalk, Mode: "http",
+			AppKey: id, Enabled: true, DwsGroupIDs: []string{id + "-group"}, PullContext: true}
+		if err := st.SaveIMAccount(ctx, account); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := config.Default()
+	cfg.Storage.DataDir = t.TempDir()
+	s := NewServer(cfg, st, auth.NewService(st), nil, nil, nil, slog.Default())
+	targets, err := s.dwsPollTargets(ctx)
+	if err != nil || len(targets) != 2 || targets[0].projectID == targets[1].projectID {
+		t.Fatalf("one round should gather both projects: %+v %v", targets, err)
+	}
+
+	fake := filepath.Join(cfg.Storage.DataDir, "dws-test")
+	calls := filepath.Join(cfg.Storage.DataDir, "calls")
+	t.Setenv("DWS_TEST_CALLS", calls)
+	if err := os.WriteFile(fake, []byte(`#!/bin/sh
+if [ "$1" = auth ]; then
+  echo '{"authenticated":true}'
+else
+  echo poll >> "$DWS_TEST_CALLS"
+  echo '{"error":{"reason":"rate_limited"}}' >&2
+  exit 1
+fi
+`), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s.dingtalk.dwsBinary = fake
+	s.dingtalk.dwsLastPoll = time.Now().Add(-15 * time.Second)
+	if err := s.PollDingTalkGroups(ctx); err != nil {
+		t.Fatalf("round should wait for global interval: %v", err)
+	}
+	if _, err := os.Stat(calls); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("poll ran before the interval elapsed: %v", err)
+	}
+
+	cfg.Channel.DingTalkPollIntervalSec = 10
+	if err := s.PollDingTalkGroups(ctx); !errors.Is(err, dingtalk.ErrDwsRateLimited) {
+		t.Fatalf("expected rate limit with updated global interval: %v", err)
+	}
+	if err := s.PollDingTalkGroups(ctx); err != nil {
+		t.Fatalf("round should wait after rate limit: %v", err)
+	}
+	got, err := os.ReadFile(calls)
+	if err != nil || string(got) != "poll\n" {
+		t.Fatalf("other groups must wait after rate limit: %q %v", got, err)
 	}
 }

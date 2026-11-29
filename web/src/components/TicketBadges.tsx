@@ -1,5 +1,5 @@
 import { Tag, Tooltip } from 'antd';
-import type { HandlingMode, IssueKind, TicketStatus } from '../types/domain';
+import type { HandlingMode, IssueKind, TicketSource, TicketStatus } from '../types/domain';
 
 export const priorityLevels = [
   { value: 'P1', name: '紧急', rule: '生产不可用，或错误正在扩散', color: 'red' },
@@ -86,4 +86,15 @@ export function IssueKindTag({ kind }: { kind: IssueKind }) {
   if (kind === 'bug') return <Tag color="error">BUG</Tag>;
   if (kind === 'enhancement') return <Tag color="orange">待优化</Tag>;
   return null;
+}
+
+export function ticketSourceLabel(source?: TicketSource): string {
+  if (!source) return '来源未知';
+  const platforms: Record<string, string> = { web: 'Web', dingtalk: '钉钉', feishu: '飞书', wecom: '企业微信' };
+  const conversation = source.conversation_type === 'direct' ? '单聊' : source.conversation_type === 'group' ? '群聊' : '';
+  return [platforms[source.platform] ?? 'IM', conversation, source.bot_name].filter(Boolean).join(' · ');
+}
+
+export function TicketSourceTag({ source }: { source?: TicketSource }) {
+  return <Tag color={source?.conversation_type === 'direct' ? 'purple' : source?.conversation_type === 'group' ? 'blue' : undefined}>{ticketSourceLabel(source)}</Tag>;
 }

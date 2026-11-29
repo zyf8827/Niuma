@@ -34,9 +34,9 @@ import { api } from '../api/client';
 import { CodeEditor } from '../components/CodeEditor';
 import { ProjectQARecords } from '../components/ProjectQARecords';
 import { ProjectReposPanel } from '../components/ProjectReposPanel';
-import { HandlingModeTag, IssueKindTag, PriorityTag, TicketStatusTag, priorityLevels } from '../components/TicketBadges';
+import { HandlingModeTag, IssueKindTag, PriorityTag, TicketSourceTag, TicketStatusTag, priorityLevels } from '../components/TicketBadges';
 import { ProjectKBPanel } from '../components/kb/ProjectKBPanel';
-import { ProjectDingTalkGroupsCard } from '../components/ProjectDingTalkGroupsCard';
+import { ProjectIMAccounts } from '../components/ProjectIMAccounts';
 import { ProjectRuntimePanel } from '../components/ProjectRuntimePanel';
 import {
   blankTechAssistTargetSecrets,
@@ -276,9 +276,6 @@ export function ProjectDetailPage() {
   }
 
   const project = detail.project;
-  const dingtalkOrigin = (sysCfg?.server?.public_base_url || sysCfg?.server?.default_public_base_url || '')
-    .trim()
-    .replace(/\/$/, '');
 
   const pane = (key: ProjectSection, children: ReactNode) =>
     visited.includes(key) ? (
@@ -339,6 +336,7 @@ export function ProjectDetailPage() {
             columns={[
               { title: '编号', dataIndex: 'number', width: 116, ellipsis: true, render: (v: string) => <Typography.Text strong>{v}</Typography.Text> },
               { title: '标题', dataIndex: 'title', ellipsis: true },
+              { title: '来源', render: (_, item) => <TicketSourceTag source={item.source} /> },
               { title: '状态', dataIndex: 'status', width: 126, render: (s) => <TicketStatusTag status={s} /> },
               { title: '模式', dataIndex: 'handling_mode', width: 108, render: (m) => <HandlingModeTag mode={m} /> },
               { title: '类型', dataIndex: 'issue_kind', width: 100, render: (k) => <IssueKindTag kind={k} /> },
@@ -385,16 +383,13 @@ export function ProjectDetailPage() {
             </nav>
           )}
           <div className="niuma-settings-body">
-            {pane('dingtalk', (
-        <Card title="钉钉接入" styles={{ body: { padding: '18px 20px 20px' } }}>
-          <ProjectDingTalkGroupsCard
-            project={project}
-            canEdit={isSuperAdmin}
-            callbackURL={dingtalkOrigin ? `${dingtalkOrigin}/api/v1/webhooks/dingtalk/${project.id}` : ''}
-            usingDefaultOrigin={!sysCfg?.server?.public_base_url && Boolean(sysCfg?.server?.default_public_base_url)}
-          />
-        </Card>
-      ))}
+            {pane('im', (
+              <Card title="IM 接入" styles={{ body: { padding: '18px 20px 20px' } }}>
+                {isSuperAdmin ? <ProjectIMAccounts projectId={project.id} /> : (
+                  <Typography.Text type="secondary">项目接入账号由系统管理员配置。</Typography.Text>
+                )}
+              </Card>
+            ))}
 
       {pane('profile', (
         <Card
@@ -483,16 +478,6 @@ export function ProjectDetailPage() {
                         <Col xs={24} sm={12} md={8}>
                           <Form.Item name={['dispatcher', 'lookback_max_messages']} label="回溯最多消息数">
                             <InputNumber min={10} max={500} style={{ width: '100%' }} />
-                          </Form.Item>
-                        </Col>
-                        <Col xs={24} sm={12} md={8}>
-                          <Form.Item name={['dispatcher', 'debounce_seconds']} label="合并等待 (秒，0 为立即)">
-                            <InputNumber min={0} max={120} style={{ width: '100%' }} />
-                          </Form.Item>
-                        </Col>
-                        <Col xs={24} sm={12} md={8}>
-                          <Form.Item name={['dispatcher', 'debounce_max_seconds']} label="连续发言最长等待 (秒)">
-                            <InputNumber min={0} max={300} style={{ width: '100%' }} />
                           </Form.Item>
                         </Col>
                         <AgentSectionTitle title="单次运行预算" />

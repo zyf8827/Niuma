@@ -7,8 +7,9 @@ import type {
   QARecord,
   AgentRun,
   AuthSource,
-  DingTalkBotStatusResponse,
-  DingTalkDebugEntry,
+  IMAccount,
+  IMDebugEntry,
+  IMDelivery,
   DwsGroup,
   DwsLoginSession,
   DwsStatusResponse,
@@ -179,11 +180,17 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  relayTicketReply: (id: string, content: string) =>
-    request<{ sent: boolean; event_id: string }>(`/api/v1/tickets/${id}/relay-reply`, {
+  relayTicketReply: (id: string, content: string, clientRequestId: string) =>
+    request<{ delivery_id: string }>(`/api/v1/tickets/${id}/relay-reply`, {
       method: 'POST',
-      body: JSON.stringify({ content }),
+      body: JSON.stringify({ content, client_request_id: clientRequestId }),
     }),
+  listIMDeliveries: (ticketId: string) =>
+    request<{ items: IMDelivery[] }>(`/api/v1/tickets/${ticketId}/im-deliveries`),
+  getIMDelivery: (ticketId: string, deliveryId: string) =>
+    request<IMDelivery>(
+      `/api/v1/tickets/${ticketId}/im-deliveries/${deliveryId}`,
+    ),
   saveHumanConclusion: (id: string, human_conclusion_md: string) =>
     request<Ticket>(`/api/v1/tickets/${id}/human-conclusion`, {
       method: 'PUT',
@@ -242,12 +249,17 @@ export const api = {
     request<KBImportJob>(`/api/v1/projects/${projectId}/kb/imports/${jobId}`),
 
   // System
-  getProjectDingTalkStatus: (projectId: string) =>
-    request<DingTalkBotStatusResponse>(`/api/v1/projects/${projectId}/dingtalk/status`),
-  listDingTalkDebug: (projectId: string) =>
-    request<{ items: DingTalkDebugEntry[] }>(`/api/v1/projects/${projectId}/dingtalk/debug`),
-  clearDingTalkDebug: (projectId: string) =>
-    request<{ cleared: number }>(`/api/v1/projects/${projectId}/dingtalk/debug`, { method: 'DELETE' }),
+  listIMAccounts: (projectId: string) =>
+    request<{ items: IMAccount[] }>(`/api/v1/projects/${projectId}/im/accounts`),
+  saveIMAccount: (projectId: string, accountId: string | undefined, body: Partial<IMAccount> & { app_secret?: string; callback_token?: string; callback_aes_key?: string }) =>
+    request<IMAccount>(`/api/v1/projects/${projectId}/im/accounts${accountId ? `/${accountId}` : ''}`, {
+      method: accountId ? 'PATCH' : 'POST',
+      body: JSON.stringify(body),
+    }),
+  listIMAccountDebug: (projectId: string, accountId: string) =>
+    request<{ items: IMDebugEntry[]; dispatcher_model_blocked: boolean }>(`/api/v1/projects/${projectId}/im/accounts/${accountId}/debug`),
+  clearIMAccountDebug: (projectId: string, accountId: string) =>
+    request<{ cleared: number }>(`/api/v1/projects/${projectId}/im/accounts/${accountId}/debug`, { method: 'DELETE' }),
   getSystemConfig: () => request<SystemConfigPayload>('/api/v1/system/config'),
   updateSystemConfig: (body: Partial<SystemConfigPayload>) =>
     request<SystemConfigPayload>('/api/v1/system/config', { method: 'PUT', body: JSON.stringify(body) }),
@@ -264,7 +276,6 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ image }),
     }),
-  getDingTalkStatus: () => request<DingTalkBotStatusResponse>('/api/v1/system/dingtalk/status'),
   getDwsStatus: () => request<DwsStatusResponse>('/api/v1/system/dws/status'),
   listDwsGroups: () => request<{ items: DwsGroup[] }>('/api/v1/system/dws/groups'),
   startDwsDeviceLogin: (body: { intl?: boolean; recommend?: boolean; config_dir?: string }) =>

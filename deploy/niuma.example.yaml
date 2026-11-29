@@ -38,7 +38,6 @@ sandbox:
 channel:
   dws_config_dir: ""
   dingtalk_poll_interval_sec: 30
-  mention_immediate_pull_timeout_sec: 3
   max_archive_extract_mb: 1024
   max_archive_extract_files: 5000
   max_archive_compression_ratio: 100

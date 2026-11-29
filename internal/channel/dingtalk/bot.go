@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -385,6 +386,9 @@ func (s *BotSender) SendConclusionCard(ctx context.Context, webhookURL string, t
 	return s.postJSON(ctx, webhookURL, payload)
 }
 
+// ErrWebhookRejected means the provider reported it did not accept the message.
+var ErrWebhookRejected = errors.New("dingtalk webhook rejected message")
+
 func (s *BotSender) postJSON(ctx context.Context, url string, payload any) error {
 	b, _ := json.Marshal(payload)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(b))
@@ -397,7 +401,14 @@ func (s *BotSender) postJSON(ctx context.Context, url string, payload any) error
 		return err
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if err != nil {
+		return err
+	}
+	switch resp.StatusCode {
+	case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusGone, http.StatusTooManyRequests:
+		return fmt.Errorf("%w: status %d", ErrWebhookRejected, resp.StatusCode)
+	}
 	if resp.StatusCode >= 300 {
 		return fmt.Errorf("dingtalk webhook returned %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
@@ -410,10 +421,10 @@ func (s *BotSender) postJSON(ctx context.Context, url string, payload any) error
 		}
 		if json.Unmarshal(raw, &result) == nil {
 			if result.ErrCode != 0 {
-				return fmt.Errorf("dingtalk webhook error %d: %s", result.ErrCode, result.ErrMsg)
+				return fmt.Errorf("%w: %d", ErrWebhookRejected, result.ErrCode)
 			}
 			if result.Code != "" {
-				return fmt.Errorf("dingtalk webhook error %s: %s", result.Code, result.Message)
+				return fmt.Errorf("%w: %s", ErrWebhookRejected, result.Code)
 			}
 		}
 	}
