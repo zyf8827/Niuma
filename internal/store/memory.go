@@ -17,9 +17,10 @@ import (
 
 // MemoryStore is a concurrency-safe in-memory Store for unit tests and zero-dependency local dev.
 type ticketAgentLease struct {
-	token string
-	until time.Time
-	done  bool
+	ticketID string
+	token    string
+	until    time.Time
+	done     bool
 }
 
 type authSessionRecord struct {
@@ -915,6 +916,12 @@ func (m *MemoryStore) ClaimTicketAgentEvent(_ context.Context, now, until time.T
 	defer m.mu.Unlock()
 	var next *domain.TicketEvent
 	for _, events := range m.ticketEvents {
+		if slices.ContainsFunc(events, func(ev *domain.TicketEvent) bool {
+			lease := m.agentLeases[ev.ID]
+			return !lease.done && lease.until.After(now)
+		}) {
+			continue
+		}
 		for _, ev := range events {
 			lease := m.agentLeases[ev.ID]
 			if ev.AgentTrigger == "" || lease.done {
@@ -930,9 +937,28 @@ func (m *MemoryStore) ClaimTicketAgentEvent(_ context.Context, now, until time.T
 	if next == nil {
 		return nil, ErrNotFound
 	}
-	m.agentLeases[next.ID] = ticketAgentLease{token: token, until: until}
+	m.agentLeases[next.ID] = ticketAgentLease{ticketID: next.TicketID, token: token, until: until}
 	cp := *next
 	return &cp, nil
+}
+
+func (m *MemoryStore) ListTicketSteeringEvents(_ context.Context, ticketID string) ([]*domain.TicketEvent, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var result []*domain.TicketEvent
+	for _, ev := range m.ticketEvents[ticketID] {
+		if ev.SteersTicketAgent() && !m.agentLeases[ev.ID].done {
+			cp := *ev
+			result = append(result, &cp)
+		}
+	}
+	sort.Slice(result, func(i, j int) bool {
+		if result[i].CreatedAt.Equal(result[j].CreatedAt) {
+			return result[i].ID < result[j].ID
+		}
+		return result[i].CreatedAt.Before(result[j].CreatedAt)
+	})
+	return result, nil
 }
 
 func (m *MemoryStore) RenewTicketAgentLease(_ context.Context, id, token string, until time.Time) error {
@@ -947,7 +973,7 @@ func (m *MemoryStore) RenewTicketAgentLease(_ context.Context, id, token string,
 	return nil
 }
 
-func (m *MemoryStore) CompleteTicketAgentEvent(_ context.Context, id, token string) error {
+func (m *MemoryStore) CompleteTicketAgentEvent(_ context.Context, id, token string, steeredIDs ...string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	lease := m.agentLeases[id]
@@ -956,6 +982,13 @@ func (m *MemoryStore) CompleteTicketAgentEvent(_ context.Context, id, token stri
 	}
 	lease.done = true
 	m.agentLeases[id] = lease
+	if len(steeredIDs) > 0 {
+		for _, ev := range m.ticketEvents[lease.ticketID] {
+			if ev.ID != id && ev.SteersTicketAgent() && slices.Contains(steeredIDs, ev.ID) {
+				m.agentLeases[ev.ID] = ticketAgentLease{done: true}
+			}
+		}
+	}
 	return nil
 }
 

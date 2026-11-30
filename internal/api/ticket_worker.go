@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -174,6 +175,22 @@ func (s *Server) ProcessTicketAgentEvent(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("load session for %s: %w", tk.Number, err)
 	}
+	pending, err := s.store.ListTicketSteeringEvents(ctx, tk.ID)
+	if err != nil {
+		return err
+	}
+	pendingIDs := make(map[string]bool, len(pending))
+	for _, input := range pending {
+		pendingIDs[input.ID] = true
+	}
+	if session.Steering == nil {
+		session.Steering = make(map[string]bool)
+	}
+	for id := range session.Steering {
+		if !pendingIDs[id] {
+			delete(session.Steering, id)
+		}
+	}
 
 	expectedRev := tk.Revision
 	runCtx, cancel := context.WithDeadline(ctx, deadline)
@@ -188,7 +205,7 @@ func (s *Server) ProcessTicketAgentEvent(ctx context.Context) error {
 				return
 			case <-ticker.C:
 				current, err := s.store.GetTicket(runCtx, tk.ID)
-				if err != nil || current.HandlingMode != domain.HandlingModeAI || current.Revision != atomic.LoadInt64(&expectedRev) {
+				if err != nil || current.HandlingMode != domain.HandlingModeAI || current.Status == domain.TicketStatusClosed {
 					cancel()
 					return
 				}
@@ -196,7 +213,15 @@ func (s *Server) ProcessTicketAgentEvent(ctx context.Context) error {
 		}
 	}()
 
+	// Mount a stable directory so files added during this run are visible in the sandbox.
+	if err := os.MkdirAll(filepath.Join(dataDir, "attachments", tk.ID), 0o755); err != nil {
+		return fmt.Errorf("prepare ticket attachment directory: %w", err)
+	}
 	mounts, repoInventory := s.prepareTicketMounts(runCtx, prj, tk, dataDir)
+	steering := ticketSteering{
+		store: s.store, ticketID: tk.ID, attachDir: mounts.AttachDir,
+		revision: &expectedRev, inHistory: session.Steering, timeline: timeline,
+	}
 	extraTools, stopSandbox := s.prepareTicketSandboxAndTools(runCtx, prj, tk, dataDir, sbxCfg, harnessCfg, token, &mounts)
 	if stopSandbox != nil {
 		defer stopSandbox()
@@ -251,6 +276,9 @@ func (s *Server) ProcessTicketAgentEvent(ctx context.Context) error {
 		}
 	}
 	for idx, item := range timeline {
+		if pendingIDs[item.ID] {
+			continue
+		}
 		if idx >= historyStart || includeEarlier[item.ID] || (len(session.Messages) == 0 && item.Type == "qa_handoff") {
 			fmt.Fprintf(&history, "%s %s %s\n", item.ID, item.Type, item.Payload)
 		}
@@ -324,10 +352,23 @@ func (s *Server) ProcessTicketAgentEvent(ctx context.Context) error {
 		MaxContext:   resolved.Profile.MaxContext,
 		SpentTokens:  usedTokens,
 		Compaction:   s.harnessCompaction(resolved.Profile.MaxContext),
-		Publish:      s.sse.Publish,
 		ExtraTools:   extraTools,
 		SystemPrompt: systemPrompt,
 		History:      session.Messages,
+		Publish: func(event *domain.AgentEvent) {
+			if event.Type == "llm_response" {
+				steering.modelReceived()
+			}
+			s.sse.Publish(event)
+		},
+		LoadSteering: func(ctx context.Context) (string, error) {
+			content, err := steering.load(ctx)
+			if errors.Is(err, store.ErrConflict) {
+				cancel()
+				return "", runCtx.Err()
+			}
+			return content, err
+		},
 		SaveHistory: func(messages []llm.Message) error {
 			session.Messages = messages
 			return saveTicketAgentSession(sessionPath, session)
@@ -349,7 +390,7 @@ func (s *Server) ProcessTicketAgentEvent(ctx context.Context) error {
 					if call.Function.Name == "report_finding" && !domain.EvidenceCanSupportFinding(evidence) {
 						continue
 					}
-					if !s.verifyTicketEvidence(prj.Key, timeline, mounts, evidence) {
+					if !s.verifyTicketEvidence(prj.Key, steering.timeline, mounts, evidence) {
 						return "证据原文无法从项目知识库、工单代码快照或工单附件/技术协助回复中核验"
 					}
 					if domain.EvidenceCanSupportFinding(evidence) {
@@ -404,7 +445,13 @@ func (s *Server) ProcessTicketAgentEvent(ctx context.Context) error {
 			s.NotifyTicket(ctx, prj, updated, notify.KindIssueConfirmed, "initial", reason)
 		}
 	}
-	return s.store.CompleteTicketAgentEvent(ctx, ev.ID, token)
+	if runErr != nil {
+		steering.processed = nil
+	}
+	if ev.SteersTicketAgent() && !slices.Contains(steering.processed, ev.ID) {
+		return s.store.RenewTicketAgentLease(ctx, ev.ID, token, time.Now().UTC().Add(5*time.Second))
+	}
+	return s.store.CompleteTicketAgentEvent(ctx, ev.ID, token, steering.processed...)
 }
 
 func (s *Server) prepareTicketMounts(ctx context.Context, prj *domain.Project, tk *domain.Ticket, dataDir string) (sandbox.MountSpec, []string) {

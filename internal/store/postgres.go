@@ -584,6 +584,11 @@ func (p *PostgresStore) updateTicketTx(ctx context.Context, tx pgx.Tx, t *domain
 		return 0, err
 	}
 	for _, ev := range events {
+		if ev != nil && ev.SteersTicketAgent() {
+			cp := *ev
+			cp.AgentInputRevision = revision
+			ev = &cp
+		}
 		if err := insertEvent(ctx, tx, ev, false); err != nil {
 			return 0, err
 		}
@@ -709,7 +714,7 @@ func (p *PostgresStore) AppendTicketEvent(ctx context.Context, ev *domain.Ticket
 }
 
 func (p *PostgresStore) ListTicketEvents(ctx context.Context, ticketID string) ([]*domain.TicketEvent, error) {
-	rows, err := p.pool.Query(ctx, `SELECT id, ticket_id, type, actor, payload, created_at, COALESCE(source_key, '') FROM ticket_events WHERE ticket_id=$1 ORDER BY created_at ASC, id ASC`, ticketID)
+	rows, err := p.pool.Query(ctx, `SELECT id, ticket_id, type, actor, payload, created_at, COALESCE(source_key, ''), agent_trigger, agent_input_revision FROM ticket_events WHERE ticket_id=$1 ORDER BY created_at ASC, id ASC`, ticketID)
 	if err != nil {
 		return nil, err
 	}
@@ -717,7 +722,7 @@ func (p *PostgresStore) ListTicketEvents(ctx context.Context, ticketID string) (
 	var out []*domain.TicketEvent
 	for rows.Next() {
 		var ev domain.TicketEvent
-		if err := rows.Scan(&ev.ID, &ev.TicketID, &ev.Type, &ev.Actor, &ev.Payload, &ev.CreatedAt, &ev.SourceKey); err != nil {
+		if err := rows.Scan(&ev.ID, &ev.TicketID, &ev.Type, &ev.Actor, &ev.Payload, &ev.CreatedAt, &ev.SourceKey, &ev.AgentTrigger, &ev.AgentInputRevision); err != nil {
 			return nil, err
 		}
 		out = append(out, &ev)
@@ -1071,7 +1076,7 @@ func (p *PostgresStore) ClaimTicketAgentEvent(ctx context.Context, now, until ti
 			  AND NOT EXISTS (
 				SELECT 1 FROM ticket_events earlier
 				WHERE earlier.ticket_id=e.ticket_id AND earlier.agent_trigger <> '' AND NOT earlier.agent_completed
-				  AND (earlier.created_at, earlier.id) < (e.created_at, e.id)
+				  AND ((earlier.created_at, earlier.id) < (e.created_at, e.id) OR earlier.lease_until > $1)
 			  )
 			ORDER BY e.created_at, e.id LIMIT 1 FOR UPDATE OF e SKIP LOCKED
 		)
@@ -1085,6 +1090,23 @@ func (p *PostgresStore) ClaimTicketAgentEvent(ctx context.Context, now, until ti
 	return &ev, err
 }
 
+const steeringTriggersSQL = "('ticket.message_appended', 'ticket.tech_assist_replied', 'ticket.supplement_received')"
+
+func (p *PostgresStore) ListTicketSteeringEvents(ctx context.Context, ticketID string) ([]*domain.TicketEvent, error) {
+	rows, err := p.pool.Query(ctx, `
+		SELECT id, ticket_id, type, actor, payload, created_at, agent_trigger, agent_input_revision
+		FROM ticket_events WHERE ticket_id=$1 AND NOT agent_completed AND agent_trigger <> '' AND agent_trigger IN `+steeringTriggersSQL+`
+		ORDER BY created_at, id`, ticketID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (*domain.TicketEvent, error) {
+		var ev domain.TicketEvent
+		err := row.Scan(&ev.ID, &ev.TicketID, &ev.Type, &ev.Actor, &ev.Payload, &ev.CreatedAt, &ev.AgentTrigger, &ev.AgentInputRevision)
+		return &ev, err
+	})
+}
+
 func (p *PostgresStore) RenewTicketAgentLease(ctx context.Context, id, token string, until time.Time) error {
 	tag, err := p.pool.Exec(ctx, `UPDATE ticket_events SET lease_until=$3
 		WHERE id=$1 AND lease_token=$2 AND NOT agent_completed`, id, token, until)
@@ -1094,10 +1116,19 @@ func (p *PostgresStore) RenewTicketAgentLease(ctx context.Context, id, token str
 	return err
 }
 
-func (p *PostgresStore) CompleteTicketAgentEvent(ctx context.Context, id, token string) error {
-	tag, err := p.pool.Exec(ctx, `UPDATE ticket_events SET agent_completed=TRUE
-		WHERE id=$1 AND lease_token=$2 AND NOT agent_completed`, id, token)
-	if err == nil && tag.RowsAffected() == 0 {
+func (p *PostgresStore) CompleteTicketAgentEvent(ctx context.Context, id, token string, steeredIDs ...string) error {
+	var completed string
+	err := p.pool.QueryRow(ctx, `
+		WITH anchor AS (
+			UPDATE ticket_events SET agent_completed=TRUE
+			WHERE id=$1 AND lease_token=$2 AND NOT agent_completed RETURNING ticket_id
+		), steered AS (
+			UPDATE ticket_events e SET agent_completed=TRUE FROM anchor
+			WHERE e.ticket_id=anchor.ticket_id AND e.id<>$1 AND e.id=ANY($3::text[])
+				AND NOT e.agent_completed AND e.agent_trigger IN `+steeringTriggersSQL+`
+		)
+		SELECT ticket_id FROM anchor`, id, token, steeredIDs).Scan(&completed)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrConflict
 	}
 	return err

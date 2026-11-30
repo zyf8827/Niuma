@@ -17,7 +17,7 @@ ldap:
   # precedence over this section and the environment variable after a restart.
 
 database:
-  # 留空时在本地开发模式下自动使用内存存储；生产环境请配置 PostgreSQL 连接串
+  # 必填 PostgreSQL 连接串，也可通过 NIUMA_DATABASE_URL 设置
   url: ""
 
 storage:

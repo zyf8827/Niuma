@@ -111,12 +111,14 @@ const kbActionMeta: Record<string, { label: string; color: string }> = {
 
 const notificationKindLabels: Record<string, string> = {
   escalation: '转人工',
+  ticket_created: '建单',
   tech_assist: '技术协助',
   issue_confirmed: '缺陷已确认',
 };
 
 const notificationLevelLabels: Record<string, string> = {
   initial: '首次通知',
+  project: '项目工单通知',
   remind: '催办提醒',
   timeout: '等待超时',
   fixed: '标记修复后',

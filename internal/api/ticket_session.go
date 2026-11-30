@@ -10,10 +10,11 @@ import (
 )
 
 type ticketAgentSession struct {
-	System      string        `json:"system,omitempty"`
-	Messages    []llm.Message `json:"messages"`
-	LastEventID string        `json:"last_event_id"`
-	TriggerID   string        `json:"trigger_id"`
+	System      string          `json:"system,omitempty"`
+	Messages    []llm.Message   `json:"messages"`
+	LastEventID string          `json:"last_event_id"`
+	TriggerID   string          `json:"trigger_id"`
+	Steering    map[string]bool `json:"steering,omitempty"`
 }
 
 func loadTicketAgentSession(path string) (ticketAgentSession, error) {

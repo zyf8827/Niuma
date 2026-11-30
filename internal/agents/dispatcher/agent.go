@@ -242,6 +242,7 @@ type Orchestrator struct {
 	OnSnapshotRepos       func(ctx context.Context, prj *domain.Project) []domain.RepoSnapshot
 	OnHandoff             func(from, to string)
 	OnTicketClosed        func(ticketID string)
+	OnTicketCreated       func(prj *domain.Project, tk *domain.Ticket)
 	OnTicketEscalated     func(ctx context.Context, prj *domain.Project, tk *domain.Ticket, reason string)
 	OnTicketMessageLinked func(ctx context.Context, prj *domain.Project, ticketID string, msgs []channel.InboundMessage)
 	// TicketURL supplies the public ticket link for outbound replies.
@@ -670,6 +671,9 @@ func (t *createTicketTool) Run(ctx context.Context, args json.RawMessage, _ *too
 			t.onWriteError(err)
 		}
 		return tool.Result{}, err
+	}
+	if t.orch.OnTicketCreated != nil {
+		t.orch.OnTicketCreated(t.prj, tk)
 	}
 	if t.orch.OnHandoff != nil {
 		t.orch.OnHandoff("dispatcher", tk.ID)

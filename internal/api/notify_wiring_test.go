@@ -113,9 +113,9 @@ func TestNotifyWiring_TicketTransitionsTimeoutsAndMarkFixed(t *testing.T) {
 	s := NewServer(sysCfg, st, authSvc, nil, kb, nil, slog.Default())
 	router := s.Router()
 
-	post := func(path, body string, status int) []byte {
+	request := func(method, path, body string, status int) []byte {
 		t.Helper()
-		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		req.AddCookie(&http.Cookie{Name: auth.CookieName, Value: token})
 		w := httptest.NewRecorder()
@@ -124,6 +124,42 @@ func TestNotifyWiring_TicketTransitionsTimeoutsAndMarkFixed(t *testing.T) {
 			t.Fatalf("%s returned %d: %s", path, w.Code, w.Body)
 		}
 		return w.Body.Bytes()
+	}
+
+	settings := "/api/v1/projects/" + prj.ID + "/agent-config"
+	projectConfig, err := json.Marshal(prj.AgentConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updates := prj.AgentConfig
+	updates.NotifyPolicy.TicketEventEmails = "ops@corp.com, lead@corp.com"
+	updates.NotifyPolicy.TicketEventWebhookURL = "https://oapi.dingtalk.com/robot/send?access_token=write-only-token"
+	updates.NotifyPolicy.TicketEventSignSecret = "write-only-signing-key"
+	body, err := json.Marshal(updates)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := request(http.MethodPut, settings, string(body), http.StatusOK)
+	if strings.Contains(string(response), "write-only") || !strings.Contains(string(response), `"has_ticket_event_webhook":true`) ||
+		!strings.Contains(string(response), `"has_ticket_event_sign_secret":true`) {
+		t.Fatalf("unexpected notification configuration response: %s", response)
+	}
+	request(http.MethodPut, settings, string(projectConfig), http.StatusOK)
+	saved, err := st.GetProject(ctx, prj.ID)
+	if err != nil || saved.AgentConfig.NotifyPolicy.TicketEventWebhookURL != updates.NotifyPolicy.TicketEventWebhookURL ||
+		saved.AgentConfig.NotifyPolicy.TicketEventSignSecret != updates.NotifyPolicy.TicketEventSignSecret ||
+		saved.AgentConfig.NotifyPolicy.TicketEventEmails != updates.NotifyPolicy.TicketEventEmails {
+		t.Fatalf("omitting notification fields should preserve the configuration: %v", err)
+	}
+	request(http.MethodPut, settings, `{"notify_policy":{"ticket_event_webhook_url":"https://example.test/robot/send?access_token=secret"}}`, http.StatusBadRequest)
+	request(http.MethodPut, settings, `{"notify_policy":{"ticket_event_emails":"invalid"}}`, http.StatusBadRequest)
+	// Explicit empty strings clear the write-only settings.
+	request(http.MethodPut, settings, `{"notify_policy":{"ticket_event_webhook_url":"","ticket_event_sign_secret":"","ticket_event_emails":""}}`, http.StatusOK)
+	request(http.MethodPut, settings, string(projectConfig), http.StatusOK)
+
+	post := func(path, body string, status int) []byte {
+		t.Helper()
+		return request(http.MethodPost, path, body, status)
 	}
 
 	// 1. Worker requests tech assist -> sends tech_assist notification using fallback escalation URL.
@@ -180,4 +216,51 @@ func TestNotifyWiring_TicketTransitionsTimeoutsAndMarkFixed(t *testing.T) {
 	if received[3].Message.Kind != notify.KindIssueConfirmed || received[4].Message.Kind != notify.KindIssueConfirmed {
 		t.Fatalf("unexpected confirmed/fixed notifications: %+v", received[3:])
 	}
+}
+
+func TestSystemSettings_SMTPPassword(t *testing.T) {
+	cfg := config.Default()
+	cfg.Storage.DataDir = t.TempDir()
+	cfg.Notify.SMTPPassword = "startup-password"
+	s := &Server{cfg: cfg, logger: slog.Default()}
+	put := func(body string) {
+		t.Helper()
+		resp := httptest.NewRecorder()
+		s.handleUpdateSystemConfig(resp, httptest.NewRequest(http.MethodPut, "/system/config", strings.NewReader(body)))
+		if resp.Code != http.StatusOK || strings.Contains(resp.Body.String(), "startup-password") ||
+			strings.Contains(resp.Body.String(), "updated-password") || strings.Contains(resp.Body.String(), `"smtp_password"`) {
+			t.Fatalf("unexpected SMTP configuration response, status %d", resp.Code)
+		}
+	}
+	check := func(want string) {
+		t.Helper()
+		if cfg.Notify.SMTPPassword != want || s.notifier == nil {
+			t.Fatal("running SMTP configuration differs from the saved configuration")
+		}
+		reloaded := config.Default()
+		reloaded.Notify.SMTPPassword = "startup-password"
+		if err := config.ApplyRuntimeConfig(cfg.Storage.DataDir, reloaded); err != nil {
+			t.Fatal(err)
+		}
+		if reloaded.Notify.SMTPPassword != want {
+			t.Fatal("SMTP password differs after reload")
+		}
+		resp := httptest.NewRecorder()
+		s.handleGetSystemConfig(resp, httptest.NewRequest(http.MethodGet, "/system/config", nil))
+		var view struct {
+			Notify struct {
+				HasPassword bool    `json:"has_smtp_password"`
+				Password    *string `json:"smtp_password"`
+			}
+		}
+		if err := json.Unmarshal(resp.Body.Bytes(), &view); err != nil || view.Notify.Password != nil || view.Notify.HasPassword != (want != "") {
+			t.Fatal("SMTP response should expose only password configuration status")
+		}
+	}
+	put(`{"notify":{"smtp_host":"smtp.example.com","smtp_port":587}}`)
+	check("startup-password")
+	put(`{"notify":{"smtp_host":"smtp.example.com","smtp_port":587,"smtp_password":"updated-password"}}`)
+	check("updated-password")
+	put(`{"notify":{"smtp_host":"smtp.example.com","smtp_port":587,"smtp_password":""}}`)
+	check("")
 }

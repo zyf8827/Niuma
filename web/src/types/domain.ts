@@ -120,6 +120,12 @@ export interface ProjectAgentConfig {
     max_chars_per_role: number;
   };
   notify_policy: {
+    ticket_event_emails?: string;
+    ticket_event_webhook_url?: string;
+    ticket_event_sign_secret?: string;
+    ticket_event_keyword?: string;
+    has_ticket_event_webhook?: boolean;
+    has_ticket_event_sign_secret?: boolean;
     tech_assist_targets?: TechAssistTarget[];
     tech_assist_timeout_minutes: number;
     tech_assist_on_timeout: 'remind_only' | 'escalate';
@@ -251,6 +257,8 @@ export interface SystemConfigPayload {
     smtp_host: string;
     smtp_port: number;
     smtp_username: string;
+    smtp_password?: string;
+    has_smtp_password?: boolean;
     smtp_from: string;
     default_dedupe_minutes: number;
     default_tech_assist_timeout_minutes: number;

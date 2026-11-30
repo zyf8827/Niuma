@@ -103,6 +103,11 @@ func (m *MemoryStore) updateTicketLocked(t *domain.Ticket, events []*domain.Tick
 	t.Revision++
 	m.tickets[t.ID] = cloneTicket(t)
 	for _, event := range events {
+		if event != nil && event.SteersTicketAgent() {
+			cp := *event
+			cp.AgentInputRevision = t.Revision
+			event = &cp
+		}
 		m.appendTicketEventLocked(event, false)
 	}
 	return nil

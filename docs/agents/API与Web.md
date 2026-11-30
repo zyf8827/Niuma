@@ -11,7 +11,7 @@
 
 ## 2. 鉴权与会话（`internal/auth`）
 
-- `POST /auth/login` 支持内部账号（bcrypt）以及启用后的 LDAP 账号。两种登录共享会话机制。会话令牌存 Store（`auth_sessions` 表），TTL 7 天：用 PostgreSQL 时重启后仍有效，内存存储下重启即失效。
+- `POST /auth/login` 支持内部账号（bcrypt）以及启用后的 LDAP 账号。两种登录共享会话机制。会话令牌存 Store（`auth_sessions` 表），TTL 7 天：重启后仍有效。
 - LDAP 先使用服务账号在 Base DN 下搜索单一匹配，再使用用户凭证绑定。采用 LDAPS 或 StartTLS 并校验服务端证书。LDAP 首次登录建普通账号，与同名内部账号分别存储。
 - Cookie 名 `niuma_session`，带 `HttpOnly`、`SameSite=Lax`、`Path=/`。
 - 已登录账号可访问所有项目、处理工单与编辑知识库。管理员可创建项目和内部账号、修改后台与 Project 配置，以及管理角色记忆。历史项目管理员、研发和只读角色均获得普通账号的权限。已有成员数据保留，当前授权不读取成员记录。
@@ -42,7 +42,7 @@
 | `PATCH /projects/{id}` | 仅超管。用 `{name}` 修改项目显示名称，项目代号与链接保持原样 |
 | `DELETE /projects/{id}` | 仅超管。请求体 `{confirmation}` 必须与当前「项目代号/项目名称」完全一致，不符返回 `409`。删除项目、工单、IM 记录、运行记录与配置。磁盘上的知识库、记忆文件和历史模型用量保留，项目代号不可复用 |
 | `PUT /projects/{id}/profile` | 更新项目档案 `profile_md` |
-| `PUT /projects/{id}/agent-config` | **整体替换** `agent_config`；模型字段（含 `models.kb_migrator`）必须是系统已定义且类型匹配的档位名或留空，`memory.reflect_cron` 必须是合法的五段式 Cron（可带 `TZ=` 前缀，留空按 `0 3 * * *`），否则 400。通知 Webhook、外部源 `dsn` / `headers` 只写不回显，省略原字段时保留已有值 |
+| `PUT /projects/{id}/agent-config` | **整体替换** `agent_config`；模型字段（含 `models.kb_migrator`）必须是系统已定义且类型匹配的档位名或留空，`memory.reflect_cron` 必须是合法的五段式 Cron（可带 `TZ=` 前缀，留空按 `0 3 * * *`），否则 400。通知 Webhook、外部源 `dsn` / `headers` 只写不回显，省略原字段时保留已有值。工单通知使用 `notify_policy.ticket_event_emails`（逗号分隔）、`ticket_event_webhook_url`、`ticket_event_sign_secret`、`ticket_event_keyword`。Webhook 和加签密钥的配置状态通过 `has_ticket_event_webhook` 和 `has_ticket_event_sign_secret` 返回，传空字符串清除对应值 |
 | `POST /projects/{id}/external-sources/test` | 仅超管。测试项目外部知识源（MCP / 只读 SQL / 钉钉文档）连通性，返回 `ok` 与耗时 |
 | `GET /projects/{id}/repos` | 已登录可读。列出项目配置的代码仓库（含 `has_secret`、`last_synced_at` 与脱敏后的 `last_sync_error`，不含 `secret`） |
 | `POST /projects/{id}/repos`、`PUT`、`DELETE /projects/{id}/repos/{repo_id}` | 仅管理员。新增、更新、删除项目代码仓库；更新时 `secret` 留空保留原值，传 `clear_secret=true` 清除 |
@@ -103,7 +103,7 @@
 ## 4. 配置接口的语义
 
 - `PUT /system/config` 里 `sandbox / channel / harness / notify / retention` 是**整段替换**；`llm` 是逐字段合并，provider 的 `api_key` 可写但不回显（留空保留原值，响应通过 `has_api_key` 表示是否已配置）。调用方必须回传完整段落。 `channel.dingtalk_poll_interval_sec` 为所有项目共用的 dws 拉取间隔，范围 10–300 秒，默认 30 秒。`server` 只接受 `public_base_url`：空字符串清空，省略该段则保留原值。地址须是 `http` 或 `https` 根地址，不能带账号、路径、参数或锚点，末尾斜杠会被去掉。管理台在「系统设置 → 基础设置」编辑。该地址用于独立 IM 账号回调、机器人消息和结论卡片中的工单链接，以及邮件和群通知里的处理链接。响应另有 `default_public_base_url`：配置为空时链接使用这个本机地址（`http://127.0.0.1` 加监听端口）。正式部署必须填写外部地址。
-- `api_key`、`session_secret`、SMTP 密码与 LDAP 绑定密码永远不出现在响应里（`json:"-"`），`api_key_env` 可见。响应里的 `server` 只有 `public_base_url`。
+- `api_key`、`session_secret`、SMTP 密码与 LDAP 绑定密码永远不出现在响应里（`json:"-"`），`api_key_env` 可见。超级管理员可写入 `notify.smtp_password` 更新 SMTP 密码，省略时保留，空字符串清除。响应以 `notify.has_smtp_password` 表示配置状态。响应里的 `server` 只有 `public_base_url`。
 - `reset` 把 `server`、`database`、`storage` 之外的段落恢复为 `config.Default()`（默认仅预置对话大模型，其余多模态与向量能力默认留空）。`public_base_url` 属于 `server`，恢复默认时保留。
 - Embedding 允许在系统设置中修改或清空；若发生变更，接口返回 `embedding_changed: true` 与 `warnings` 提醒重建向量索引。
 - 保存成功后整份写入 `<data_dir>/system_config.yaml`（权限 0600）。启动时 `config.ApplyRuntimeConfig` 用文件里的段落覆盖 YAML 和环境变量，优先级见[本地运行与配置](本地运行与配置.md) §2。写入失败只记一条 `persist ... failed` 警告日志，接口仍返回成功。已构造的组件（如 `sandbox.Manager`）在创建时拷贝了配置，不会感知后续修改。

@@ -47,22 +47,52 @@ func buildNotifyTargets(policy domain.ProjectNotifyPolicy, kind notify.Kind) []n
 		targets = append(targets, notify.Target{Type: targetType, URL: rawURL})
 	}
 
-	var emails []string
-	for _, part := range strings.Split(policy.NotifyEmails, ",") {
-		if e := strings.TrimSpace(part); e != "" {
-			emails = append(emails, e)
-		}
-	}
-	if len(emails) > 0 {
+	if emails := splitNotifyEmails(policy.NotifyEmails); len(emails) > 0 {
 		targets = append(targets, notify.Target{Type: notify.TargetEmail, Emails: emails})
 	}
 	return targets
+}
+
+func splitNotifyEmails(raw string) []string {
+	var emails []string
+	for _, part := range strings.Split(raw, ",") {
+		if email := strings.TrimSpace(part); email != "" {
+			emails = append(emails, email)
+		}
+	}
+	return emails
+}
+
+func (s *Server) notifyProjectTicket(prj *domain.Project, tk *domain.Ticket, kind notify.Kind) {
+	policy := prj.AgentConfig.NotifyPolicy
+	var targets []notify.Target
+	if emails := splitNotifyEmails(policy.TicketEventEmails); len(emails) > 0 {
+		targets = append(targets, notify.Target{Type: notify.TargetEmail, Emails: emails})
+	}
+	if policy.TicketEventWebhookURL != "" {
+		targets = append(targets, notify.Target{
+			Type: notify.TargetDingTalkGroup, URL: policy.TicketEventWebhookURL,
+			Secret: policy.TicketEventSignSecret, Keyword: policy.TicketEventKeyword,
+		})
+	}
+	if len(targets) == 0 {
+		return
+	}
+	msg := notify.Message{
+		Kind: kind, TicketID: tk.ID, TicketNumber: tk.Number,
+		WebURL: config.PublicTicketURL(s.publicBaseURL(), tk.ID),
+	}
+	// shortcut: delivery is process-local, use a durable queue if restart recovery is required.
+	go s.sendTicketNotification(context.Background(), "project", targets, msg)
 }
 
 // NotifyTicket dispatches ticket notifications according to project notify policy without logging credentials or URLs.
 func (s *Server) NotifyTicket(ctx context.Context, prj *domain.Project, tk *domain.Ticket, kind notify.Kind, level, reason string) {
 	if prj == nil || tk == nil {
 		return
+	}
+	if kind == notify.KindEscalation && level == "initial" {
+		s.notifyProjectTicket(prj, tk, kind)
 	}
 	if kind == notify.KindTechAssist && prj.AgentConfig.NotifyPolicy.TechAssistTargets != nil {
 		if err := s.enqueueAssistNotification(ctx, prj, tk, level); err != nil {
@@ -72,14 +102,6 @@ func (s *Server) NotifyTicket(ctx context.Context, prj *domain.Project, tk *doma
 	}
 	targets := buildNotifyTargets(prj.AgentConfig.NotifyPolicy, kind)
 	if len(targets) == 0 {
-		return
-	}
-
-	s.cfgMu.RLock()
-	notifier := s.notifier
-	s.cfgMu.RUnlock()
-	publicBaseURL := s.publicBaseURL()
-	if notifier == nil {
 		return
 	}
 
@@ -98,7 +120,7 @@ func (s *Server) NotifyTicket(ctx context.Context, prj *domain.Project, tk *doma
 		summary = tk.Title
 	}
 
-	webURL := config.PublicTicketURL(publicBaseURL, tk.ID)
+	webURL := config.PublicTicketURL(s.publicBaseURL(), tk.ID)
 
 	msg := notify.Message{
 		Kind:         kind,
@@ -112,23 +134,33 @@ func (s *Server) NotifyTicket(ctx context.Context, prj *domain.Project, tk *doma
 		Timestamp:    time.Now().UTC(),
 	}
 
-	sendCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	s.sendTicketNotification(ctx, level, targets, msg)
+}
+
+func (s *Server) sendTicketNotification(ctx context.Context, level string, targets []notify.Target, msg notify.Message) {
+	s.cfgMu.RLock()
+	notifier := s.notifier
+	s.cfgMu.RUnlock()
+	if notifier == nil {
+		return
+	}
+	sendCtx, cancel := context.WithTimeout(ctx, time.Duration(len(targets))*10*time.Second)
 	defer cancel()
 	sent, skipped, errs := notifier.Send(sendCtx, level, targets, msg)
 	if len(errs) > 0 {
 		s.logger.Warn("ticket notification partial failure",
-			"ticket_id", tk.ID, "kind", kind, "level", level, "sent", sent, "errors", len(errs))
+			"ticket_id", msg.TicketID, "kind", msg.Kind, "level", level, "sent", sent, "errors", len(errs))
 	} else if !skipped {
 		s.logger.Info("ticket notification dispatched",
-			"ticket_id", tk.ID, "kind", kind, "level", level, "sent", sent)
+			"ticket_id", msg.TicketID, "kind", msg.Kind, "level", level, "sent", sent)
 	}
 	if sent > 0 {
-		if err := s.store.AppendTicketEvent(sendCtx, newTicketEvent(tk.ID, "notification_sent", "system", map[string]any{
-			"kind":  kind,
+		if err := s.store.AppendTicketEvent(sendCtx, newTicketEvent(msg.TicketID, "notification_sent", "system", map[string]any{
+			"kind":  msg.Kind,
 			"level": level,
 			"sent":  sent,
 		})); err != nil {
-			s.logger.Warn("append notification event failed", "ticket_id", tk.ID, "error", err)
+			s.logger.Warn("append notification event failed", "ticket_id", msg.TicketID, "error", err)
 		}
 	}
 }

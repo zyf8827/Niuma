@@ -145,6 +145,8 @@ export function ProjectDetailPage() {
   // Profile & Agent config
   const [profileMD, setProfileMD] = useState('');
   const [cfgForm] = Form.useForm<ProjectAgentConfig>();
+  const [clearTicketWebhook, setClearTicketWebhook] = useState(false);
+  const [clearTicketSignSecret, setClearTicketSignSecret] = useState(false);
 
   const savedProfile = detail?.project.profile_md;
   const savedAgentConfig = detail?.project.agent_config;
@@ -154,6 +156,8 @@ export function ProjectDetailPage() {
   useEffect(() => {
     if (savedAgentConfig) {
       const cfg = savedAgentConfig;
+      setClearTicketWebhook(false);
+      setClearTicketSignSecret(false);
       const targets = (cfg.notify_policy as { tech_assist_targets?: TechAssistTargetForm[] }).tech_assist_targets;
       cfgForm.setFieldsValue({
         ...cfg,
@@ -173,6 +177,10 @@ export function ProjectDetailPage() {
         },
         notify_policy: {
           ...cfg.notify_policy,
+          ticket_event_emails: cfg.notify_policy.ticket_event_emails ?? '',
+          ticket_event_webhook_url: '',
+          ticket_event_sign_secret: '',
+          ticket_event_keyword: cfg.notify_policy.ticket_event_keyword ?? '',
           tech_assist_targets: Array.isArray(targets) ? blankTechAssistTargetSecrets(targets) : undefined,
         },
       });
@@ -195,6 +203,10 @@ export function ProjectDetailPage() {
         ...detail?.project.agent_config.notify_policy,
         ...vals.notify_policy,
       } as ProjectAgentConfig['notify_policy'] & { tech_assist_targets?: TechAssistTargetForm[] };
+      notify.ticket_event_webhook_url = clearTicketWebhook ? '' : notify.ticket_event_webhook_url?.trim() || undefined;
+      notify.ticket_event_sign_secret = clearTicketWebhook || clearTicketSignSecret
+        ? ''
+        : notify.ticket_event_sign_secret?.trim() || undefined;
       if (Array.isArray(notify.tech_assist_targets)) {
         notify.tech_assist_targets = sanitizeTechAssistTargets(notify.tech_assist_targets);
       } else {
@@ -208,6 +220,10 @@ export function ProjectDetailPage() {
       });
     },
     onSuccess: () => {
+      cfgForm.setFieldValue(['notify_policy', 'ticket_event_webhook_url'], '');
+      cfgForm.setFieldValue(['notify_policy', 'ticket_event_sign_secret'], '');
+      setClearTicketWebhook(false);
+      setClearTicketSignSecret(false);
       message.success('项目配置已保存');
       qc.invalidateQueries({ queryKey: ['project', projectId] });
     },
@@ -472,6 +488,43 @@ export function ProjectDetailPage() {
                   ))}
                 </Space>
               </Card>
+              <Row gutter={16}>
+                <AgentSectionTitle title="工单通知" hint="Web 或 IM 建单、Agent 申请转人工时发送。邮件和钉钉群机器人可以同时配置。" />
+                <Col xs={24} md={12}>
+                  <Form.Item name={['notify_policy', 'ticket_event_emails']} label="通知收件人"
+                    extra="使用系统 SMTP。多个邮箱用逗号分隔，留空停发。">
+                    <Input placeholder="support@corp.com, lead@corp.com" />
+                  </Form.Item>
+                </Col>
+                <Col xs={24} md={12}>
+                  <Form.Item name={['notify_policy', 'ticket_event_webhook_url']} label="钉钉群机器人 Webhook"
+                    extra={savedAgentConfig?.notify_policy.has_ticket_event_webhook ? '已配置，留空保留。' : '在钉钉群添加自定义机器人后填写。'}>
+                    <Input.Password autoComplete="new-password" disabled={clearTicketWebhook} />
+                  </Form.Item>
+                  {savedAgentConfig?.notify_policy.has_ticket_event_webhook && (
+                    <Form.Item label="移除钉钉群机器人">
+                      <Switch aria-label="移除钉钉群机器人" checked={clearTicketWebhook} onChange={setClearTicketWebhook} />
+                    </Form.Item>
+                  )}
+                </Col>
+                <Col xs={24} md={12}>
+                  <Form.Item name={['notify_policy', 'ticket_event_keyword']} label="钉钉安全关键字"
+                    extra="机器人启用自定义关键字校验时填写。">
+                    <Input maxLength={128} disabled={clearTicketWebhook} />
+                  </Form.Item>
+                </Col>
+                <Col xs={24} md={12}>
+                  <Form.Item name={['notify_policy', 'ticket_event_sign_secret']} label="钉钉加签密钥"
+                    extra={savedAgentConfig?.notify_policy.has_ticket_event_sign_secret ? '已配置，留空保留。' : '机器人启用加签时填写。'}>
+                    <Input.Password autoComplete="new-password" disabled={clearTicketWebhook || clearTicketSignSecret} />
+                  </Form.Item>
+                  {savedAgentConfig?.notify_policy.has_ticket_event_sign_secret && (
+                    <Form.Item label="清除钉钉加签密钥">
+                      <Switch aria-label="清除钉钉加签密钥" checked={clearTicketSignSecret} disabled={clearTicketWebhook} onChange={setClearTicketSignSecret} />
+                    </Form.Item>
+                  )}
+                </Col>
+              </Row>
               <Tabs
                 size="small"
                 destroyInactiveTabPane={false}

@@ -141,6 +141,7 @@ export function SystemSettingsPage() {
   const qc = useQueryClient();
   const { data, isLoading } = useQuery({ queryKey: ['system-config'], queryFn: api.getSystemConfig });
   const [form] = Form.useForm();
+  const [clearSMTPPassword, setClearSMTPPassword] = useState(false);
   const screens = Grid.useBreakpoint();
   const tabPosition = screens.md === false ? 'top' : 'left';
   const watchedDwsConfigDir = Form.useWatch(['channel', 'dws_config_dir'], form) as string | undefined;
@@ -167,6 +168,7 @@ export function SystemSettingsPage() {
 
   useEffect(() => {
     if (!data) return;
+    setClearSMTPPassword(false);
     form.setFieldsValue({
       llm_default: data.llm.default_model_profile,
       role_dispatcher: data.llm.role_default_profiles?.dispatcher ?? '',
@@ -183,7 +185,7 @@ export function SystemSettingsPage() {
       sandbox: data.sandbox,
       channel: data.channel,
       harness: data.harness,
-      notify: data.notify,
+      notify: { ...data.notify, smtp_password: '' },
       retention: data.retention,
     });
     setProviders(
@@ -279,7 +281,10 @@ export function SystemSettingsPage() {
         return ch;
       })(),
       harness: v.harness,
-      notify: v.notify,
+      notify: v.notify && {
+        ...v.notify,
+        smtp_password: clearSMTPPassword ? '' : v.notify.smtp_password || undefined,
+      },
       retention: v.retention,
     };
   };
@@ -304,6 +309,8 @@ export function SystemSettingsPage() {
   const saveMut = useMutation({
     mutationFn: (payload: Partial<SystemConfigPayload>) => api.updateSystemConfig(payload),
     onSuccess: (res) => {
+      form.setFieldValue(['notify', 'smtp_password'], '');
+      setClearSMTPPassword(false);
       message.success('系统配置已保存');
       if (res.warnings && res.warnings.length > 0) {
         message.warning(res.warnings.join('；'), 6);
@@ -1084,9 +1091,18 @@ export function SystemSettingsPage() {
                       </Form.Item>
                     </Col>
                     <Col xs={24} sm={12} lg={6}>
-                      <Form.Item label="SMTP 密码">
-                        <Typography.Text type="secondary">通过启动配置文件设置</Typography.Text>
+                      <Form.Item
+                        name={['notify', 'smtp_password']}
+                        label="SMTP 密码"
+                        extra={data?.notify.has_smtp_password ? '已配置，留空保留。' : undefined}
+                      >
+                        <Input.Password autoComplete="new-password" disabled={clearSMTPPassword} />
                       </Form.Item>
+                      {data?.notify.has_smtp_password && (
+                        <Form.Item label="清除 SMTP 密码">
+                          <Switch aria-label="清除 SMTP 密码" checked={clearSMTPPassword} onChange={setClearSMTPPassword} />
+                        </Form.Item>
+                      )}
                     </Col>
                     <Col xs={24} sm={12} md={8}>
                       <Form.Item name={['notify', 'smtp_from']} label="发件人地址">

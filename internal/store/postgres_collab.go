@@ -38,9 +38,9 @@ func insertEvent(ctx context.Context, tx pgx.Tx, ev *domain.TicketEvent, consume
 		payload = []byte(`{}`)
 	}
 	_, err := tx.Exec(ctx, `
-		INSERT INTO ticket_events (id, ticket_id, type, actor, payload, created_at, agent_trigger, source_key)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-		ev.ID, ev.TicketID, ev.Type, ev.Actor, payload, ev.CreatedAt, ev.AgentTrigger, nullIfEmpty(ev.SourceKey))
+		INSERT INTO ticket_events (id, ticket_id, type, actor, payload, created_at, agent_trigger, source_key, agent_input_revision)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+		ev.ID, ev.TicketID, ev.Type, ev.Actor, payload, ev.CreatedAt, ev.AgentTrigger, nullIfEmpty(ev.SourceKey), ev.AgentInputRevision)
 	if err != nil {
 		return mapWriteErr(err)
 	}

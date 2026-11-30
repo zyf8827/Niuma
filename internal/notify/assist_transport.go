@@ -62,7 +62,7 @@ func (s *Service) assistEmail(ctx context.Context, t Target, msg Message) (strin
 	if s == nil || s.smtpCfg.Host == "" || len(t.Emails) != 1 || t.Emails[0] == "" {
 		return assistFailed, "invalid_target"
 	}
-	err := s.sendAssistEmail(ctx, t, msg)
+	err := s.sendEmail(ctx, t, msg)
 	if err == nil {
 		return assistAccepted, ""
 	}
@@ -80,7 +80,7 @@ func (s *Service) assistDingTalkGroup(ctx context.Context, t Target, keyword str
 	if s == nil || s.httpClient == nil {
 		return assistFailed, "invalid_target"
 	}
-	endpoint, err := assistRobotURL(t.URL)
+	endpoint, err := ParseDingTalkWebhookURL(t.URL)
 	if err != nil {
 		return assistFailed, "invalid_webhook"
 	}
@@ -143,7 +143,8 @@ func (s *Service) assistDingTalkGroup(ctx context.Context, t Target, keyword str
 	return assistAccepted, ""
 }
 
-func assistRobotURL(raw string) (*url.URL, error) {
+// ParseDingTalkWebhookURL accepts only the DingTalk custom robot endpoint.
+func ParseDingTalkWebhookURL(raw string) (*url.URL, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" || !strings.EqualFold(u.Host, "oapi.dingtalk.com") || u.Path != "/robot/send" || u.User != nil || u.Fragment != "" || u.Query().Get("access_token") == "" {
 		return nil, errors.New("invalid webhook")
@@ -170,7 +171,10 @@ func assistTimeout(err error) bool {
 	return errors.As(err, &ne) && ne.Timeout()
 }
 
-func (s *Service) sendAssistEmail(ctx context.Context, t Target, msg Message) error {
+func (s *Service) sendEmail(ctx context.Context, t Target, msg Message) error {
+	if s.smtpCfg.Host == "" || len(t.Emails) == 0 {
+		return errors.New("smtp host or recipient emails not configured")
+	}
 	host := s.smtpCfg.Host
 	address := net.JoinHostPort(host, strconv.Itoa(s.smtpCfg.Port))
 	var dialer net.Dialer
@@ -204,8 +208,10 @@ func (s *Service) sendAssistEmail(ctx context.Context, t Target, msg Message) er
 	if err := client.Mail(s.smtpCfg.From); err != nil {
 		return err
 	}
-	if err := client.Rcpt(t.Emails[0]); err != nil {
-		return err
+	for _, email := range t.Emails {
+		if err := client.Rcpt(email); err != nil {
+			return err
+		}
 	}
 	writer, err := client.Data()
 	if err != nil {

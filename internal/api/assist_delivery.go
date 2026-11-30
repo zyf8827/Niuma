@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/mail"
-	"net/url"
 	"strings"
 	"time"
 
@@ -74,9 +73,7 @@ func applyAssistTargets(old, updated *[]domain.TechAssistTarget) (*[]domain.Tech
 			destination = target.UserID
 		case "dingtalk_group":
 			if target.WebhookURL != "" {
-				endpoint, err := url.Parse(target.WebhookURL)
-				if err != nil || endpoint.Scheme != "https" || !strings.EqualFold(endpoint.Host, "oapi.dingtalk.com") ||
-					endpoint.Path != "/robot/send" || endpoint.User != nil || endpoint.Fragment != "" || endpoint.Query().Get("access_token") == "" {
+				if _, err := notify.ParseDingTalkWebhookURL(target.WebhookURL); err != nil {
 					return nil, errors.New("请填写钉钉群机器人 HTTPS Webhook")
 				}
 			}

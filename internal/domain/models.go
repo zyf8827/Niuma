@@ -344,6 +344,12 @@ func (c AgentMemoryReflectConfig) ReflectCronSpec() string {
 }
 
 type ProjectNotifyPolicy struct {
+	TicketEventEmails        string              `json:"ticket_event_emails,omitempty"` // Comma-separated
+	TicketEventWebhookURL    string              `json:"ticket_event_webhook_url,omitempty"`
+	TicketEventSignSecret    string              `json:"ticket_event_sign_secret,omitempty"`
+	TicketEventKeyword       string              `json:"ticket_event_keyword,omitempty"`
+	HasTicketEventWebhook    bool                `json:"has_ticket_event_webhook,omitempty"`
+	HasTicketEventSignSecret bool                `json:"has_ticket_event_sign_secret,omitempty"`
 	TechAssistTargets        *[]TechAssistTarget `json:"tech_assist_targets,omitempty"`
 	TechAssistTimeoutMinutes int                 `json:"tech_assist_timeout_minutes"`
 	TechAssistOnTimeout      string              `json:"tech_assist_on_timeout"` // remind_only | escalate
@@ -547,14 +553,24 @@ func (t *Ticket) ParticipantIDs() []string {
 }
 
 type TicketEvent struct {
-	AgentTrigger string          `json:"-"`
-	SourceKey    string          `json:"source_key,omitempty"`
-	ID           string          `json:"id"`
-	TicketID     string          `json:"ticket_id"`
-	Type         string          `json:"type"`
-	Actor        string          `json:"actor"`
-	Payload      json.RawMessage `json:"payload"`
-	CreatedAt    time.Time       `json:"created_at"`
+	AgentTrigger       string          `json:"-"`
+	AgentInputRevision int64           `json:"-"`
+	SourceKey          string          `json:"source_key,omitempty"`
+	ID                 string          `json:"id"`
+	TicketID           string          `json:"ticket_id"`
+	Type               string          `json:"type"`
+	Actor              string          `json:"actor"`
+	Payload            json.RawMessage `json:"payload"`
+	CreatedAt          time.Time       `json:"created_at"`
+}
+
+func (e *TicketEvent) SteersTicketAgent() bool {
+	switch e.AgentTrigger {
+	case "ticket.message_appended", "ticket.tech_assist_replied", "ticket.supplement_received":
+		return true
+	default:
+		return false
+	}
 }
 
 type AgentRun struct {

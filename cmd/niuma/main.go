@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -36,20 +37,17 @@ func main() {
 		logger.Warn("apply persisted runtime config failed", "error", err)
 	}
 
-	var st store.Store
-	if cfg.Database.URL != "" {
-		pgStore, err := store.NewPostgresStore(context.Background(), cfg.Database.URL)
-		if err != nil {
-			logger.Error("init postgres store failed", "error", err)
-			os.Exit(1)
-		}
-		defer pgStore.Close()
-		st = pgStore
-		logger.Info("using PostgreSQL store (migrations applied)")
-	} else {
-		st = store.NewMemoryStore()
-		logger.Info("using in-memory store (set NIUMA_DATABASE_URL for PostgreSQL)")
+	if strings.TrimSpace(cfg.Database.URL) == "" {
+		logger.Error("database.url or NIUMA_DATABASE_URL is required")
+		os.Exit(1)
 	}
+	st, err := store.NewPostgresStore(context.Background(), cfg.Database.URL)
+	if err != nil {
+		logger.Error("init postgres store failed", "error", strings.ReplaceAll(err.Error(), cfg.Database.URL, "[redacted]"))
+		os.Exit(1)
+	}
+	defer st.Close()
+	logger.Info("using PostgreSQL store (migrations applied)")
 	authSvc := auth.NewService(st)
 	memMgr := memory.NewManager(cfg.Storage.DataDir)
 	kbSvc := builtin.NewService(cfg.Storage.DataDir)

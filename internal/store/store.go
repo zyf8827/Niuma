@@ -117,8 +117,9 @@ type Store interface {
 	AppendTicketEvent(ctx context.Context, ev *domain.TicketEvent) error
 	ListTicketEvents(ctx context.Context, ticketID string) ([]*domain.TicketEvent, error)
 	ClaimTicketAgentEvent(ctx context.Context, now, until time.Time, token string) (*domain.TicketEvent, error)
+	ListTicketSteeringEvents(ctx context.Context, ticketID string) ([]*domain.TicketEvent, error)
 	RenewTicketAgentLease(ctx context.Context, id, token string, until time.Time) error
-	CompleteTicketAgentEvent(ctx context.Context, id, token string) error
+	CompleteTicketAgentEvent(ctx context.Context, id, token string, steeredIDs ...string) error
 
 	ListResolvedHistory(ctx context.Context, projectID, excludeID string) ([]ResolvedHistoryItem, error)
 	TicketDuplicates(ctx context.Context, id string) (*domain.TicketDuplicate, []domain.TicketDuplicate, error)

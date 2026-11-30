@@ -12,7 +12,7 @@ if [ -f .env ]; then
   set +a
 fi
 
-if [ -z "${NIUMA_DATABASE_URL:-}" ] && [ "${NIUMA_USE_MEMORY:-0}" != "1" ]; then
+if [ -z "${NIUMA_DATABASE_URL:-}" ]; then
   if (exec 3<>/dev/tcp/127.0.0.1/15487) 2>/dev/null; then
     exec 3>&- 2>/dev/null || true
     export NIUMA_DATABASE_URL="postgres://niuma:${PG_PASSWORD:-niuma_dev_pass}@127.0.0.1:15487/niuma?sslmode=disable"

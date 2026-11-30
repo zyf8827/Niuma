@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/mail"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -311,6 +312,9 @@ func publicProject(p *domain.Project) domain.Project {
 	public.AgentConfig.Dispatcher = p.AgentConfig.Dispatcher.Resolved()
 	policy := &public.AgentConfig.NotifyPolicy
 	policy.TechAssistTargets = redactedAssistTargets(policy.TechAssistTargets)
+	policy.HasTicketEventWebhook = policy.TicketEventWebhookURL != ""
+	policy.HasTicketEventSignSecret = policy.TicketEventSignSecret != ""
+	policy.TicketEventWebhookURL, policy.TicketEventSignSecret = "", ""
 	policy.EscalationWebhookURL = ""
 	policy.TechAssistWebhookURL = ""
 	policy.IssueConfirmedWebhookURL = ""
@@ -442,6 +446,10 @@ func (s *Server) handleUpdateAgentConfig(w http.ResponseWriter, r *http.Request)
 	cfg := domain.ProjectAgentConfig{NotifyPolicy: domain.ProjectNotifyPolicy{
 		EscalationWebhookURL: policy.EscalationWebhookURL, TechAssistWebhookURL: policy.TechAssistWebhookURL,
 		IssueConfirmedWebhookURL: policy.IssueConfirmedWebhookURL,
+		TicketEventEmails:        policy.TicketEventEmails,
+		TicketEventWebhookURL:    policy.TicketEventWebhookURL,
+		TicketEventSignSecret:    policy.TicketEventSignSecret,
+		TicketEventKeyword:       policy.TicketEventKeyword,
 	}}
 	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid agent config")
@@ -457,6 +465,31 @@ func (s *Server) handleUpdateAgentConfig(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	cfg.NotifyPolicy.TechAssistTargets = targets
+	emails := splitNotifyEmails(cfg.NotifyPolicy.TicketEventEmails)
+	for _, email := range emails {
+		addr, err := mail.ParseAddress(email)
+		if err != nil || addr.Address != email || strings.ContainsAny(email, "\r\n") {
+			writeErr(w, http.StatusBadRequest, "工单通知收件人须为逗号分隔的邮箱地址")
+			return
+		}
+	}
+	cfg.NotifyPolicy.TicketEventEmails = strings.Join(emails, ", ")
+	notification := &cfg.NotifyPolicy
+	notification.TicketEventWebhookURL = strings.TrimSpace(notification.TicketEventWebhookURL)
+	notification.TicketEventSignSecret = strings.TrimSpace(notification.TicketEventSignSecret)
+	notification.TicketEventKeyword = strings.TrimSpace(notification.TicketEventKeyword)
+	notification.HasTicketEventWebhook, notification.HasTicketEventSignSecret = false, false
+	if notification.TicketEventWebhookURL != "" {
+		if _, err := notify.ParseDingTalkWebhookURL(notification.TicketEventWebhookURL); err != nil {
+			writeErr(w, http.StatusBadRequest, "请填写钉钉群机器人 HTTPS Webhook")
+			return
+		}
+	}
+	if len(notification.TicketEventKeyword) > 128 || strings.ContainsAny(notification.TicketEventKeyword, "\r\n") ||
+		len(notification.TicketEventSignSecret) > 512 {
+		writeErr(w, http.StatusBadRequest, "群机器人关键字或加签密钥格式有误")
+		return
+	}
 	if len(cfg.ExternalSources) > 0 {
 		prevByID := make(map[string]domain.ExternalSourceConfig, len(p.AgentConfig.ExternalSources))
 		prevByName := make(map[string]domain.ExternalSourceConfig, len(p.AgentConfig.ExternalSources))
@@ -829,6 +862,7 @@ func (s *Server) handleCreateTicket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.notifyProjectTicket(p, tk, notify.KindTicketCreated)
 	s.publishFlow(tk.ProjectID, "web", tk.ID)
 	writeJSON(w, http.StatusCreated, s.presentTicket(r.Context(), tk))
 }
@@ -1347,16 +1381,19 @@ func (s *Server) handleUpdateSystemConfig(w http.ResponseWriter, r *http.Request
 	s.imConfigMu.Lock()
 	defer s.imConfigMu.Unlock()
 	var body struct {
-		Server    *publicServerConfig     `json:"server"`
-		LLM       *llmConfigUpdateInput   `json:"llm"`
-		Sandbox   *config.SandboxConfig   `json:"sandbox"`
-		Channel   *config.ChannelConfig   `json:"channel"`
-		Harness   *config.HarnessConfig   `json:"harness"`
-		Notify    *config.NotifyConfig    `json:"notify"`
+		Server  *publicServerConfig   `json:"server"`
+		LLM     *llmConfigUpdateInput `json:"llm"`
+		Sandbox *config.SandboxConfig `json:"sandbox"`
+		Channel *config.ChannelConfig `json:"channel"`
+		Harness *config.HarnessConfig `json:"harness"`
+		Notify  *struct {
+			config.NotifyConfig
+			Password *string `json:"smtp_password"`
+		} `json:"notify"`
 		Retention *config.RetentionConfig `json:"retention"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeErr(w, http.StatusBadRequest, "invalid config payload: "+err.Error())
+		writeErr(w, http.StatusBadRequest, "系统配置格式有误")
 		return
 	}
 	if body.Channel != nil {
@@ -1438,8 +1475,12 @@ func (s *Server) handleUpdateSystemConfig(w http.ResponseWriter, r *http.Request
 		s.cfg.Harness = *body.Harness
 	}
 	if body.Notify != nil {
-		body.Notify.SMTPPassword = s.cfg.Notify.SMTPPassword
-		s.cfg.Notify = *body.Notify
+		next := body.Notify.NotifyConfig
+		next.SMTPPassword = s.cfg.Notify.SMTPPassword
+		if body.Notify.Password != nil {
+			next.SMTPPassword = *body.Notify.Password
+		}
+		s.cfg.Notify = next
 		s.notifier = newNotifyService(s.cfg.Notify)
 	}
 	if body.Retention != nil {
@@ -1495,11 +1536,14 @@ func (s *Server) systemConfigBody(embeddingChanged bool) map[string]any {
 			PublicBaseURL:        s.cfg.Server.PublicBaseURL,
 			DefaultPublicBaseURL: config.DefaultPublicBaseURL(s.cfg.Server.Addr),
 		},
-		"llm":               s.cfg.LLM.Sanitized(),
-		"sandbox":           s.cfg.Sandbox,
-		"channel":           ch,
-		"harness":           s.cfg.Harness,
-		"notify":            s.cfg.Notify,
+		"llm":     s.cfg.LLM.Sanitized(),
+		"sandbox": s.cfg.Sandbox,
+		"channel": ch,
+		"harness": s.cfg.Harness,
+		"notify": struct {
+			config.NotifyConfig
+			HasSMTPPassword bool `json:"has_smtp_password"`
+		}{s.cfg.Notify, s.cfg.Notify.SMTPPassword != ""},
 		"retention":         s.cfg.Retention,
 		"embedding_changed": embeddingChanged,
 	}

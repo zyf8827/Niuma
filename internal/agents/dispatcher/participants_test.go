@@ -270,6 +270,14 @@ func TestOrchestrator_AutoSendsFinalTextAfterCreateTicket(t *testing.T) {
 	}
 	sender := &captureMentionsSender{}
 	orch := NewOrchestrator(st, nil, sender, channel.NewOutboundGuard(), &scriptedProvider{})
+	var notifications int
+	orch.OnTicketCreated = func(project *domain.Project, tk *domain.Ticket) {
+		persisted, err := st.GetTicket(ctx, tk.ID)
+		if err != nil || persisted.ProjectID != project.ID || project.ID != prj.ID {
+			t.Fatalf("creation callback must receive the persisted project ticket: %v", err)
+		}
+		notifications++
+	}
 	inbound := channel.InboundMessage{
 		Channel: "dingtalk", ConvPlatformID: "cid_ack", ConvType: channel.ConvGroup,
 		PlatformMsgID: "m1", SenderID: "u_1", SenderName: "张云飞", Text: "摄像头黑屏打不开", MentionsBot: true,
@@ -277,6 +285,9 @@ func TestOrchestrator_AutoSendsFinalTextAfterCreateTicket(t *testing.T) {
 	_, _, err := orch.RunOnce(ctx, prj, "cid_ack", "strong", "im.mention", nil, []channel.InboundMessage{inbound}, inbound, RunOptions{})
 	if err != nil {
 		t.Fatalf("RunOnce failed: %v", err)
+	}
+	if notifications != 1 {
+		t.Fatalf("expected one creation callback, got %d", notifications)
 	}
 	if !strings.Contains(sender.text, "问题已收到") {
 		t.Fatalf("expected FinalText to be sent to IM automatically, got %q", sender.text)

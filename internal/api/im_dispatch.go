@@ -229,6 +229,9 @@ func (s *Server) runChannelDispatcher(ctx context.Context, prj *domain.Project, 
 	}
 	orch.OnSnapshotRepos = s.snapshotProjectRepos
 	orch.OnTicketClosed = func(ticketID string) { s.triggerCurateClosedTicket(ticketID, "dispatcher") }
+	orch.OnTicketCreated = func(prj *domain.Project, tk *domain.Ticket) {
+		s.notifyProjectTicket(prj, tk, notify.KindTicketCreated)
+	}
 	orch.OnTicketEscalated = func(cbCtx context.Context, cbPrj *domain.Project, cbTk *domain.Ticket, reason string) {
 		s.NotifyTicket(cbCtx, cbPrj, cbTk, notify.KindEscalation, "initial", reason)
 	}

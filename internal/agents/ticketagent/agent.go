@@ -93,6 +93,7 @@ type RunOptions struct {
 	SpentTokens    int // Tokens already spent by earlier ticket-agent runs on this ticket.
 	Compaction     runtime.CompactionConfig
 	BeforeToolCall runtime.BeforeToolCallHook
+	LoadSteering   func(context.Context) (string, error)
 	Publish        runtime.EventSink
 	ExtraTools     []tool.Tool
 	SystemPrompt   string // Optional frozen system prompt reused across multi-run resumes to preserve KV cache.
@@ -187,6 +188,7 @@ func (o *Orchestrator) RunOnce(ctx context.Context, prj *domain.Project, tk *dom
 		Env:            env,
 		Compaction:     comp,
 		BeforeToolCall: opts.BeforeToolCall,
+		LoadSteering:   opts.LoadSteering,
 		OnEvent: func(ev *domain.AgentEvent) {
 			eventCtx := ctx
 			if ev.Type == "error" {

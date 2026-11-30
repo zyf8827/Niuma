@@ -50,8 +50,9 @@ type RunRequest struct {
 	Compaction         CompactionConfig
 	Tools              *tool.Registry
 	Env                *tool.Env
-	Inbox              <-chan InboxMessage // Optional dual-mode inbox (steer / follow_up)
-	BeforeToolCall     BeforeToolCallHook  // Optional pre-execution hook
+	Inbox              <-chan InboxMessage                   // Optional dual-mode inbox (steer / follow_up)
+	LoadSteering       func(context.Context) (string, error) // Optional source of a batch of steering input.
+	BeforeToolCall     BeforeToolCallHook                    // Optional pre-execution hook
 	OnEvent            EventSink
 }
 
@@ -140,26 +141,45 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (*RunResult, error) {
 	remindedToYield := false
 	lastUsageTokens := 0
 	lastUsageMsgIdx := -1
+	appendInbox := func(item InboxMessage) {
+		messages = append(messages, llm.Message{Role: "user", Content: item.Content})
+		emit("inbox_message", map[string]string{"mode": string(item.Mode), "content": item.Content})
+	}
+	loadSteering := func() (string, error) {
+		if req.LoadSteering == nil {
+			return "", nil
+		}
+		content, err := req.LoadSteering(ctx)
+		if err != nil {
+			res.StopReason = "error"
+			if ctx.Err() != nil {
+				res.StopReason = "cancelled"
+			}
+		}
+		return content, err
+	}
 	drainInbox := func(acceptFollowUp bool) int {
-		if req.Inbox == nil {
+		if req.Inbox == nil && len(queuedFollowUps) == 0 {
 			return 0
 		}
 		added := 0
 		for {
 			select {
-			case item := <-req.Inbox:
+			case item, ok := <-req.Inbox:
+				if !ok {
+					req.Inbox = nil
+					continue
+				}
 				if item.Mode == InboxFollowUp && !acceptFollowUp {
 					queuedFollowUps = append(queuedFollowUps, item.Content)
 					continue
 				}
-				messages = append(messages, llm.Message{Role: "user", Content: item.Content})
-				emit("inbox_message", map[string]string{"mode": string(item.Mode), "content": item.Content})
+				appendInbox(item)
 				added++
 			default:
 				if acceptFollowUp && len(queuedFollowUps) > 0 {
 					for _, fu := range queuedFollowUps {
-						messages = append(messages, llm.Message{Role: "user", Content: fu})
-						emit("inbox_message", map[string]string{"mode": string(InboxFollowUp), "content": fu})
+						appendInbox(InboxMessage{Mode: InboxFollowUp, Content: fu})
 						added++
 					}
 					queuedFollowUps = nil
@@ -169,6 +189,7 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (*RunResult, error) {
 		}
 	}
 
+	var steering string
 	for step := 1; ; step++ {
 		if ctx.Err() != nil {
 			res.StopReason = "cancelled"
@@ -188,6 +209,19 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (*RunResult, error) {
 		}
 
 		if drainInbox(false) > 0 {
+			dirty = true
+		}
+		if steering == "" {
+			var err error
+			steering, err = loadSteering()
+			if err != nil {
+				return res, err
+			}
+		}
+		if steering != "" {
+			appendInbox(InboxMessage{Mode: InboxSteer, Content: steering})
+			steering = ""
+			remindedToYield = false
 			dirty = true
 		}
 
@@ -240,6 +274,18 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (*RunResult, error) {
 		if resp.TokensIn+resp.TokensOut > 0 {
 			lastUsageTokens = resp.TokensIn + resp.TokensOut
 			lastUsageMsgIdx = len(messages) - 1
+		}
+		steering, err = loadSteering()
+		if err != nil {
+			return res, err
+		}
+		if steering != "" {
+			for _, tc := range resp.Message.ToolCalls {
+				const result = "New steering input arrived. This tool call was skipped. Reconsider it using the new input."
+				emit("tool_result", map[string]any{"id": tc.ID, "name": tc.Function.Name, "is_error": true, "output": result})
+				messages = append(messages, llm.Message{Role: "tool", ToolCallID: tc.ID, Content: result})
+			}
+			continue
 		}
 		if len(resp.Message.ToolCalls) == 0 {
 			followUps := drainInbox(true)

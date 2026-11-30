@@ -1,0 +1,1 @@
+ALTER TABLE ticket_events ADD COLUMN IF NOT EXISTS agent_input_revision BIGINT NOT NULL DEFAULT 0;
