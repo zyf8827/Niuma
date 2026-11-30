@@ -32,7 +32,6 @@ import { CodeEditor } from '../components/CodeEditor';
 import { MemoryChangeHistory } from '../components/MemoryChangeHistory';
 import { ProjectTicketNotifications } from '../components/ProjectTicketNotifications';
 import { ProjectLifecycleSettings } from '../components/ProjectLifecycleSettings';
-import { ProjectQARecords } from '../components/ProjectQARecords';
 import { ProjectReposPanel } from '../components/ProjectReposPanel';
 import { HandlingModeTag, IssueKindTag, PriorityTag, TicketSourceTag, TicketStatusTag, priorityLevels } from '../components/TicketBadges';
 import { ProjectKBPanel } from '../components/kb/ProjectKBPanel';
@@ -61,7 +60,6 @@ const ROLE_LABELS: Record<AgentRole, string> = {
   curator: '总结 Agent',
   memory_reflect: '记忆反思',
   kb_migrator: '知识库导入',
-  qa: '问答 Agent',
 };
 
 function AgentSectionTitle({ title, hint }: { title: string; hint?: string }) {
@@ -366,8 +364,6 @@ export function ProjectDetailPage() {
         </Card>
       ))}
 
-      {pane('qa', <ProjectQARecords key={projectId} projectId={projectId} active={section === 'qa'} />)}
-
       {/* Remounted on each visit so the topology replays its entrance and flow animations. */}
       {pane(
         'runtime',
@@ -555,7 +551,7 @@ export function ProjectDetailPage() {
                     children: (
                       <Row gutter={16}>
                         <Col xs={24} md={12}>
-                          <Form.Item name={['models', 'dws_correlation']} label="模型档位" extra="用于启用 DWS 的钉钉群。关联候选窗口为工单 4 小时、问答 1 小时。">
+                          <Form.Item name={['models', 'dws_correlation']} label="模型档位" extra="用于启用 DWS 的钉钉群。关联候选为最近 4 小时有群内互动的工单。">
                             <Select options={optionsForKind('llm', false, '继承项目默认')} />
                           </Form.Item>
                         </Col>
@@ -742,7 +738,7 @@ export function ProjectDetailPage() {
                             <Select options={optionsForKind('llm', false, '继承项目默认')} />
                           </Form.Item>
                         </Col>
-                        <AgentSectionTitle title="角色记忆" hint="打开后按下面的 Cron 更新调度、问答、工单和总结角色的 Learned 区块。" />
+                        <AgentSectionTitle title="角色记忆" hint="打开后按下面的 Cron 更新调度、工单和总结角色的 Learned 区块。" />
                         <Col xs={24} sm={12} lg={6}>
                           <Form.Item name={['memory', 'auto_reflect_enabled']} label="启用自动记忆反思" valuePropName="checked">
                             <Switch />
@@ -818,7 +814,7 @@ export function ProjectDetailPage() {
                 value={memRole}
                 onChange={setMemRole}
                 style={{ width: 200 }}
-                options={(['dispatcher', 'qa', 'ticket', 'curator'] as AgentRole[]).map((r) => ({
+                options={(['dispatcher', 'ticket', 'curator'] as AgentRole[]).map((r) => ({
                   value: r,
                   label: ROLE_LABELS[r],
                 }))}

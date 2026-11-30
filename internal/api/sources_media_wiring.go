@@ -14,6 +14,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"niuma/internal/domain"
+	"niuma/internal/harness/sandbox"
 	"niuma/internal/harness/tool"
 	"niuma/internal/knowledge/sources"
 )
@@ -126,7 +127,9 @@ func (s *Server) handleTestExternalSource(w http.ResponseWriter, r *http.Request
 	})
 }
 
-func resolveAttachmentHostPath(attachDir, fileID string) (string, error) {
+// resolveAttachmentRel returns the attachment's path relative to attachDir. A bare ID that is not
+// at the root is looked up under tech_assist/.
+func resolveAttachmentRel(attachDir, fileID string) (string, error) {
 	clean := filepath.Clean(filepath.FromSlash(strings.TrimSpace(fileID)))
 	if attachDir == "" || !filepath.IsLocal(clean) || clean == "." {
 		return "", fmt.Errorf("invalid attachment file_id: %s", fileID)
@@ -137,13 +140,31 @@ func resolveAttachmentHostPath(attachDir, fileID string) (string, error) {
 	}
 	defer root.Close()
 	if info, err := root.Lstat(clean); err == nil && info.Mode().IsRegular() {
-		return filepath.Join(attachDir, clean), nil
+		return clean, nil
 	}
 	if !strings.Contains(clean, string(filepath.Separator)) {
 		sub := filepath.Join("tech_assist", clean)
 		if info, err := root.Lstat(sub); err == nil && info.Mode().IsRegular() {
-			return filepath.Join(attachDir, sub), nil
+			return sub, nil
 		}
 	}
 	return "", fmt.Errorf("attachment not found: %s", fileID)
+}
+
+func resolveAttachmentHostPath(attachDir, fileID string) (string, error) {
+	rel, err := resolveAttachmentRel(attachDir, fileID)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(attachDir, rel), nil
+}
+
+// resolveAttachmentContainerPath is resolveAttachmentHostPath for the sandbox, where the ticket's
+// attachment directory is mounted read-only (sandbox.BuildRunArgs).
+func resolveAttachmentContainerPath(attachDir, fileID string) (string, error) {
+	rel, err := resolveAttachmentRel(attachDir, fileID)
+	if err != nil {
+		return "", err
+	}
+	return sandbox.ContainerReadOnlyRoot + "/attachments/" + filepath.ToSlash(rel), nil
 }

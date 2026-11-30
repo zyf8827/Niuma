@@ -135,6 +135,12 @@ func formatFileOps(ops *FileOps) string {
 // EstimateMessageTokens estimates tokens for a single message (~3 bytes/token conservative for mixed CJK/ASCII).
 func EstimateMessageTokens(m llm.Message) int {
 	b := len(m.Content) + 16
+	if m.Thinking != nil {
+		b += len(m.Thinking.EncryptedContent)
+		if m.Thinking.ReasoningContent != nil {
+			b += len(*m.Thinking.ReasoningContent)
+		}
+	}
 	for _, tc := range m.ToolCalls {
 		b += len(tc.Function.Name) + len(tc.Function.Arguments) + 16
 	}

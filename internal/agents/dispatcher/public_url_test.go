@@ -2,13 +2,11 @@ package dispatcher
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"testing"
 
 	"niuma/internal/channel"
 	"niuma/internal/domain"
-	"niuma/internal/store"
 )
 
 type captureSender struct {
@@ -24,36 +22,25 @@ func (c *captureSender) SendMarkdown(context.Context, string, string, string, []
 	return "", nil
 }
 
-func TestGuardedReplyTool_AppendsTicketLink(t *testing.T) {
+func TestDispatcher_ReplyAppendsTicketLink(t *testing.T) {
 	sender := &captureSender{}
-	st := store.NewMemoryStore()
-	if err := st.CreateTicket(context.Background(), &domain.Ticket{ID: "tkt_1"}); err != nil {
-		t.Fatal(err)
-	}
+	orch := NewOrchestrator(nil, nil, sender, nil, nil)
+	tk := &domain.Ticket{ID: "tkt_1"}
 	const page = "https://niuma.example.com/public/tickets/tkt_1/signature"
-	reply := &GuardedReplyTool{
-		Sender:    sender,
-		Guard:     channel.NewOutboundGuard(),
-		ConvID:    "cid",
-		Store:     st,
-		TicketURL: func(*domain.Ticket) string { return page },
-	}
-	args, _ := json.Marshal(map[string]string{"ticket_id": "tkt_1", "text": "已受理，正在排查。"})
-	res, err := reply.Run(context.Background(), args, nil)
-	if err != nil || res.IsError {
-		t.Fatalf("reply failed: %+v err=%v", res, err)
+	const text = "已受理，正在排查。"
+	orch.TicketURL = func(*domain.Ticket) string { return page }
+	if err := orch.sendReply(t.Context(), "cid", channel.InboundMessage{}, tk, text); err != nil {
+		t.Fatal(err)
 	}
 	if !strings.Contains(sender.text, "工单链接："+page) {
 		t.Fatalf("reply missing ticket link: %s", sender.text)
 	}
 
-	sender.text = ""
-	reply.TicketURL = nil
-	res, err = reply.Run(context.Background(), args, nil)
-	if err != nil || res.IsError {
-		t.Fatalf("reply without base failed: %+v err=%v", res, err)
+	orch.TicketURL = nil
+	if err := orch.sendReply(t.Context(), "cid", channel.InboundMessage{}, tk, text); err != nil {
+		t.Fatal(err)
 	}
-	if strings.Contains(sender.text, "工单链接") || strings.Contains(sender.text, "http") {
-		t.Fatalf("empty public url should leave the reply unchanged: %s", sender.text)
+	if sender.text != text {
+		t.Fatalf("reply without a public URL = %q", sender.text)
 	}
 }

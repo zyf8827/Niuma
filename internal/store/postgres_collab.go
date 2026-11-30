@@ -251,11 +251,13 @@ func (p *PostgresStore) ApplySymptomRevision(ctx context.Context, in domain.Symp
 	if view.Version != in.ExpectedVersion {
 		return domain.Symptom{}, ErrConflict
 	}
-	if len(in.SourceEventIDs) == 0 {
+	if !human && len(in.SourceEventIDs) == 0 {
 		return domain.Symptom{}, ErrInvalidInput
 	}
-	if err := checkSymptomSources(ctx, tx, in, human); err != nil {
-		return domain.Symptom{}, err
+	if len(in.SourceEventIDs) > 0 {
+		if err := checkSymptomSources(ctx, tx, in, human); err != nil {
+			return domain.Symptom{}, err
+		}
 	}
 	sources := in.SourceEventIDs
 	if len(in.ChangeSources) > 0 {

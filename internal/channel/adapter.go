@@ -140,5 +140,5 @@ func (m InboundMessage) TicketSourceKey() string {
 }
 
 type TicketSender interface {
-	SendTicketText(ctx context.Context, ticket *domain.Ticket, convID, text string, mentions []string, qaRecordID string) (id string, queued bool, err error)
+	SendTicketText(ctx context.Context, ticket *domain.Ticket, convID, text string, mentions []string) (id string, queued bool, err error)
 }

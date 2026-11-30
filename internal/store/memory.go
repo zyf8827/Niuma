@@ -51,8 +51,6 @@ type MemoryStore struct {
 	symptomInputs    map[string]*domain.SymptomInput
 	findingPubs      map[string]*findingPub
 	requests         map[string]storedRequest
-	qaRecords        map[string]domain.QARecord
-	qaTickets        map[string]string
 	agentRuns        map[string]*domain.AgentRun
 	agentEvents      map[string][]*domain.AgentEvent
 	llmCalls         []*domain.LLMCall
@@ -81,8 +79,6 @@ func NewMemoryStore() *MemoryStore {
 		symptomInputs: make(map[string]*domain.SymptomInput),
 		findingPubs:   make(map[string]*findingPub),
 		requests:      make(map[string]storedRequest),
-		qaRecords:     make(map[string]domain.QARecord),
-		qaTickets:     make(map[string]string),
 		agentRuns:     make(map[string]*domain.AgentRun),
 		agentEvents:   make(map[string][]*domain.AgentEvent),
 		kbImportJobs:  make(map[string]*domain.KBImportJob),
@@ -278,12 +274,6 @@ func (m *MemoryStore) DeleteProject(_ context.Context, id, confirmation string) 
 			delete(m.agentRuns, runID)
 		}
 	}
-	for recordID, record := range m.qaRecords {
-		if record.ProjectID == id {
-			delete(m.qaTickets, recordID)
-			delete(m.qaRecords, recordID)
-		}
-	}
 	maps.DeleteFunc(m.projectRepos, func(_ string, repo *domain.ProjectRepo) bool { return repo.ProjectID == id })
 	maps.DeleteFunc(m.kbImportJobs, func(_ string, job *domain.KBImportJob) bool { return job.ProjectID == id })
 	m.memoryChanges = slices.DeleteFunc(m.memoryChanges, func(change *domain.AgentMemoryChange) bool { return change.ProjectID == id })
@@ -428,16 +418,6 @@ func cloneTicket(t *domain.Ticket) *domain.Ticket {
 
 func (m *MemoryStore) CreateTicket(ctx context.Context, t *domain.Ticket, events ...*domain.TicketEvent) error {
 	m.mu.Lock()
-	var qaIDs []string
-	for _, event := range events {
-		if id := qaRunID(event); id != "" {
-			if m.qaTickets[id] != "" || slices.Contains(qaIDs, id) {
-				m.mu.Unlock()
-				return ErrConflict
-			}
-			qaIDs = append(qaIDs, id)
-		}
-	}
 	if err := m.checkSourceKeysLocked(t.ID, events); err != nil {
 		m.mu.Unlock()
 		return err
@@ -454,9 +434,6 @@ func (m *MemoryStore) CreateTicket(ctx context.Context, t *domain.Ticket, events
 		m.appendTicketEventLocked(event, true)
 	}
 	m.seedSymptomLocked(t, events)
-	for _, id := range qaIDs {
-		m.qaTickets[id] = t.ID
-	}
 	m.mu.Unlock()
 	m.changes.emit(Change{Kind: "ticket", ProjectID: t.ProjectID, TicketID: t.ID})
 	return nil

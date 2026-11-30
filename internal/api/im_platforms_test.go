@@ -222,24 +222,6 @@ func TestFeishuIM_CallbackToTicketAndPublicSource(t *testing.T) {
 		t.Fatalf("explicit append acknowledgement: %+v, %v", deliveries, err)
 	}
 
-	qa := domain.QARecord{ID: "qa-test", ProjectID: p.ID, ConversationID: "oc_test", SenderID: "ou_secret_user",
-		SourceAccountID: account.ID, SourceChannel: domain.IMFeishu, ConversationType: "group",
-		Status: domain.QAAnswered, Question: "怎么清理缓存？", AnswerMessageID: "om_answer", Delivered: true, CreatedAt: now}
-	if err := st.SaveQARecord(ctx, qa); err != nil {
-		t.Fatal(err)
-	}
-	processQuote(callback, quoteBody("cli_test", "verify-test", "unrelated", "om_feedback_wrong", "还是不行"))
-	processQuote(callback, quoteBody("cli_test", "verify-test", "om_answer", "om_feedback", "还是不行"))
-	tickets, err = st.ListTickets(ctx, store.TicketFilter{ProjectID: p.ID})
-	if err != nil || len(tickets) != 2 {
-		t.Fatalf("only the quote of a delivered QA answer should create a ticket: %+v, %v", tickets, err)
-	}
-	for _, item := range tickets {
-		if item.ID != tk.ID && item.Title != qa.Question {
-			t.Fatalf("QA handoff lost the original question: %q", item.Title)
-		}
-	}
-
 }
 
 func mockIMResponse(r *http.Request, raw string) *http.Response {

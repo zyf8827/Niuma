@@ -36,8 +36,7 @@ type DwsReview struct {
 	PreviousKey string
 	Key         string
 	// Payload promotes the message to the normal dispatch queue when present.
-	Payload  json.RawMessage
-	Consumed bool
+	Payload json.RawMessage
 }
 
 type IMInbound struct {
@@ -67,7 +66,6 @@ type IMDelivery struct {
 	ConversationType string    `json:"-"`
 	ReporterID       string    `json:"-"`
 	TicketID         string    `json:"ticket_id,omitempty"`
-	QARecordID       string    `json:"-"`
 	Kind             string    `json:"kind"`
 	Title            string    `json:"-"`
 	Text             string    `json:"-"`

@@ -10,7 +10,21 @@ import (
 )
 
 func NewID(prefix string) string {
-	id := ulid.MustNew(ulid.Timestamp(time.Now().UTC()), rand.Reader).String()
+	return prefixedID(prefix, ulid.MustNew(ulid.Timestamp(time.Now().UTC()), rand.Reader).String())
+}
+
+// NewIDs mints n IDs in one batch. They keep their index order even within one millisecond,
+// so a listing ordered by created_at then id preserves the order of same-instant events.
+func NewIDs(prefix string, n int) []string {
+	entropy := ulid.Monotonic(rand.Reader, 0)
+	ids := make([]string, n)
+	for i := range ids {
+		ids[i] = prefixedID(prefix, ulid.MustNew(ulid.Timestamp(time.Now().UTC()), entropy).String())
+	}
+	return ids
+}
+
+func prefixedID(prefix, id string) string {
 	if prefix == "" {
 		return id
 	}
@@ -49,7 +63,6 @@ type User struct {
 type AgentRole string
 
 const (
-	AgentRoleQA             AgentRole = "qa"
 	AgentRoleDispatcher     AgentRole = "dispatcher"
 	AgentRoleDwsCorrelation AgentRole = "dws_correlation"
 	AgentRoleTicket         AgentRole = "ticket"
@@ -586,40 +599,6 @@ type AgentRun struct {
 	TokensOut  int        `json:"tokens_out"`
 	StartedAt  time.Time  `json:"started_at"`
 	EndedAt    *time.Time `json:"ended_at,omitempty"`
-}
-
-type QAStatus string
-
-const (
-	QARunning     QAStatus = "running"
-	QAAnswered    QAStatus = "answered"
-	QAClarify     QAStatus = "clarify"
-	QANoAnswer    QAStatus = "no_answer"
-	QANeedsTicket QAStatus = "needs_ticket"
-)
-
-type QARecord struct {
-	ID                string    `json:"id"`
-	ProjectID         string    `json:"project_id"`
-	Question          string    `json:"question"`
-	Status            QAStatus  `json:"status"`
-	Conclusion        string    `json:"conclusion"`
-	TicketID          string    `json:"ticket_id,omitempty"`
-	TicketNumber      string    `json:"ticket_number,omitempty"`
-	TransferFailed    bool      `json:"transfer_failed,omitempty"`
-	TokensIn          int       `json:"tokens_in"`
-	CachedTokensIn    int       `json:"cached_tokens_in,omitempty"`
-	TokensOut         int       `json:"tokens_out"`
-	CreatedAt         time.Time `json:"created_at"`
-	ConversationID    string    `json:"-"`
-	SourceAccountID   string    `json:"-"`
-	SourceChannel     string    `json:"-"`
-	ConversationType  string    `json:"-"`
-	SenderID          string    `json:"-"`
-	QuestionMessageID string    `json:"-"`
-	AnswerMessageID   string    `json:"-"`
-	ConversationInput string    `json:"-"`
-	Delivered         bool      `json:"-"`
 }
 
 // LLMCall is one successful chat completion. Ticket attribution is only set for the ticket agent.

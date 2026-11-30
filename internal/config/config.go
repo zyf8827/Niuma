@@ -198,12 +198,31 @@ type ProviderConfig struct {
 	HasAPIKey bool   `yaml:"-" json:"has_api_key"`
 }
 
+type ThinkingReplay string
+
+const (
+	ThinkingReplayAuto      ThinkingReplay = "auto"
+	ThinkingReplayOff       ThinkingReplay = "off"
+	ThinkingReplayToolCalls ThinkingReplay = "tool_calls"
+	ThinkingReplayAll       ThinkingReplay = "all"
+)
+
+func (r ThinkingReplay) Valid() bool {
+	switch r {
+	case "", ThinkingReplayAuto, ThinkingReplayOff, ThinkingReplayToolCalls, ThinkingReplayAll:
+		return true
+	default:
+		return false
+	}
+}
+
 type ModelProfile struct {
 	Kind           ModelKind      `yaml:"kind,omitempty" json:"kind"`
 	Provider       string         `yaml:"provider" json:"provider"`
 	Model          string         `yaml:"model" json:"model"`
 	MaxContext     int            `yaml:"max_context,omitempty" json:"max_context,omitempty"`
 	SupportsVision *bool          `yaml:"supports_vision,omitempty" json:"supports_vision,omitempty"`
+	ThinkingReplay ThinkingReplay `yaml:"thinking_replay,omitempty" json:"thinking_replay,omitempty"`
 	Dims           int            `yaml:"dims,omitempty" json:"dims,omitempty"`
 	Params         map[string]any `yaml:"params,omitempty" json:"params,omitempty"`
 	Fallback       []string       `yaml:"fallback,omitempty" json:"fallback,omitempty"`

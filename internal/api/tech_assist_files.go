@@ -192,7 +192,7 @@ func techAssistPreview(name string) string {
 	switch strings.ToLower(filepath.Ext(name)) {
 	case ".txt", ".text", ".log", ".md", ".markdown", ".json", ".yaml", ".yml", ".csv", ".toml", ".ini", ".conf", ".cfg":
 		return "text"
-	case ".png", ".jpg", ".jpeg", ".gif", ".webp":
+	case ".png", ".jpg", ".jpeg", ".jfif", ".gif", ".webp":
 		return "image"
 	default:
 		return "download"
@@ -209,7 +209,7 @@ func setTechAssistHeaders(w http.ResponseWriter, name string) {
 	case "image":
 		disp = "inline"
 		switch strings.ToLower(filepath.Ext(name)) {
-		case ".jpg", ".jpeg":
+		case ".jpg", ".jpeg", ".jfif":
 			ctype = "image/jpeg"
 		case ".png":
 			ctype = "image/png"

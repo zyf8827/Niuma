@@ -170,7 +170,7 @@ func (s *Server) runDueMemoryReflections(ctx context.Context, now time.Time) err
 	return nil
 }
 
-// reflectProjectMemories updates the Learned section of a project's QA, dispatcher, ticket and
+// reflectProjectMemories updates the Learned section of a project's dispatcher, ticket and
 // curator memories.
 func (s *Server) reflectProjectMemories(ctx context.Context, prj *domain.Project) {
 	s.cfgMu.RLock()
@@ -182,11 +182,6 @@ func (s *Server) reflectProjectMemories(ctx context.Context, prj *domain.Project
 		return
 	}
 	c := curator.New(s.store, s.kb, s.mem, s.llmGateway(llmCfg))
-	qaCtx, cancelQA := context.WithTimeout(ctx, 2*time.Minute)
-	if _, err := s.reflectRoleMemory(qaCtx, c, prj, domain.AgentRoleQA, nil, resolved.ProfileName); err != nil && !errors.Is(err, store.ErrNotFound) {
-		s.logger.Warn("scheduled QA memory reflection failed", "project_id", prj.ID, "error", err)
-	}
-	cancelQA()
 	samples, err := s.store.ListTickets(ctx, store.TicketFilter{ProjectID: prj.ID})
 	if err != nil || len(samples) == 0 {
 		return

@@ -169,17 +169,17 @@ func (p *PostgresStore) HasBlockedIMInbound(ctx context.Context, accountID strin
 // Only the private persistence record includes address, content and actor.
 type imDeliveryData struct {
 	ProjectID, AccountID, ConversationID, ConversationType, ReporterID string
-	QARecordID, Kind, Title, Text, ManualActor                         string
+	Kind, Title, Text, ManualActor                                     string
 	Mentions                                                           []string
 }
 
 func imData(d domain.IMDelivery) imDeliveryData {
-	return imDeliveryData{d.ProjectID, d.AccountID, d.ConversationID, d.ConversationType, d.ReporterID, d.QARecordID, d.Kind, d.Title, d.Text, d.ManualActor, d.Mentions}
+	return imDeliveryData{d.ProjectID, d.AccountID, d.ConversationID, d.ConversationType, d.ReporterID, d.Kind, d.Title, d.Text, d.ManualActor, d.Mentions}
 }
 
 func (s imDeliveryData) apply(d *domain.IMDelivery) {
 	d.ProjectID, d.AccountID, d.ConversationID, d.ConversationType, d.ReporterID = s.ProjectID, s.AccountID, s.ConversationID, s.ConversationType, s.ReporterID
-	d.QARecordID, d.Kind, d.Title, d.Text, d.ManualActor, d.Mentions = s.QARecordID, s.Kind, s.Title, s.Text, s.ManualActor, s.Mentions
+	d.Kind, d.Title, d.Text, d.ManualActor, d.Mentions = s.Kind, s.Title, s.Text, s.ManualActor, s.Mentions
 }
 
 func (m *MemoryStore) queueIMDeliveryLocked(d domain.IMDelivery) (string, error) {
@@ -305,7 +305,7 @@ func (p *PostgresStore) GetIMDelivery(ctx context.Context, id string) (domain.IM
 	COALESCE(lease_until,next_at),attempts,result,receipt FROM im_outbox WHERE id=$1`, id))
 }
 
-func (m *MemoryStore) FinishIMDelivery(_ context.Context, d domain.IMDelivery, event *domain.TicketEvent, msgID string) error {
+func (m *MemoryStore) FinishIMDelivery(_ context.Context, d domain.IMDelivery, event *domain.TicketEvent) error {
 	m.mu.Lock()
 	row, ok := m.imOutbox[d.ID]
 	if !ok || row.Attempts != d.Attempts || row.State != "sending" {
@@ -317,10 +317,6 @@ func (m *MemoryStore) FinishIMDelivery(_ context.Context, d domain.IMDelivery, e
 	if event != nil {
 		m.appendTicketEventLocked(event, false)
 	}
-	if r, ok := m.qaRecords[d.QARecordID]; ok && d.State == "sent" {
-		r.Delivered, r.AnswerMessageID = true, msgID
-		m.qaRecords[r.ID] = r
-	}
 	m.mu.Unlock()
 	if event != nil {
 		m.changes.emit(Change{Kind: "ticket", ProjectID: d.ProjectID, TicketID: d.TicketID})
@@ -328,7 +324,7 @@ func (m *MemoryStore) FinishIMDelivery(_ context.Context, d domain.IMDelivery, e
 	return nil
 }
 
-func (p *PostgresStore) FinishIMDelivery(ctx context.Context, d domain.IMDelivery, event *domain.TicketEvent, msgID string) error {
+func (p *PostgresStore) FinishIMDelivery(ctx context.Context, d domain.IMDelivery, event *domain.TicketEvent) error {
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -343,11 +339,6 @@ func (p *PostgresStore) FinishIMDelivery(ctx context.Context, d domain.IMDeliver
 	}
 	if event != nil {
 		if err := insertEvent(ctx, tx, event, false); err != nil {
-			return err
-		}
-	}
-	if d.QARecordID != "" && d.State == "sent" {
-		if _, err := tx.Exec(ctx, `UPDATE qa_records SET delivered=true,answer_message_id=$2 WHERE id=$1`, d.QARecordID, msgID); err != nil {
 			return err
 		}
 	}

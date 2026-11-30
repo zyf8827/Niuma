@@ -86,6 +86,12 @@ COMMENT ON COLUMN project_repos.updated_at IS '配置最近变更时间，UTC';
 COMMENT ON COLUMN project_repos.last_synced_at IS '本地镜像最近一次同步时间；尚未同步时为空';
 COMMENT ON COLUMN project_repos.last_sync_error IS '最近一次同步的脱敏错误；同步成功后为空串';
 
+CREATE TABLE IF NOT EXISTS project_keys (
+  key TEXT PRIMARY KEY
+);
+
+COMMENT ON TABLE project_keys IS '已用过的项目代号；删除项目后仍保留，新项目不能沿用旧代号并继承其磁盘文件';
+
 CREATE TABLE IF NOT EXISTS tickets (
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -189,14 +195,12 @@ CREATE TABLE IF NOT EXISTS ticket_events (
   lease_until TIMESTAMPTZ,
   agent_completed BOOLEAN NOT NULL DEFAULT FALSE,
   source_key TEXT,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  agent_input_revision BIGINT NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_ticket_events_pending ON ticket_events(ticket_id, created_at, id)
   WHERE agent_trigger <> '' AND NOT agent_completed;
 CREATE INDEX IF NOT EXISTS idx_ticket_events_ticket_id ON ticket_events(ticket_id, created_at);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_ticket_events_qa_handoff
-  ON ticket_events ((payload->>'qa_run_id'))
-  WHERE type = 'qa_handoff';
 CREATE UNIQUE INDEX IF NOT EXISTS idx_ticket_events_source_key
   ON ticket_events (ticket_id, source_key)
   WHERE source_key IS NOT NULL AND source_key <> '';
@@ -204,7 +208,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_ticket_events_source_key
 COMMENT ON TABLE ticket_events IS '工单时间线，只追加；也承载待调度的 Agent 触发';
 COMMENT ON COLUMN ticket_events.id IS '事件 ID，前缀 tevt';
 COMMENT ON COLUMN ticket_events.ticket_id IS '所属工单';
-COMMENT ON COLUMN ticket_events.type IS '事件类型，如 im_message、web_question、status_changed、symptom_revised、finding_published、tech_assist_requested、qa_handoff';
+COMMENT ON COLUMN ticket_events.type IS '事件类型，如 im_message、web_question、status_changed、symptom_revised、finding_published、tech_assist_requested';
 COMMENT ON COLUMN ticket_events.actor IS '操作者：用户、human:用户名或 agent:角色';
 COMMENT ON COLUMN ticket_events.payload IS '事件内容 JSON，结构随 type 变化';
 COMMENT ON COLUMN ticket_events.agent_trigger IS '非空时表示这条事件要触发 Agent 运行';
@@ -213,6 +217,7 @@ COMMENT ON COLUMN ticket_events.lease_until IS '触发租约到期时间，UTC';
 COMMENT ON COLUMN ticket_events.agent_completed IS '这条触发是否已由 Agent 处理完';
 COMMENT ON COLUMN ticket_events.source_key IS '同一工单内的来源去重键；空值不参与唯一约束';
 COMMENT ON COLUMN ticket_events.created_at IS '事件写入时间，UTC';
+COMMENT ON COLUMN ticket_events.agent_input_revision IS '唤醒工单 Agent 的事件写入后的工单 revision，用来判断这批材料相对 Agent 已见版本是否较新';
 
 CREATE TABLE IF NOT EXISTS ticket_symptoms (
   ticket_id TEXT PRIMARY KEY REFERENCES tickets(id) ON DELETE CASCADE,
@@ -387,7 +392,7 @@ COMMENT ON TABLE agent_runs IS '一次 Agent 运行的摘要';
 COMMENT ON COLUMN agent_runs.id IS '运行 ID，前缀 arun';
 COMMENT ON COLUMN agent_runs.project_id IS '所属项目';
 COMMENT ON COLUMN agent_runs.ticket_id IS '关联工单；与工单无关时为空串';
-COMMENT ON COLUMN agent_runs.role IS 'Agent 角色：qa、dispatcher、ticket、curator、memory_reflect、kb_migrator';
+COMMENT ON COLUMN agent_runs.role IS 'Agent 角色：dispatcher、ticket、curator、memory_reflect、kb_migrator';
 COMMENT ON COLUMN agent_runs.model IS '本次运行使用的模型名';
 COMMENT ON COLUMN agent_runs.trigger IS '触发原因';
 COMMENT ON COLUMN agent_runs.status IS '运行状态：running、completed、failed、cancelled';
@@ -583,54 +588,6 @@ COMMENT ON COLUMN kb_import_jobs.created_at IS '任务创建时间，UTC';
 COMMENT ON COLUMN kb_import_jobs.started_at IS '开始执行时间，UTC';
 COMMENT ON COLUMN kb_import_jobs.completed_at IS '结束时间，UTC';
 
-CREATE TABLE IF NOT EXISTS qa_records (
-  id TEXT PRIMARY KEY,
-  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-  question TEXT NOT NULL,
-  status TEXT NOT NULL,
-  conclusion TEXT NOT NULL,
-  transfer_failed BOOLEAN NOT NULL DEFAULT FALSE,
-  tokens_in INT NOT NULL DEFAULT 0,
-  cached_tokens_in INT NOT NULL DEFAULT 0,
-  tokens_out INT NOT NULL DEFAULT 0,
-  created_at TIMESTAMPTZ NOT NULL,
-  conversation_id TEXT NOT NULL DEFAULT '',
-  sender_id TEXT NOT NULL DEFAULT '',
-  question_message_id TEXT NOT NULL DEFAULT '',
-  answer_message_id TEXT NOT NULL DEFAULT '',
-  conversation_input TEXT NOT NULL DEFAULT '',
-  delivered BOOLEAN NOT NULL DEFAULT FALSE,
-  source_account_id TEXT NOT NULL DEFAULT '',
-  source_channel TEXT NOT NULL DEFAULT '',
-  conversation_type TEXT NOT NULL DEFAULT ''
-);
-CREATE INDEX IF NOT EXISTS idx_qa_records_project_created
-  ON qa_records (project_id, created_at DESC, id DESC);
-CREATE INDEX IF NOT EXISTS idx_qa_feedback_scope
-  ON qa_records (project_id, conversation_id, sender_id, created_at DESC)
-  WHERE delivered AND status = 'answered';
-
-COMMENT ON TABLE qa_records IS '调度前的即时问答记录';
-COMMENT ON COLUMN qa_records.id IS '问答记录 ID';
-COMMENT ON COLUMN qa_records.project_id IS '所属项目';
-COMMENT ON COLUMN qa_records.question IS '用户问题';
-COMMENT ON COLUMN qa_records.status IS '问答状态：running、answered、clarify、no_answer、needs_ticket';
-COMMENT ON COLUMN qa_records.conclusion IS '回答或无法回答时的说明';
-COMMENT ON COLUMN qa_records.transfer_failed IS '需要转工单但建单或交接失败';
-COMMENT ON COLUMN qa_records.tokens_in IS '输入 token 数';
-COMMENT ON COLUMN qa_records.cached_tokens_in IS '缓存输入 token 数';
-COMMENT ON COLUMN qa_records.tokens_out IS '输出 token 数';
-COMMENT ON COLUMN qa_records.created_at IS '记录时间，UTC';
-COMMENT ON COLUMN qa_records.conversation_id IS '来源会话 ID';
-COMMENT ON COLUMN qa_records.sender_id IS '提问人平台 ID';
-COMMENT ON COLUMN qa_records.question_message_id IS '提问消息 ID';
-COMMENT ON COLUMN qa_records.answer_message_id IS '回答消息 ID';
-COMMENT ON COLUMN qa_records.conversation_input IS '送入问答的会话文本';
-COMMENT ON COLUMN qa_records.delivered IS '回答是否已发回会话';
-COMMENT ON COLUMN qa_records.source_account_id IS '来源 IM 账号';
-COMMENT ON COLUMN qa_records.source_channel IS '来源 IM 平台';
-COMMENT ON COLUMN qa_records.conversation_type IS '来源会话类型：group 或 direct';
-
 CREATE TABLE IF NOT EXISTS im_accounts (
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -641,9 +598,8 @@ CREATE TABLE IF NOT EXISTS im_accounts (
   app_secret TEXT NOT NULL,
   robot_code TEXT NOT NULL DEFAULT '',
   enabled BOOLEAN NOT NULL,
-  conversation_ids TEXT[] NOT NULL DEFAULT '{}',
+  dws_group_ids TEXT[] NOT NULL DEFAULT '{}',
   revision BIGINT NOT NULL DEFAULT 1,
-  shared_groups_verified BOOLEAN NOT NULL DEFAULT FALSE,
   pull_context BOOLEAN NOT NULL DEFAULT FALSE,
   callback_token TEXT NOT NULL DEFAULT '',
   callback_aes_key TEXT NOT NULL DEFAULT ''
@@ -654,6 +610,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS im_accounts_platform_app_key ON im_accounts (
 CREATE INDEX IF NOT EXISTS im_accounts_project ON im_accounts (project_id, id);
 
 COMMENT ON TABLE im_accounts IS '项目拥有的独立 IM 账号及连接配置';
+COMMENT ON COLUMN im_accounts.dws_group_ids IS '定时拉取群上下文的钉钉会话 ID';
 
 CREATE TABLE IF NOT EXISTS im_inbox (
   id TEXT PRIMARY KEY,
@@ -667,13 +624,16 @@ CREATE TABLE IF NOT EXISTS im_inbox (
   attempts INT NOT NULL DEFAULT 0,
   ticket_id TEXT NOT NULL DEFAULT '',
   reply_id TEXT NOT NULL DEFAULT '',
-  result TEXT NOT NULL DEFAULT ''
+  result TEXT NOT NULL DEFAULT '',
+  dws_review_key TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS im_inbox_window ON im_inbox (session_key, id DESC);
 CREATE INDEX IF NOT EXISTS im_inbox_pending ON im_inbox (next_at,id) WHERE state IN ('pending','running');
 
 CREATE INDEX IF NOT EXISTS im_inbox_blocked_account ON im_inbox ((payload->>'AccountID'))
   WHERE state='pending' AND result='model_unconfigured';
+CREATE INDEX IF NOT EXISTS im_inbox_dws_window ON im_inbox (session_key, next_at DESC, id DESC)
+  WHERE state IN ('context','done') AND payload->>'Source'='pull';
 
 COMMENT ON TABLE im_inbox IS '按 Bot 和会话去重并可重试的入站消息';
 

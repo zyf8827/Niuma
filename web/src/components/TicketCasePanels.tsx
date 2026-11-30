@@ -1,23 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button, Card, Input, Select, Space, Tag, Typography, message } from 'antd';
 import { useState } from 'react';
-import type { Evidence, Ticket, TicketEvent } from '../types/domain';
+import type { Ticket, TicketEvent } from '../types/domain';
 import { api } from '../api/client';
-
-/** GET /tickets/{id} 上父级稍后并入 Ticket 的可选字段。 */
-export type TicketCaseView = Ticket & {
-  symptom_text?: string;
-  symptom_version?: number;
-  latest_finding?: {
-    event_id?: string;
-    id?: string;
-    text?: string;
-    public_text?: string;
-    evidence?: Evidence[];
-  };
-  revision?: number;
-  active_assist_id?: string;
-};
 
 type DuplicateRef = {
   ticket_id: string;
@@ -55,8 +40,6 @@ type AssistDelivery = {
 
 type SymptomBody = {
   text: string;
-  source_event_ids: string[];
-  reason: string;
   expected_symptom_version: number;
   client_request_id: string;
 };
@@ -129,38 +112,29 @@ function refLabel(item: DuplicateRef): string {
   return [item.number, item.title].filter(Boolean).join(' ') || item.target_id;
 }
 
-function sourceText(event: TicketEvent): string {
-  const text = event.payload?.text ?? event.payload?.content_md;
-  return typeof text === 'string' ? text.trim() : '';
-}
-
 export function TicketCasePanels({
   ticket,
   timeline,
 }: {
-  ticket: TicketCaseView;
+  ticket: Ticket;
   timeline: TicketEvent[];
 }) {
   const id = ticket.id;
   const qc = useQueryClient();
-  const [symptomText, setSymptomText] = useState<string | null>(null);
-  const [symptomReason, setSymptomReason] = useState('');
-  const [sourceIds, setSourceIds] = useState<string[]>([]);
-  const [findingText, setFindingText] = useState('');
-  const [findingEvidence, setFindingEvidence] = useState<string[]>([]);
-  const evidenceEvents = timeline.filter((event) =>
-    ['tech_assist_replied', 'supplement_received', 'im_message', 'web_question'].includes(event.type) && sourceText(event));
-  const selectedEvidence = (): Evidence[] => evidenceEvents.flatMap((event) =>
-    findingEvidence.includes(event.id) ? [{
-      type: event.type === 'tech_assist_replied' ? 'tech_assist' : 'reported_observation', source: event.id, excerpt: sourceText(event).slice(0, 200),
-    }] : []);
-  const findingID = ticket.latest_finding?.event_id ?? ticket.latest_finding?.id;
-  const [supersede, setSupersede] = useState(true);
+  const [symptomDraft, setSymptomDraft] = useState<{ text: string; version: number }>();
   const [dupTarget, setDupTarget] = useState('');
   const [dupEditing, setDupEditing] = useState(false);
   const [dupReason, setDupReason] = useState('');
+  const [dupEvidenceIds, setDupEvidenceIds] = useState<string[]>([]);
   const [reviewAction, setReviewAction] = useState('recheck');
   const [reviewReasons, setReviewReasons] = useState('');
+
+  const duplicateEvidence = dupEditing ? timeline.flatMap((event) => {
+    const content = event.payload?.content_md;
+    if (event.type !== 'tech_assist_replied' || typeof content !== 'string' || !content.trim()) return [];
+    return [{ type: 'tech_assist', source: event.id, excerpt: Array.from(content.trim()).slice(0, 200).join('') }];
+  }) : [];
+  const selectedDupEvidence = duplicateEvidence.filter((item) => dupEvidenceIds.includes(item.source));
 
   const duplicates = useQuery({
     queryKey: ['ticket-duplicates', id],
@@ -177,44 +151,21 @@ export function TicketCasePanels({
   });
 
   const refresh = () => {
-    qc.invalidateQueries({ queryKey: ['ticket', id] });
+    const detail = qc.invalidateQueries({ queryKey: ['ticket', id] });
     qc.invalidateQueries({ queryKey: ['ticket-timeline', id] });
     qc.invalidateQueries({ queryKey: ['ticket-duplicates', id] });
     qc.invalidateQueries({ queryKey: ['ticket-assist-deliveries', id] });
     qc.invalidateQueries({ queryKey: ['tickets'] });
+    return detail;
   };
 
   const symptomMut = useMutation({
     mutationFn: (body: SymptomBody) =>
-      request<Ticket>(`/api/v1/tickets/${id}/symptom`, { method: 'PUT', body: JSON.stringify(body) }),
-    onSuccess: () => {
-      setSymptomText(null);
-      setSymptomReason('');
+      request(`/api/v1/tickets/${id}/symptom`, { method: 'PUT', body: JSON.stringify(body) }),
+    onSuccess: async () => {
+      await refresh();
+      setSymptomDraft(undefined);
       message.success('已更新问题描述');
-      refresh();
-    },
-    onError: (e: Error) => { message.error(e.message); refresh(); },
-  });
-
-  const findingMut = useMutation({
-    mutationFn: () => {
-      const evidence = selectedEvidence();
-      const body: Record<string, unknown> = {
-        public_text: findingText.trim(),
-        evidence,
-        expected_revision: ticket.revision ?? 0,
-        client_request_id: newRequestId(),
-      };
-      if (supersede && findingID) {
-        body.supersedes_event_id = findingID;
-      }
-      return request<Ticket>(`/api/v1/tickets/${id}/findings`, { method: 'POST', body: JSON.stringify(body) });
-    },
-    onSuccess: () => {
-      setFindingText('');
-      setFindingEvidence([]);
-      message.success('已提交问题研判');
-      refresh();
     },
     onError: (e: Error) => { message.error(e.message); refresh(); },
   });
@@ -229,7 +180,7 @@ export function TicketCasePanels({
           target_revision: original?.revision,
           expected_revision: ticket.revision,
           reason: dupReason.trim(),
-          evidence: target ? selectedEvidence().filter((item) => item.type === 'tech_assist') : undefined,
+          evidence: target ? selectedDupEvidence : undefined,
           client_request_id: newRequestId(),
         }),
       });
@@ -237,6 +188,7 @@ export function TicketCasePanels({
     onSuccess: () => {
       setDupTarget('');
       setDupReason('');
+      setDupEvidenceIds([]);
       setDupEditing(false);
       message.success('已更新工单关联');
       refresh();
@@ -275,116 +227,60 @@ export function TicketCasePanels({
     onError: (e: Error) => { message.error(e.message); refresh(); },
   });
 
-  const shownSymptom = symptomText ?? ticket.symptom_text ?? '';
+  const symptom = ticket.symptom_text ?? '';
+  const finding = ticket.latest_finding;
+  const findingText = (typeof finding === 'string' ? finding : finding?.public_text || finding?.text)?.trim();
   const dup = duplicates.data;
   const deliveryItems = deliveries.data?.items ?? [];
   const closed = ticket.status === 'closed';
 
   return (
     <Space direction="vertical" size={16} style={{ width: '100%' }}>
-      <Card title="问题描述" extra={ticket.symptom_version != null ? <Tag>v{ticket.symptom_version}</Tag> : null}>
-        <Space direction="vertical" size={8} style={{ width: '100%' }}>
-          <Input.TextArea
-            aria-label="问题描述"
-            value={shownSymptom}
-            onChange={(e) => setSymptomText(e.target.value)}
-            autoSize={{ minRows: 3, maxRows: 10 }}
-            disabled={closed}
-          />
-          <Select
-            mode="multiple"
-            allowClear
-            placeholder="依据的时间线事件"
-            value={sourceIds}
-            onChange={setSourceIds}
-            options={timeline.filter((ev) => ['im_message', 'web_question', 'tech_assist_replied', 'supplement_received'].includes(ev.type)).map((ev) => ({
-              value: ev.id,
-              label: sourceText(ev).slice(0, 80) || `附件 · ${ev.created_at}`,
-            }))}
-            style={{ width: '100%' }}
-            disabled={closed}
-          />
-          <Input
-            aria-label="修改原因"
-            placeholder="修改原因"
-            value={symptomReason}
-            onChange={(e) => setSymptomReason(e.target.value)}
-            disabled={closed}
-          />
-          <Button
-            type="primary"
-            disabled={closed || !shownSymptom.trim() || !symptomReason.trim() || sourceIds.length === 0}
-            loading={symptomMut.isPending}
-            onClick={() =>
-              symptomMut.mutate({
-                text: shownSymptom.trim(),
-                source_event_ids: sourceIds,
-                reason: symptomReason.trim(),
-                expected_symptom_version: ticket.symptom_version ?? 0,
-                client_request_id: newRequestId(),
-              })
-            }
-          >
-            保存问题描述
-          </Button>
-        </Space>
-      </Card>
-
-      <Card title="问题研判">
-        <Space direction="vertical" size={8} style={{ width: '100%' }}>
-          {(ticket.latest_finding?.public_text || ticket.latest_finding?.text) ? (
-            <Typography.Paragraph style={{ margin: 0, whiteSpace: 'pre-wrap' }}>
-              {ticket.latest_finding?.public_text || ticket.latest_finding?.text}
-            </Typography.Paragraph>
-          ) : (
-            <Typography.Text type="secondary">暂无研判</Typography.Text>
-          )}
-          {(ticket.latest_finding?.evidence ?? []).map((ev, i) => (
-            <Typography.Text key={i} type="secondary" style={{ display: 'block' }}>
-              {ev.type}{ev.excerpt ? `：${ev.excerpt}` : ''}
-            </Typography.Text>
-          ))}
-          {!closed && (
-            <>
-              <Input.TextArea
-                aria-label="研判说明"
-                placeholder="对外可见的研判说明"
-                value={findingText}
-                onChange={(e) => setFindingText(e.target.value)}
-                autoSize={{ minRows: 2, maxRows: 8 }}
-              />
-              <Select
-                mode="multiple"
-                aria-label="研判依据"
-                placeholder="选择本单材料。用户自述请写明是其反馈"
-                value={findingEvidence}
-                onChange={setFindingEvidence}
-                options={evidenceEvents.map((event) => ({ value: event.id, label: sourceText(event).slice(0, 80) }))}
-                style={{ width: '100%' }}
-              />
-              {findingID && (
-                <Select
-                  value={supersede ? 'yes' : 'no'}
-                  onChange={(v) => setSupersede(v === 'yes')}
-                  options={[
-                    { value: 'yes', label: '替代当前研判' },
-                    { value: 'no', label: '另记一条' },
-                  ]}
-                  style={{ width: 180 }}
-                />
-              )}
+      <Card title="问题描述" extra={!closed && !symptomDraft && (
+        <Button type="link" aria-label="编辑问题描述" onClick={() => setSymptomDraft({ text: symptom, version: ticket.symptom_version ?? 0 })}>
+          编辑
+        </Button>
+      )}>
+        {!closed && symptomDraft ? (
+          <Space direction="vertical" size={8} style={{ width: '100%' }}>
+            <Input.TextArea
+              aria-label="问题描述"
+              autoFocus
+              value={symptomDraft.text}
+              onChange={(e) => setSymptomDraft({ ...symptomDraft, text: e.target.value })}
+              autoSize={{ minRows: 3, maxRows: 10 }}
+              disabled={symptomMut.isPending}
+            />
+            <Space>
               <Button
                 type="primary"
-                disabled={!findingText.trim() || findingEvidence.length === 0}
-                loading={findingMut.isPending}
-                onClick={() => findingMut.mutate()}
+                disabled={!symptomDraft.text.trim()}
+                loading={symptomMut.isPending}
+                onClick={() => symptomMut.mutate({
+                  text: symptomDraft.text.trim(),
+                  expected_symptom_version: symptomDraft.version,
+                  client_request_id: newRequestId(),
+                })}
               >
-                提交研判
+                保存
               </Button>
-            </>
-          )}
-        </Space>
+              <Button disabled={symptomMut.isPending} onClick={() => setSymptomDraft(undefined)}>取消</Button>
+            </Space>
+          </Space>
+        ) : symptom ? (
+          <Typography.Paragraph style={{ margin: 0, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{symptom}</Typography.Paragraph>
+        ) : (
+          <Typography.Text type="secondary">暂无问题描述</Typography.Text>
+        )}
       </Card>
+
+      {findingText && (
+        <Card title="问题研判">
+          <Typography.Paragraph style={{ margin: 0, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+            {findingText}
+          </Typography.Paragraph>
+        </Card>
+      )}
 
       <Card title="工单关联" extra={dup?.active_count ? <Tag>有效重复 {dup.active_count} 单</Tag> : null}>
         <Space direction="vertical" size={8} style={{ width: '100%' }}>
@@ -431,10 +327,20 @@ export function TicketCasePanels({
                 value={dupReason}
                 onChange={(e) => setDupReason(e.target.value)}
               />
+              <Select
+                mode="multiple"
+                allowClear
+                aria-label="重复关联依据"
+                placeholder="选择本单技术协助回复"
+                value={dupEvidenceIds}
+                onChange={setDupEvidenceIds}
+                options={duplicateEvidence.map((item) => ({ value: item.source, label: item.excerpt }))}
+                style={{ width: '100%' }}
+              />
               <Space wrap>
                 <Button
                   type="primary"
-                  disabled={!dupTarget.trim() || !dupReason.trim() || !selectedEvidence().some((item) => item.type === 'tech_assist')}
+                  disabled={!dupTarget.trim() || !dupReason.trim() || selectedDupEvidence.length === 0}
                   loading={dupMut.isPending}
                   onClick={() => dupMut.mutate(dupTarget.trim())}
                 >

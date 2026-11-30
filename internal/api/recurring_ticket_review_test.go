@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -69,7 +70,7 @@ func TestRecurringReview_UpdatesExistingDocumentAndSuspendsOnCorrection(t *testi
 	if !kb.IsSuspended(prj.Key, path) {
 		t.Fatal("withdrawn source is still available for automated reuse")
 	}
-	if _, _, err := kb.ReadIMAnswer(prj.Key, path); err == nil {
-		t.Fatal("QA can still read suspended knowledge")
+	if hits, err := kb.Search(prj.Key, "激活", 5, false); err != nil || slices.ContainsFunc(hits, func(hit builtin.SearchResult) bool { return hit.Path == path }) {
+		t.Fatalf("suspended knowledge was returned by search: %v, %v", hits, err)
 	}
 }

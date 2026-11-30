@@ -117,7 +117,6 @@ const kindMeta: Record<AgentRuntimeKind, { label: string; icon: ReactNode }> = {
   im: { label: 'IM 机器人', icon: <RobotOutlined /> },
   web: { label: '建单入口', icon: <GlobalOutlined /> },
   dispatcher: { label: '调度中枢', icon: <BranchesOutlined /> },
-  qa: { label: '知识问答', icon: <BookOutlined /> },
   ticket: { label: '工单排查', icon: <ThunderboltOutlined /> },
   curator: { label: '知识整理', icon: <BookOutlined /> },
   memory_reflect: { label: '记忆反思', icon: <ExperimentOutlined /> },
@@ -502,7 +501,7 @@ function AgentGrid({
 }
 
 function countStatus(project: AgentRuntimeSnapshot['projects'][number], status: AgentRuntimeStatus) {
-  const nodes = [project.dispatcher, project.qa, ...project.agents];
+  const nodes = [project.dispatcher, ...project.agents];
   return nodes.filter((node) => node.status === status).length;
 }
 
@@ -655,11 +654,6 @@ export function ProjectRuntimePanel({ projectId }: { projectId: string }) {
             <div style={{ width: '100%', maxWidth: 460 }}>
               <RuntimeCard node={project.dispatcher} nowMs={nowMs} />
             </div>
-          </div>
-
-          <FlowConnector label="知识问答" />
-          <div style={{ width: '100%', maxWidth: 460, alignSelf: 'center' }}>
-            <RuntimeCard node={project.qa} nowMs={nowMs} />
           </div>
 
           <FlowConnector label="工单排查与知识沉淀" />

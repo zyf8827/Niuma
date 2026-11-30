@@ -59,15 +59,8 @@ func (s *Server) processIMMessage(ctx context.Context, msg channel.InboundMessag
 		}
 	}
 	explicit := msg.MentionsBot || msg.ConvType == channel.ConvDirect
-	var feedback *domain.QARecord
-	if quotedTicket == "" && (explicit || msg.ReplyToMsgID != "") {
-		feedback, err = dispatcher.FindQAFeedback(ctx, s.store, ref.ProjectID, ref.ConversationID, msg)
-		if err != nil {
-			return err
-		}
-	}
 	if msg.ConvType == channel.ConvGroup {
-		if !explicit && quotedTicket == "" && feedback == nil {
+		if !explicit && quotedTicket == "" {
 			if account.PullContext && slices.Contains(account.DwsGroupIDs, ref.ConversationID) {
 				return errIMContextOnly
 			}
@@ -108,8 +101,6 @@ func (s *Server) processIMMessage(ctx context.Context, msg channel.InboundMessag
 	switch {
 	case quotedTicket != "":
 		decision = conversation.Decision{Action: "attach", Best: &conversation.Score{TicketID: quotedTicket}}
-	case feedback != nil:
-		reason = "im.qa_feedback"
 	default:
 		decision = conversation.Evaluate(conversation.MessageInput{
 			PlatformMsgID: msg.PlatformMsgID, SenderID: msg.SenderID, Text: msg.Text,
@@ -125,7 +116,7 @@ func (s *Server) processIMMessage(ctx context.Context, msg channel.InboundMessag
 	if ref.Platform == domain.IMDingTalk {
 		attachments = s.downloadDingTalkAttachmentsForTicket
 	}
-	_, _, err = s.runChannelDispatcher(ctx, prj, msg, reason, tickets, window, decision, false, sender, attachments, nil)
+	_, _, err = s.runChannelDispatcher(ctx, prj, msg, reason, tickets, window, decision, false, sender, attachments)
 	return errors.Join(err, sender.err)
 }
 
@@ -206,7 +197,7 @@ func (s *Server) buildConversationCandidates(ctx context.Context, ref channel.Co
 	return openTickets, candidates, nil
 }
 
-func (s *Server) runChannelDispatcher(ctx context.Context, prj *domain.Project, merged channel.InboundMessage, triggerReason string, openTickets []*domain.Ticket, windowCopy []channel.InboundMessage, decision conversation.Decision, silentFollowUp bool, sender channel.Sender, attachments func(context.Context, *domain.Project, string, ...channel.InboundMessage), previousQA *domain.QARecord) (string, string, error) {
+func (s *Server) runChannelDispatcher(ctx context.Context, prj *domain.Project, merged channel.InboundMessage, triggerReason string, openTickets []*domain.Ticket, windowCopy []channel.InboundMessage, decision conversation.Decision, silentFollowUp bool, sender channel.Sender, attachments func(context.Context, *domain.Project, string, ...channel.InboundMessage)) (string, string, error) {
 	s.cfgMu.RLock()
 	llmCfg := s.cfg.LLM
 	s.cfgMu.RUnlock()
@@ -219,7 +210,6 @@ func (s *Server) runChannelDispatcher(ctx context.Context, prj *domain.Project, 
 	}
 
 	orch := dispatcher.NewOrchestrator(s.store, s.mem, sender, s.dingtalk.guard, s.llmGateway(llmCfg))
-	orch.KB = s.kb
 	orch.OnHandoff = func(from, to string) { s.publishFlow(prj.ID, from, to) }
 	orch.TicketURL = func(tk *domain.Ticket) string {
 		if !merged.ConversationRef().MatchesTicket(tk) {
@@ -253,23 +243,6 @@ func (s *Server) runChannelDispatcher(ctx context.Context, prj *domain.Project, 
 			Publish:        s.sse.Publish,
 			SilentFollowUp: silentFollowUp,
 			LinkedTicketID: linkedTicketID,
-			PreviousQA:     previousQA,
-			CheckQALink: func(ctx context.Context) (bool, error) {
-				_, candidates, err := s.buildConversationCandidates(ctx, merged.ConversationRef())
-				if err != nil {
-					return false, err
-				}
-				nowLinked := conversation.Evaluate(conversation.MessageInput{
-					PlatformMsgID: merged.PlatformMsgID, SenderID: merged.SenderID, Text: merged.Text,
-					ReplyToMsgID: merged.ReplyToMsgID, SentAt: merged.SentAt,
-					IsAttachment: len(merged.Attachments) > 0,
-				}, candidates, conversation.Config{
-					AffinityWindow: time.Duration(prj.AgentConfig.Correlation.AffinityWindowMinutes) * time.Minute,
-					AnswerWindow:   time.Duration(prj.AgentConfig.Correlation.AnswerWindowMinutes) * time.Minute,
-					AttachMinScore: prj.AgentConfig.Correlation.AutoAttachMinScore,
-				})
-				return nowLinked.Action == "attach", nil
-			},
 			OnAction: func(a, id string) {
 				if a == "replied" && action != "" {
 					return

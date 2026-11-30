@@ -2,6 +2,7 @@ package media
 
 import (
 	"context"
+	_ "embed"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -9,10 +10,21 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
+	"time"
 
 	"niuma/internal/harness/llm"
 	"niuma/internal/harness/tool"
 )
+
+// SandboxOCRTimeout bounds one offline OCR run inside the sandbox: engine start-up plus at most
+// ten rendered PDF pages.
+const SandboxOCRTimeout = 3 * time.Minute
+
+// sandboxOCRScript runs inside the agent sandbox image; see ocr_offline.py.
+//
+//go:embed ocr_offline.py
+var sandboxOCRScript string
 
 type ToolDeps struct {
 	Gateway      *llm.OpenAICompatGateway
@@ -21,6 +33,11 @@ type ToolDeps struct {
 	ASRProfile   string
 	ResolveFile  func(fileID string) (hostPath string, err error)
 	WorkspaceDir string
+	// SandboxExec runs one bash command inside the agent sandbox and returns its combined output.
+	// nil means the run has no container, so ocr_parse cannot fall back to offline OCR.
+	SandboxExec func(ctx context.Context, command string) (output string, err error)
+	// ResolveSandboxFile maps a file_id to its path inside the sandbox.
+	ResolveSandboxFile func(fileID string) (containerPath string, err error)
 }
 
 // MultimodalToolset exposes on-demand Agent deep-dive tools for phone photos, long audio, videos, and visual similarity search.
@@ -34,12 +51,25 @@ func MultimodalToolset(deps ToolDeps) []tool.Tool {
 
 type ocrParseTool struct{ deps ToolDeps }
 
+const offlineOCRNote = "[离线 OCR] 未配置远端 OCR 模型，以下文字由沙箱内的离线 RapidOCR 识别：按阅读顺序排列，同一行相距较远的文本用 | 分隔，低置信片段单独列出。" +
+	"它不按 prompt 描述界面或表格结构，数字、字母和形近字可能识别有误，引用前请结合上下文复核。\n"
+
 func (t *ocrParseTool) Name() string { return "ocr_parse" }
 func (t *ocrParseTool) Description() string {
-	return "调用高精度视觉 OCR 模型（OpenAI/vLLM 协议，如 DeepSeek-OCR/PaddleOCR-VL/Qwen-VL-OCR）解析模糊拍屏或复杂表格；若未配置远端 OCR 模型，提示使用沙箱离线 RapidOCR。"
+	return "识别图片（模糊拍屏、报错弹窗、复杂表格）和扫描件 PDF 中的文字。配置了远端视觉 OCR 模型时由它按 prompt 识别；" +
+		"未配置时自动改用沙箱内的离线 RapidOCR，只返回按阅读顺序排列的文字并标出低置信片段，不能按 prompt 描述界面。"
 }
-func (t *ocrParseTool) Permission() tool.Permission { return tool.PermReadOnly }
-func (t *ocrParseTool) Yields() bool                { return false }
+
+// Permission is write_workspace whenever the tool will execute the offline OCR script in the
+// sandbox: like bash it runs a command there, so the runtime serialises it instead of starting
+// several CPU-bound OCR processes at once.
+func (t *ocrParseTool) Permission() tool.Permission {
+	if t.usesSandbox() {
+		return tool.PermWriteWorkspace
+	}
+	return tool.PermReadOnly
+}
+func (t *ocrParseTool) Yields() bool { return false }
 func (t *ocrParseTool) Schema() json.RawMessage {
 	return json.RawMessage(`{"type":"object","properties":{"file_id":{"type":"string"},"prompt":{"type":"string"}},"required":["file_id"]}`)
 }
@@ -51,8 +81,11 @@ func (t *ocrParseTool) Run(ctx context.Context, args json.RawMessage, _ *tool.En
 	if err := json.Unmarshal(args, &in); err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
 	}
+	if t.usesSandbox() {
+		return t.runOffline(ctx, in.FileID)
+	}
 	if t.deps.Gateway == nil || t.deps.OCRProfile == "" {
-		return tool.Result{Output: "未配置远端 OCR 模型，请在沙箱 /workspace 中直接使用离线 RapidOCR（并可先用 ImageMagick/Pillow 裁切去反光后再识别）。"}, nil
+		return tool.Result{Output: "未配置远端 OCR 模型，且当前运行没有可用的沙箱容器，无法识别图片文字", IsError: true}, nil
 	}
 	p, err := t.deps.ResolveFile(in.FileID)
 	if err != nil {
@@ -71,6 +104,39 @@ func (t *ocrParseTool) Run(ctx context.Context, args json.RawMessage, _ *tool.En
 		return tool.Result{Output: err.Error(), IsError: true}, nil
 	}
 	return tool.Result{Output: out}, nil
+}
+
+// usesSandbox reports whether OCR runs offline in the sandbox: only when no remote OCR model is
+// configured and the run actually has a container to execute the script in.
+func (t *ocrParseTool) usesSandbox() bool {
+	return (t.deps.Gateway == nil || t.deps.OCRProfile == "") && t.deps.SandboxExec != nil && t.deps.ResolveSandboxFile != nil
+}
+
+func (t *ocrParseTool) runOffline(ctx context.Context, fileID string) (tool.Result, error) {
+	p, err := t.deps.ResolveSandboxFile(fileID)
+	if err != nil {
+		return tool.Result{Output: err.Error(), IsError: true}, nil
+	}
+	out, err := t.deps.SandboxExec(ctx, BuildSandboxOCRCommand(p))
+	if err != nil {
+		return tool.Result{
+			Output:  fmt.Sprintf("%s\n\n[沙箱离线 OCR 执行失败: %v]", strings.TrimSpace(out), err),
+			IsError: true,
+		}, nil
+	}
+	return tool.Result{Output: offlineOCRNote + strings.TrimSpace(out)}, nil
+}
+
+// BuildSandboxOCRCommand feeds the embedded script to python3 over a quoted heredoc, so the
+// sandbox shell interprets neither the script nor the path, which travels as a single-quoted
+// argv. Isolated mode (-I) keeps the agent-writable /workspace off sys.path.
+func BuildSandboxOCRCommand(containerPath string) string {
+	return "python3 -I - " + shellQuote(containerPath) + " <<'NIUMA_OFFLINE_OCR'\n" +
+		strings.TrimSuffix(sandboxOCRScript, "\n") + "\nNIUMA_OFFLINE_OCR"
+}
+
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 type videoRangeFramesTool struct{ deps ToolDeps }

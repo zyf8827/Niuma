@@ -78,9 +78,11 @@
 
 ### 总体架构
 
-![牛马运行架构。钉钉消息由调度 Agent 分流到知识问答或工单排障。工作台也可建单、补充证据或接管。工单任务由 Go 进程内的调度器认领，结论须经证据核验。后台任务负责知识库迁移、关单知识整理和角色记忆反思。](docs/assets/niuma-architecture.png)
+![牛马运行架构。调度选择处置动作，寒暄和职责询问收到固定说明。新业务诉求建单，已有工单的进度查询和补充走原单。工单 Agent 核验证据后处理，人工接管后保持静默。](docs/assets/niuma-architecture.png)
 
-调度 Agent 统一回复 IM 消息，知识问答可以直接答复，也可以转成工单。工单 Agent 按事件排查，技术人员在工作台补充证据后可继续由 AI 跟进，人工接管后 AI 静默。符合条件的工单关闭后，策展 Agent 会将可复用的经验写入项目知识库。[查看接线细节与运行边界](docs/agents/项目现状与边界.md)
+调度 Agent 统一回复 IM 消息。产品咨询、异常和需求由工单 Agent 查知识库、排查或追问。技术人员可以在工作台补充证据或接管。符合条件的工单关闭后，策展 Agent 会将可复用的经验写入项目知识库。[查看接线细节与运行边界](docs/agents/项目现状与边界.md)
+
+[架构图 SVG 源文件](docs/assets/niuma-architecture.svg)。修改 SVG 后重新导出 PNG，例如运行 `inkscape docs/assets/niuma-architecture.svg --export-filename=docs/assets/niuma-architecture.png`。
 
 ### 工单状态机
 

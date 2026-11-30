@@ -7,7 +7,6 @@ import type { ModelUsageReport, ModelUsageRow } from '../types/domain';
 
 const roleLabel: Record<string, string> = {
   dispatcher: '调度 Agent',
-  qa: '问答 Agent',
   ticket: '工单 Agent',
   curator: '知识整理',
   memory_reflect: '记忆反思',

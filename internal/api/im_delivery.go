@@ -35,7 +35,7 @@ func (s *Server) ProcessIMInbound(ctx context.Context) error {
 		in.State, in.Result = "failed", "invalid_payload"
 	} else if in.TicketID == "" && in.ReplyID == "" {
 		runCtx, cancel := context.WithTimeout(store.WithIMInbound(ctx, in), 15*time.Minute)
-		if msg.DwsTicketID != "" || msg.DwsQAID != "" {
+		if msg.DwsTicketID != "" {
 			err = s.processDwsFollowup(runCtx, msg)
 		} else {
 			err = s.processIMMessage(runCtx, msg.InboundMessage)
@@ -71,13 +71,13 @@ func (s *Server) ProcessIMDelivery(ctx context.Context) error {
 	}
 	sendCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	msgID, event := s.deliverIM(sendCtx, &d)
+	event := s.deliverIM(sendCtx, &d)
 	finishCtx, finishCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer finishCancel()
-	return s.store.FinishIMDelivery(finishCtx, d, event, msgID)
+	return s.store.FinishIMDelivery(finishCtx, d, event)
 }
 
-func (s *Server) deliverIM(ctx context.Context, d *domain.IMDelivery) (string, *domain.TicketEvent) {
+func (s *Server) deliverIM(ctx context.Context, d *domain.IMDelivery) *domain.TicketEvent {
 	d.State, d.Result = "cancelled", "ticket_or_route_changed"
 	var tk *domain.Ticket
 	if d.TicketID != "" {
@@ -87,26 +87,26 @@ func (s *Server) deliverIM(ctx context.Context, d *domain.IMDelivery) (string, *
 			if !errors.Is(err, store.ErrNotFound) {
 				retryIMDelivery(d, "ticket_lookup_failed")
 			}
-			return "", nil
+			return nil
 		}
 		if tk.ProjectID != d.ProjectID || tk.SourceAccountID != d.AccountID || tk.ConversationID != d.ConversationID {
-			return "", nil
+			return nil
 		}
 	}
 	text, title := d.Text, d.Title
 	switch d.Kind {
 	case string(domain.TicketStatusWaitingInfo), string(domain.TicketStatusConfirmedIssue), string(domain.TicketStatusAnswered):
 		if tk == nil || string(tk.Status) != d.Kind {
-			return "", nil
+			return nil
 		}
 		events, err := s.store.ListTicketEvents(ctx, tk.ID)
 		if err != nil {
 			retryIMDelivery(d, "ticket_lookup_failed")
-			return "", nil
+			return nil
 		}
 		latest := domain.IMStatusEvent(tk.Status, events)
 		if latest == nil || latest.ID != d.Text {
-			return "", nil
+			return nil
 		}
 		switch tk.Status {
 		case domain.TicketStatusWaitingInfo:
@@ -123,14 +123,14 @@ func (s *Server) deliverIM(ctx context.Context, d *domain.IMDelivery) (string, *
 			}
 		case domain.TicketStatusAnswered:
 			if tk.AIConclusion == nil {
-				return "", nil
+				return nil
 			}
 			title = tk.Number + " 处理建议"
 			text = tk.AIConclusion.UserAdvice
 		}
 	case "ack", "append_ack":
 		if tk == nil || tk.Status == domain.TicketStatusClosed {
-			return "", nil
+			return nil
 		}
 	}
 	if tk != nil && d.Kind != "manual" && d.Kind != "reply" {
@@ -140,13 +140,13 @@ func (s *Server) deliverIM(ctx context.Context, d *domain.IMDelivery) (string, *
 		candidates, err := s.store.ListTickets(ctx, store.TicketFilter{ProjectID: d.ProjectID, AccountID: d.AccountID, ConversationID: d.ConversationID, HandlingMode: domain.HandlingModeHuman})
 		if err != nil {
 			retryIMDelivery(d, "ticket_lookup_failed")
-			return "", nil
+			return nil
 		}
 		for _, item := range candidates {
 			if item.Status != domain.TicketStatusClosed && item.ConversationType == d.ConversationType &&
 				(d.ConversationType != string(channel.ConvDirect) || item.ReporterID == d.ReporterID) {
 				d.Result = "human_handling"
-				return "", nil
+				return nil
 			}
 		}
 	}
@@ -155,31 +155,31 @@ func (s *Server) deliverIM(ctx context.Context, d *domain.IMDelivery) (string, *
 		current, err := s.store.GetTicket(ctx, tk.ID)
 		if err != nil {
 			retryIMDelivery(d, "ticket_lookup_failed")
-			return "", nil
+			return nil
 		}
 		if current.Revision != tk.Revision {
 			if current.HandlingMode == domain.HandlingModeHuman {
 				d.Result = "human_handling"
-				return "", nil
+				return nil
 			}
 			retryIMDelivery(d, "ticket_changed")
-			return "", nil
+			return nil
 		}
 	}
 	account, err := s.imAccount(ctx, d.ProjectID, d.AccountID)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		retryIMDelivery(d, "account_lookup_failed")
-		return "", nil
+		return nil
 	}
 	target := channel.InboundMessage{ProjectID: d.ProjectID, Channel: account.Platform, AccountID: d.AccountID,
 		ConvPlatformID: d.ConversationID, ConvType: channel.ConvType(d.ConversationType), SenderID: d.ReporterID}
 	if err != nil || !imAccountAllows(account, target) || tk != nil && !target.ConversationRef().MatchesTicket(tk) {
 		d.State, d.Result = "failed", "route_unavailable"
-		return "", nil
+		return nil
 	}
 	var msgID string
 	if target.Channel == domain.IMDingTalk {
-		if !manual && target.ConvType == channel.ConvGroup && (d.Kind == string(domain.TicketStatusWaitingInfo) || d.QARecordID != "") {
+		if !manual && target.ConvType == channel.ConvGroup && d.Kind == string(domain.TicketStatusWaitingInfo) {
 			text += "\n\n请在群里 @ 机器人后回复。"
 		}
 		d.Receipt, err = s.sendToDingTalkConversation(ctx, tk, target.ConversationRef(), title, text, d.Mentions, manual, d.Kind != "reply" && d.Kind != "ack" && d.Kind != "append_ack")
@@ -208,7 +208,7 @@ func (s *Server) deliverIM(ctx context.Context, d *domain.IMDelivery) (string, *
 			s.publishFlow(d.ProjectID, "dispatcher", d.AccountID)
 		}
 		if manual && tk != nil {
-			return msgID, newTicketEvent(tk.ID, "human_relay_sent", "human:"+d.ManualActor, map[string]any{"content": d.Text, "conversation_type": d.ConversationType, "account_id": d.AccountID, "message_id": msgID})
+			return newTicketEvent(tk.ID, "human_relay_sent", "human:"+d.ManualActor, map[string]any{"content": d.Text, "conversation_type": d.ConversationType, "account_id": d.AccountID, "message_id": msgID})
 		}
 		var statusEventID string
 		switch domain.TicketStatus(d.Kind) {
@@ -216,7 +216,7 @@ func (s *Server) deliverIM(ctx context.Context, d *domain.IMDelivery) (string, *
 			statusEventID = d.Text
 		}
 		if tk != nil && (msgID != "" || statusEventID != "") {
-			return msgID, newTicketEvent(tk.ID, domain.IMDeliveryConfirmedEvent, "system", domain.IMDeliveryConfirmation{
+			return newTicketEvent(tk.ID, domain.IMDeliveryConfirmedEvent, "system", domain.IMDeliveryConfirmation{
 				AccountID: d.AccountID, MessageID: msgID, StatusEventID: statusEventID,
 			})
 		}
@@ -229,7 +229,7 @@ func (s *Server) deliverIM(ctx context.Context, d *domain.IMDelivery) (string, *
 	default:
 		d.State, d.Result = "unknown", "provider_receipt_missing"
 	}
-	return msgID, nil
+	return nil
 }
 
 func retryIMDelivery(d *domain.IMDelivery, result string) {
@@ -284,7 +284,7 @@ type queuedIMSender struct {
 func (*queuedIMSender) Capabilities() channel.Capabilities { return channel.Capabilities{} }
 
 func (s *queuedIMSender) SendText(ctx context.Context, convID, text string, mentions []string) (string, error) {
-	id, _, err := s.SendTicketText(ctx, nil, convID, text, mentions, "")
+	id, _, err := s.SendTicketText(ctx, nil, convID, text, mentions)
 	return id, err
 }
 
@@ -292,7 +292,7 @@ func (s *queuedIMSender) SendMarkdown(ctx context.Context, convID, title, text s
 	return s.SendText(ctx, convID, title+"\n\n"+text, mentions)
 }
 
-func (s *queuedIMSender) SendTicketText(ctx context.Context, tk *domain.Ticket, convID, text string, mentions []string, qaRecordID string) (string, bool, error) {
+func (s *queuedIMSender) SendTicketText(ctx context.Context, tk *domain.Ticket, convID, text string, mentions []string) (string, bool, error) {
 	in := store.IMInboundContext(ctx)
 	if in.ID == "" || convID != s.ref.ConversationID {
 		return "", false, errIMRouteUnavailable
@@ -305,7 +305,7 @@ func (s *queuedIMSender) SendTicketText(ctx context.Context, tk *domain.Ticket, 
 		ID: domain.NewID("imo"), ActionKey: in.ID + ":reply",
 		SessionKey: domain.IMSessionKey(s.ref.ProjectID, s.ref.AccountID, string(s.ref.Kind), convID, s.ref.PeerID),
 		NextAt:     time.Now().UTC(), ProjectID: s.ref.ProjectID, AccountID: s.ref.AccountID, TicketID: ticketID, ConversationID: convID,
-		ConversationType: string(s.ref.Kind), ReporterID: s.ref.PeerID, Mentions: mentions, Kind: "reply", Text: text, QARecordID: qaRecordID,
+		ConversationType: string(s.ref.Kind), ReporterID: s.ref.PeerID, Mentions: mentions, Kind: "reply", Text: text,
 	}
 	id, err := s.srv.store.RecordIMReply(ctx, in, d)
 	if err != nil {

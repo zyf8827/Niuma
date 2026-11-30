@@ -141,7 +141,7 @@ func checkIMDelivery(t *testing.T, st Store) {
 		t.Fatal(err)
 	}
 	d.State = "sent"
-	if err := st.FinishIMDelivery(ctx, d, nil, ""); err != nil {
+	if err := st.FinishIMDelivery(ctx, d, nil); err != nil {
 		t.Fatal(err)
 	}
 

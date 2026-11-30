@@ -30,7 +30,6 @@ const eventMeta: Record<string, { label: string; color: string; dot: Description
   duplicate_unlinked: { label: '撤销重复关联', color: 'purple', dot: 'blue' },
   kb_recurrence_review_required: { label: '知识条目待复核', color: 'orange', dot: 'red' },
   kb_recurrence_reviewed: { label: '提交知识复核', color: 'gold', dot: 'blue' },
-  qa_handoff: { label: '问答转单', color: 'cyan', dot: 'blue' },
   status_changed: { label: '状态变更', color: 'geekblue', dot: 'blue' },
   agent_note: { label: 'Agent 排查笔记', color: 'cyan', dot: 'blue' },
   agent_report: { label: 'Agent 回复', color: 'purple', dot: 'blue' },
@@ -83,7 +82,6 @@ const agentActorLabels: Record<string, string> = {
   ticket: '工单 Agent',
   dispatcher: '调度 Agent',
   curator: '总结 Agent',
-  qa: '问答 Agent',
 };
 
 const confidenceMeta: Record<string, { label: string; color: string }> = {
@@ -437,34 +435,6 @@ function describeEvent(ev: TicketEvent): Description {
 
     case 'status_changed':
       return { ...base, ...describeStatusChange(p) };
-
-    case 'qa_handoff': {
-      const problem = textOf(p.problem);
-      const observation = textOf(p.observation);
-      const conditions = textOf(p.conditions);
-      const paths = textList(p.read_paths);
-      return {
-        ...base,
-        summary: (
-          <>
-            <Headline>转交工单排查</Headline>
-            <Quote>{textOf(p.reason) || problem || '（未说明转单原因）'}</Quote>
-          </>
-        ),
-        details: (
-          <>
-            {problem ? <Field label="问题">{problem}</Field> : null}
-            {observation ? <Field label="观察">{observation}</Field> : null}
-            {conditions ? <Field label="待核对">{conditions}</Field> : null}
-            {paths.length > 0 ? (
-              <Field label="参考文档">
-                <Bullets items={paths} />
-              </Field>
-            ) : null}
-          </>
-        ),
-      };
-    }
 
     case 'agent_note':
       return { ...base, summary: <Quote>{textOf(p.markdown) || '（空）'}</Quote> };

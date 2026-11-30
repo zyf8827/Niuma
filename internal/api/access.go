@@ -18,7 +18,7 @@ import (
 func requireMemoryRole(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch domain.AgentRole(chi.URLParam(r, "role")) {
-		case domain.AgentRoleQA, domain.AgentRoleDispatcher, domain.AgentRoleTicket, domain.AgentRoleCurator:
+		case domain.AgentRoleDispatcher, domain.AgentRoleTicket, domain.AgentRoleCurator:
 			next.ServeHTTP(w, r)
 		default:
 			writeErr(w, http.StatusBadRequest, "不支持该记忆角色")

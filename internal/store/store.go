@@ -86,7 +86,6 @@ type Store interface {
 	AcceptIMInbound(ctx context.Context, in domain.IMInbound) error
 	ListDwsMessages(ctx context.Context, session string, since time.Time, limit int) ([]domain.IMInbound, error)
 	ApplyDwsReviews(ctx context.Context, reviews []domain.DwsReview) error
-	ListDwsQA(ctx context.Context, projectID, accountID, conversationID string, since time.Time) ([]domain.QARecord, error)
 	ListIMContext(ctx context.Context, session string, before time.Time, limit int, includeDws bool) ([]json.RawMessage, error)
 	ClaimIMInbound(ctx context.Context, now, until time.Time, token string) (domain.IMInbound, error)
 	HasBlockedIMInbound(ctx context.Context, accountID string) (bool, error)
@@ -96,7 +95,7 @@ type Store interface {
 	ClaimIMDelivery(ctx context.Context, now, until time.Time) (domain.IMDelivery, error)
 	GetIMDelivery(ctx context.Context, id string) (domain.IMDelivery, error)
 	ListTicketIMDeliveries(ctx context.Context, ticketID string) ([]domain.IMDelivery, error)
-	FinishIMDelivery(ctx context.Context, out domain.IMDelivery, event *domain.TicketEvent, msgID string) error
+	FinishIMDelivery(ctx context.Context, out domain.IMDelivery, event *domain.TicketEvent) error
 
 	// Project Code Repositories
 	ListProjectRepos(ctx context.Context, projectID string) ([]*domain.ProjectRepo, error)
@@ -155,9 +154,6 @@ type Store interface {
 	CommitTicketWrite(ctx context.Context, t *domain.Ticket, key *domain.RequestKey, status int, events []*domain.TicketEvent, build func() ([]byte, error)) (WriteResult, error)
 
 	// Agent Runs & Events
-	FindQAFeedback(ctx context.Context, projectID, conversationID, senderID, quoteID string, since time.Time, accountID, platform, conversationType string) (*domain.QARecord, error)
-	SaveQARecord(ctx context.Context, record domain.QARecord) error
-	ListQARecords(ctx context.Context, projectID string, limit, offset int) ([]domain.QARecord, error)
 
 	CreateAgentRun(ctx context.Context, r *domain.AgentRun) error
 	UpdateAgentRun(ctx context.Context, r *domain.AgentRun) error

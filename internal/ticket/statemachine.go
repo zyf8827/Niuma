@@ -218,7 +218,6 @@ func ProjectMilestones(events []*domain.TicketEvent) []Milestone {
 		}
 	}
 	out := make([]Milestone, 0)
-	var firstUser string
 	for _, ev := range events {
 		if ev == nil {
 			continue
@@ -227,24 +226,24 @@ func ProjectMilestones(events []*domain.TicketEvent) []Milestone {
 		if !ok {
 			continue
 		}
-		if (ev.Type == "im_message" || ev.Type == "web_question") && firstUser == "" {
-			firstUser = ev.ID
-		}
 		out = append(out, Milestone{
 			ID: ev.ID, Kind: ev.Type, Text: text, CreatedAt: ev.CreatedAt, Superseded: superseded[ev.ID],
 		})
 	}
-	accepted := false
+	// The question a ticket was accepted for is not a later supplement. User material from
+	// the second of acceptance or earlier is that question, including the conversation
+	// linked to it, which the timeline stamps with when each message was sent.
+	var acceptedAt time.Time
 	for _, item := range out {
 		if item.Text == "已受理" {
-			accepted = true
+			acceptedAt = item.CreatedAt.Truncate(time.Second)
 			break
 		}
 	}
-	if accepted && firstUser != "" {
+	if !acceptedAt.IsZero() {
 		filtered := out[:0]
 		for _, item := range out {
-			if item.ID == firstUser {
+			if (item.Kind == "im_message" || item.Kind == "web_question") && !item.CreatedAt.Truncate(time.Second).After(acceptedAt) {
 				continue
 			}
 			filtered = append(filtered, item)

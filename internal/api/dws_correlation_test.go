@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -27,10 +26,6 @@ import (
 
 func TestDwsCorrelation_AttachesBufferedFileOnce(t *testing.T) {
 	forEachDwsStore(t, verifyDwsTicketCorrelation)
-}
-
-func TestDwsCorrelation_ContinuesRecentQAInOneTurn(t *testing.T) {
-	forEachDwsStore(t, verifyDwsQACorrelation)
 }
 
 func forEachDwsStore(t *testing.T, verify func(*testing.T, store.Store)) {
@@ -188,60 +183,6 @@ func verifyDwsTicketCorrelation(t *testing.T, st store.Store) {
 	deliveries, err := st.ListTicketIMDeliveries(ctx, tk.ID)
 	if err != nil || len(deliveries) != 0 {
 		t.Fatalf("silent supplementation queued a reply: %v, %v", deliveries, err)
-	}
-}
-
-func verifyDwsQACorrelation(t *testing.T, st store.Store) {
-	t.Helper()
-	var calls atomic.Int32
-	priorID := domain.NewID("qa")
-	s, group, _, msg := newDwsCorrelationTest(t, st, func(model, input string) string {
-		switch model {
-		case "classifier":
-			return dwsTestMatches(priorID, "image", "clarification")
-		case "normal":
-			calls.Add(1)
-			for _, expected := range []string{"怎样导出名单", "请问在哪个页面", "图片", "是在订单页"} {
-				if !strings.Contains(input, expected) {
-					t.Errorf("QA input missing %q: %q", expected, input)
-				}
-			}
-			return `{"status":"clarify","message":"是订单列表还是详情页？"}`
-		default:
-			t.Errorf("unexpected model %s", model)
-			return ""
-		}
-	})
-	now := time.Now().UTC()
-	prior := domain.QARecord{ID: priorID, ProjectID: msg.ProjectID, SenderID: msg.SenderID, SourceAccountID: msg.AccountID,
-		ConversationID: msg.ConvPlatformID, SourceChannel: msg.Channel, ConversationType: string(msg.ConvType),
-		Question: "怎样导出名单", Conclusion: "请问在哪个页面？", Status: domain.QAClarify, Delivered: true,
-		CreatedAt: now.Add(-55 * time.Minute), QuestionMessageID: "question", AnswerMessageID: "answer"}
-	if err := st.SaveQARecord(t.Context(), prior); err != nil {
-		t.Fatal(err)
-	}
-	picture := msg
-	picture.PlatformMsgID, picture.SentAt, picture.Kind = "image", now.Add(-time.Minute), "picture"
-	msg.PlatformMsgID, msg.SentAt, msg.Text = "clarification", now, "是在订单页"
-	saveDwsTestMessages(t, st, picture, msg)
-	if err := s.correlateDwsGroup(t.Context(), group, now); err != nil {
-		t.Fatal(err)
-	}
-	for range 2 {
-		if err := s.ProcessIMInbound(t.Context()); err != nil {
-			t.Fatal(err)
-		}
-	}
-	records, err := st.ListQARecords(t.Context(), msg.ProjectID, 10, 0)
-	if err != nil || len(records) != 2 || records[0].Status != domain.QAClarify || calls.Load() != 1 {
-		t.Fatalf("QA records=%+v, calls=%d, err=%v", records, calls.Load(), err)
-	}
-	delivery, err := st.ClaimIMDelivery(t.Context(), time.Now().UTC(), time.Now().UTC().Add(time.Minute))
-	if err != nil || delivery.QARecordID != records[0].ID || !strings.Contains(delivery.Text, "订单列表还是详情页") {
-		t.Fatalf("QA follow-up delivery=%+v, err=%v", delivery, err)
-	}
-	if _, err := st.ClaimIMInbound(t.Context(), time.Now().UTC(), time.Now().UTC().Add(time.Minute), "test"); !errors.Is(err, store.ErrNotFound) {
-		t.Fatalf("expected no second dispatch, got %v", err)
 	}
 }
 

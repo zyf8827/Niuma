@@ -35,22 +35,7 @@ export interface UpdateUserInput {
   password?: string;
 }
 
-export interface QARecord {
-  id: string;
-  project_id: string;
-  question: string;
-  status: 'running' | 'answered' | 'clarify' | 'no_answer' | 'needs_ticket';
-  conclusion: string;
-  ticket_id?: string;
-  ticket_number?: string;
-  transfer_failed?: boolean;
-  tokens_in: number;
-  cached_tokens_in?: number;
-  tokens_out: number;
-  created_at: string;
-}
-
-export type AgentRole = 'qa' | 'dispatcher' | 'ticket' | 'curator' | 'memory_reflect' | 'kb_migrator' | 'dws_correlation';
+export type AgentRole = 'dispatcher' | 'ticket' | 'curator' | 'memory_reflect' | 'kb_migrator' | 'dws_correlation';
 
 export interface ProjectModelConfig {
   default?: string;
@@ -180,6 +165,7 @@ export interface ExternalSourceConfig {
 }
 
 export type ModelKind = 'llm' | 'vision' | 'ocr' | 'asr' | 'embedding' | 'rerank';
+export type ThinkingReplay = 'auto' | 'off' | 'tool_calls' | 'all';
 
 export interface ProviderConfig {
   name?: string;
@@ -195,6 +181,7 @@ export interface ModelProfile {
   model: string;
   max_context?: number;
   supports_vision?: boolean;
+  thinking_replay?: ThinkingReplay;
   dims?: number;
   params?: Record<string, unknown>;
   fallback?: string[];
@@ -461,7 +448,7 @@ export type AgentRuntimeStatus =
   | 'standby'
   | 'active';
 
-export type AgentRuntimeKind = 'im' | 'web' | 'dispatcher' | 'qa' | 'ticket' | 'curator' | 'memory_reflect' | 'kb_migrator';
+export type AgentRuntimeKind = 'im' | 'web' | 'dispatcher' | 'ticket' | 'curator' | 'memory_reflect' | 'kb_migrator';
 
 export type AgentRuntimeFactTone = 'default' | 'info' | 'success' | 'warning' | 'danger' | 'accent';
 
@@ -543,7 +530,6 @@ export interface ProjectAgentRuntime {
   project_status: string;
   channels: AgentRuntimeNode[];
   dispatcher: AgentRuntimeNode;
-  qa: AgentRuntimeNode;
   agents: AgentRuntimeNode[];
 }
 

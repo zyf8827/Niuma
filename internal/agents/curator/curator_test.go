@@ -63,22 +63,3 @@ func TestCurator_CurateTicketAndReflectMemory(t *testing.T) {
 		t.Fatalf("unexpected reflected memory sections: %+v", sec)
 	}
 }
-
-func TestCurator_ReflectQAMemoryWithoutTickets(t *testing.T) {
-	ctx := t.Context()
-	st := store.NewMemoryStore()
-	mem := memory.NewManager(t.TempDir())
-	project := &domain.Project{ID: "p1", Key: "QA", AgentConfig: domain.DefaultProjectAgentConfig()}
-	if err := st.SaveQARecord(ctx, domain.QARecord{ID: "qa1", ProjectID: project.ID, Status: domain.QAAnswered,
-		Question: "如何导出？", Conclusion: "在对账页点击导出。"}); err != nil {
-		t.Fatal(err)
-	}
-	c := New(st, nil, mem, &stubLLM{reply: "- 检索导出说明时先确认模块。"})
-	if _, err := c.ReflectRoleMemory(ctx, project, domain.AgentRoleQA, nil, "fast"); err != nil {
-		t.Fatal(err)
-	}
-	body, err := mem.Read(project.Key, domain.AgentRoleQA)
-	if err != nil || !strings.Contains(memory.Parse(body).Learned, "先确认模块") {
-		t.Fatalf("memory = %q, err = %v", body, err)
-	}
-}

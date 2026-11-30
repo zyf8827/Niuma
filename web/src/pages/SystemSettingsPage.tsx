@@ -51,6 +51,7 @@ import type {
   ModelTestResponse,
   SandboxCheckReport,
   SystemConfigPayload,
+  ThinkingReplay,
 } from '../types/domain';
 
 interface ProviderRow {
@@ -69,6 +70,7 @@ interface ProfileRow {
   model: string;
   max_context?: number;
   supports_vision?: boolean;
+  thinking_replay?: ThinkingReplay;
   dims?: number;
   params?: Record<string, unknown>;
 }
@@ -206,6 +208,7 @@ export function SystemSettingsPage() {
         model: v.model,
         max_context: v.max_context ?? (v.kind === 'llm' || !v.kind ? 128000 : undefined),
         supports_vision: v.supports_vision ?? true,
+        thinking_replay: v.thinking_replay,
         dims: v.dims,
         params: v.params,
       })),
@@ -223,6 +226,7 @@ export function SystemSettingsPage() {
     if (p.kind === 'llm') {
       next.max_context = Number(p.max_context) || 128000;
       next.supports_vision = p.supports_vision ?? true;
+      next.thinking_replay = p.thinking_replay;
     } else if (p.kind === 'embedding') {
       if (p.dims && p.dims > 0) next.dims = Number(p.dims);
     } else if (p.max_context && p.max_context > 0) {
@@ -890,7 +894,7 @@ export function SystemSettingsPage() {
                 <ModelUsagePanel
                   showRoles
                   periods
-                  footnote="总量包含调度、工单、问答、知识整理、记忆反思和知识库迁移。工单页只统计工单 Agent。向量嵌入、语音转写和 OCR 未计入。更早的运行只补记 Token，没有调用次数。"
+                  footnote="总量包含调度、工单、知识整理、记忆反思和知识库迁移。工单页只统计工单 Agent。向量嵌入、语音转写和 OCR 未计入。更早的运行只补记 Token，没有调用次数。"
                 />
               ),
             },
@@ -1254,6 +1258,25 @@ export function SystemSettingsPage() {
                 />
               </Col>
             </Row>
+          )}
+
+          {draft.kind === 'llm' && (
+            <div>
+              <Typography.Text id="thinking-replay-label">思考内容回传</Typography.Text>
+              <Select<ThinkingReplay>
+                aria-labelledby="thinking-replay-label"
+                style={{ width: '100%', marginTop: 4 }}
+                value={draft.thinking_replay ?? 'auto'}
+                options={[
+                  { value: 'auto', label: '自动（按供应商与模型）' },
+                  { value: 'off', label: '关闭回传' },
+                  { value: 'tool_calls', label: '仅回传带工具调用的消息' },
+                  { value: 'all', label: '回传所有历史思考内容' },
+                ]}
+                onChange={(thinking_replay) => setDraft((d) => ({ ...d, thinking_replay }))}
+              />
+              <Typography.Text type="secondary">控制历史思考内容的回传范围。思考开关和强度在下方请求参数中设置。</Typography.Text>
+            </div>
           )}
 
           <div>

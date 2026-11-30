@@ -1,0 +1,164 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2160" height="2000" viewBox="0 0 2160 2000" role="img" aria-labelledby="title description" xml:lang="zh-CN">
+  <title id="title">牛马 / NiuMa 技术支持系统架构</title>
+  <desc id="description">调度接收群聊和单聊消息，选择明确的处置动作。寒暄和职责询问收到固定回复。新业务诉求建单，查询和补充走原单。工单智能体证据核验 · 答复或追问，调度负责对外发言。人工接管后保持静默。</desc>
+  <defs>
+    <pattern id="header-dots" width="38" height="38" patternUnits="userSpaceOnUse">
+      <circle cx="16" cy="2" r="1.9" fill="#35565a"/>
+    </pattern>
+    <marker id="arrow" markerWidth="22" markerHeight="24" refX="22" refY="12" orient="auto-start-reverse" markerUnits="userSpaceOnUse">
+      <path d="M0 0l22 12L0 24z" fill="#4d726f"/>
+    </marker>
+    <style>
+      text { font-family: "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; fill: #173c40; }
+      .masthead { font-size: 68px; font-weight: 700; fill: #fff7e7; }
+      .brand { font-size: 39px; font-weight: 700; fill: #ffb575; }
+      .platform { font-size: 34px; fill: #d6e4db; }
+      .section { font-size: 46px; font-weight: 700; }
+      .heading { font-size: 42px; font-weight: 700; fill: #112f35; }
+      .content { font-size: 31px; fill: #3b5558; }
+      .inverse { fill: #fcf8e9; }
+      .inverse-body { fill: #bed7ca; }
+      .emphasis { font-weight: 700; fill: #326760; }
+      .card { fill: #fff; stroke: #c3d2c6; stroke-width: 2; }
+      .active-card { fill: #173c40; stroke: #34595b; stroke-width: 2; }
+      .separator { stroke: #c3d2c6; stroke-width: 2; }
+      .edge { fill: none; stroke: #4d726f; stroke-width: 4; marker-end: url(#arrow); }
+      .two-way { marker-start: url(#arrow); }
+    </style>
+  </defs>
+
+  <rect width="2160" height="2000" fill="#f6f6ee"/>
+  <g id="header">
+    <rect width="2160" height="264" fill="#112f35"/>
+    <rect x="1324" width="836" height="264" fill="url(#header-dots)"/>
+    <g transform="translate(70 66) scale(8)" shape-rendering="crispEdges" aria-hidden="true">
+      <path fill="#f6f4de" d="M9 2h1v2h1v1h1v2h1v1h1v1h1v2h-1v1h-2v-1h-2v-1H9v2H8v2H7v1H2v-2h1v-2h1V9H3V8h1V7H3V6h2V5h1V4h2V3h1Z"/>
+      <path fill="#ffad64" d="M2 2h1v2h1v1h2v1h2v2H5V7H4V6H3V5H2Z"/>
+      <path fill="#112f35" d="M10 6h1v1h-1zm3 3h1v1h-1z"/>
+    </g>
+    <text class="brand" x="245" y="113">牛马 / NiuMa</text>
+    <text class="masthead" x="244" y="202">技术支持系统架构</text>
+    <text class="platform" x="1945" y="174" text-anchor="end">Go 单进程 / React 工作台</text>
+  </g>
+
+  <g id="application">
+    <rect x="560" y="314" width="1532" height="884" rx="29" fill="#e8eee6" stroke="#c3d2c6" stroke-width="2"/>
+    <text class="section" x="76" y="398">接入端</text>
+    <text class="section" x="608" y="398">niuma 服务进程</text>
+    <text class="content" x="1453" y="398">HTTP API / SSE / Scheduler</text>
+
+    <g id="im">
+      <rect class="card" x="72" y="456" width="416" height="202" rx="18"/>
+      <text class="heading" x="108" y="520">IM 会话</text>
+      <text class="content" x="108" y="576">钉钉、飞书、企业微信</text>
+      <text class="content" x="108" y="624">群聊 @ · 单聊 · DWS</text>
+    </g>
+    <g id="dispatcher">
+      <rect class="active-card" x="612" y="456" width="618" height="202" rx="18"/>
+      <text class="heading inverse" x="648" y="520">调度 Agent</text>
+      <text class="content inverse-body" x="648" y="576">识别诉求、校验处置动作</text>
+      <text class="content inverse-body" x="648" y="624">对外回复经 OutboundGuard</text>
+    </g>
+    <g id="duty-reply">
+      <rect class="card" x="1410" y="456" width="628" height="202" rx="18"/>
+      <text class="heading" x="1447" y="520">非业务消息</text>
+      <text class="content" x="1447" y="576">寒暄、测试或询问职责</text>
+      <text class="content" x="1447" y="624">系统回复固定职责说明</text>
+    </g>
+
+    <g id="workbench">
+      <rect class="card" x="72" y="766" width="416" height="202" rx="18"/>
+      <text class="heading" x="108" y="830">技术工作台</text>
+      <text class="content" x="108" y="886">React · HTTP / SSE</text>
+      <text class="content" x="108" y="934">建单、技术协助、接管</text>
+    </g>
+    <g id="ticket-events">
+      <rect class="card" x="612" y="766" width="618" height="202" rx="18"/>
+      <text class="heading" x="648" y="830">工单事件与调度</text>
+      <text class="content" x="648" y="886">新建、追加线索或查询原单</text>
+      <text class="content" x="648" y="934">工单任务按租约认领</text>
+    </g>
+    <g id="ticket-agent">
+      <rect class="active-card" x="1410" y="766" width="628" height="202" rx="18"/>
+      <text class="heading inverse" x="1447" y="830">工单 Agent</text>
+      <text class="content inverse-body" x="1447" y="886">查知识库、代码、日志与附件</text>
+      <text class="content inverse-body" x="1447" y="934">证据核验 · 答复或追问</text>
+    </g>
+
+    <g id="connections">
+      <path class="edge two-way" d="M490 558H605"/>
+      <path class="edge two-way" d="M490 867H605"/>
+      <path class="edge" d="M1240 558H1402"/>
+      <path class="edge" d="M1240 867H1402"/>
+      <path class="edge" d="M921 662v96"/>
+      <text class="content" x="945" y="725">新业务建单 · 已有工单走原单</text>
+    </g>
+
+    <g id="dispatch-rules">
+      <rect x="612" y="1016" width="1426" height="152" rx="16" fill="#f7f8f0"/>
+      <path d="M616 1032v121" stroke="#d7965b" stroke-width="8" stroke-linecap="round"/>
+      <text class="content" x="648" y="1058"><tspan class="emphasis">处置重试</tspan><tspan x="815">缺少有效动作时重新尝试，模型自由文本留在运行记录</tspan></text>
+      <text class="content" x="648" y="1101"><tspan class="emphasis">技术协助</tspan><tspan x="815">技术人员补充证据后，AI 可继续排查</tspan></text>
+      <text class="content" x="648" y="1144"><tspan class="emphasis">人工接管</tspan><tspan x="815">工单转入人工处理，AI 保持静默</tspan></text>
+    </g>
+  </g>
+
+  <g id="background-jobs">
+    <text class="section" x="76" y="1286">后台任务 Agent</text>
+    <path class="separator" d="M442 1272h1646"/>
+    <g id="knowledge-import">
+      <rect class="card" x="76" y="1328" width="654" height="284" rx="17"/>
+      <text class="heading" x="112" y="1391">知识库迁移</text>
+      <text class="content" x="112" y="1449">工作台上传 ZIP 资料包</text>
+      <text class="content" x="112" y="1505">对照已有条目去重，按主题重组</text>
+      <text class="content emphasis" x="112" y="1567">→ 写入项目公共知识库</text>
+    </g>
+    <g id="curator">
+      <rect class="card" x="756" y="1328" width="654" height="284" rx="17"/>
+      <text class="heading" x="792" y="1391">知识整理</text>
+      <text class="content" x="792" y="1449">符合条件的工单关闭后触发</text>
+      <text class="content" x="792" y="1505">提炼可复用的排障经验</text>
+      <text class="content emphasis" x="792" y="1567">→ 更新项目公共知识库</text>
+    </g>
+    <g id="memory-reflection">
+      <rect class="card" x="1436" y="1328" width="652" height="284" rx="17"/>
+      <text class="heading" x="1472" y="1391">记忆反思</text>
+      <text class="content" x="1472" y="1449">手动触发或按项目定时运行</text>
+      <text class="content" x="1472" y="1505">回顾近期工单</text>
+      <text class="content emphasis" x="1472" y="1567">→ 更新角色私有记忆</text>
+    </g>
+  </g>
+
+  <g id="dependencies">
+    <text class="section" x="76" y="1668">运行依赖与数据</text>
+    <path class="separator" d="M440 1658h1648"/>
+    <g id="model-gateway">
+      <rect class="card" x="76" y="1722" width="476" height="214" rx="17"/>
+      <path d="M113 1758h34" stroke="#d7965b" stroke-width="8" stroke-linecap="round"/>
+      <text class="heading" x="109" y="1820">模型网关</text>
+      <text class="content" x="109" y="1872">OpenAI 兼容接口</text>
+      <text class="content" x="109" y="1914">按角色选择模型档位</text>
+    </g>
+    <g id="sandbox">
+      <rect class="card" x="586" y="1722" width="476" height="214" rx="17"/>
+      <path d="M623 1758h34" stroke="#4d8277" stroke-width="8" stroke-linecap="round"/>
+      <text class="heading" x="619" y="1820">Docker 沙箱</text>
+      <text class="content" x="619" y="1872">隔离执行 · 只读代码</text>
+      <text class="content" x="619" y="1914">不可用时使用只读工具</text>
+    </g>
+    <g id="postgres">
+      <rect class="card" x="1096" y="1722" width="476" height="214" rx="17"/>
+      <path d="M1133 1758h34" stroke="#748997" stroke-width="8" stroke-linecap="round"/>
+      <text class="heading" x="1129" y="1820">业务存储</text>
+      <text class="content" x="1129" y="1872">PostgreSQL + pgvector</text>
+      <text class="content" x="1129" y="1914">工单、运行记录与 IM 队列</text>
+    </g>
+    <g id="filesystem">
+      <rect class="card" x="1606" y="1722" width="482" height="214" rx="17"/>
+      <path d="M1643 1758h34" stroke="#8f7f57" stroke-width="8" stroke-linecap="round"/>
+      <text class="heading" x="1639" y="1820">文件与 Git</text>
+      <text class="content" x="1639" y="1872">代码快照 · 只读工作树</text>
+      <text class="content" x="1639" y="1914">知识库、角色记忆与附件</text>
+    </g>
+  </g>
+</svg>

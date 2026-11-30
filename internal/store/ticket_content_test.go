@@ -83,4 +83,9 @@ func checkTicketContent(t *testing.T, st Store) {
 	if err != nil || published != nil {
 		t.Fatalf("finding published after takeover: %+v %v", published, err)
 	}
+	manual, err := st.ApplySymptomRevision(ctx, domain.SymptomRevision{TicketID: tk.ID, ExpectedVersion: current.Version,
+		Decision: "revise", Text: "月度报表无法导出", Actor: "human:tech"})
+	if err != nil || manual.Version != current.Version+1 || manual.Text != "月度报表无法导出" {
+		t.Fatalf("manual description without sources: %+v %v", manual, err)
+	}
 }

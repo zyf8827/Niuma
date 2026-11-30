@@ -7,12 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
 
 	"niuma/internal/agents/dwscorrelation"
-	"niuma/internal/agents/qa"
 	"niuma/internal/channel"
 	"niuma/internal/conversation"
 	"niuma/internal/domain"
@@ -21,18 +21,16 @@ import (
 )
 
 const (
-	dwsTicketWindow = 4 * time.Hour
-	dwsQAWindow     = time.Hour
-	dwsLeadWindow   = 10 * time.Minute
-	dwsBatchSize    = 40
-	dwsLinked       = "linked"
+	dwsTicketWindow            = 4 * time.Hour
+	dwsAttachmentContextWindow = time.Hour
+	dwsLeadWindow              = 10 * time.Minute
+	dwsBatchSize               = 40
+	dwsLinked                  = "linked"
 )
 
 type dwsInbound struct {
 	channel.InboundMessage
-	DwsTicketID string                   `json:"dws_ticket_id,omitempty"`
-	DwsQAID     string                   `json:"dws_qa_id,omitempty"`
-	DwsRelated  []channel.InboundMessage `json:"dws_related,omitempty"`
+	DwsTicketID string `json:"dws_ticket_id,omitempty"`
 }
 
 type dwsMessage struct {
@@ -63,10 +61,6 @@ func dwsTicketActive(t *domain.Ticket) bool {
 	default:
 		return false
 	}
-}
-
-func dwsQAActive(record domain.QARecord) bool {
-	return record.TicketID == "" && record.Delivered && (record.Status == domain.QAAnswered || record.Status == domain.QAClarify)
 }
 
 // CorrelateDwsMessages reads the persisted DWS inbox without blocking the CLI poller.
@@ -127,20 +121,6 @@ func (s *Server) correlateDwsGroup(ctx context.Context, target pollTarget, now t
 		dwsTickets = append(dwsTickets, dwsTicket{ticket: tk, match: c, activity: activity})
 		maps.Copy(linked, c.LinkedMsgIDs)
 	}
-	records, err := s.store.ListDwsQA(ctx, ref.ProjectID, ref.AccountID, ref.ConversationID, now.Add(-dwsQAWindow))
-	if err != nil {
-		return err
-	}
-	qaBySender := make(map[string]domain.QARecord)
-	qaIDs := make(map[string]bool)
-	for _, record := range records {
-		linked[record.QuestionMessageID] = true
-		if _, exists := qaBySender[record.SenderID]; !exists {
-			qaBySender[record.SenderID] = record
-			qaIDs[record.ID] = true
-		}
-	}
-
 	targetInputs := make(map[string]dwscorrelation.Target)
 	var reviews []dwsReview
 	for i := len(messages) - 1; i >= 0 && len(reviews) < dwsBatchSize; i-- {
@@ -155,7 +135,7 @@ func (s *Server) correlateDwsGroup(ctx context.Context, target pollTarget, now t
 			reviews = append(reviews, review)
 			continue
 		}
-		exact, options := dwsTargets(msg, now, target.projectKey, dwsTickets, qaBySender[msg.SenderID])
+		exact, options := dwsTargets(msg, now, target.projectKey, dwsTickets)
 		if exact != "" {
 			review.target = exact
 			reviews = append(reviews, review)
@@ -201,14 +181,14 @@ func (s *Server) correlateDwsGroup(ctx context.Context, target pollTarget, now t
 		result = s.matchDwsReviews(ctx, ref.ProjectID, reviews, targetInputs)
 	}
 	// Keep rule-based matches and existing links even when the model is unavailable.
-	writeErr := s.applyDwsReviews(ctx, reviews, qaIDs, result == nil)
+	writeErr := s.applyDwsReviews(ctx, reviews, result == nil)
 	if errors.Is(result, errDwsModelUnavailable) {
 		return writeErr
 	}
 	return errors.Join(result, writeErr)
 }
 
-func dwsTargets(msg channel.InboundMessage, now time.Time, projectKey string, tickets []dwsTicket, record domain.QARecord) (string, []dwscorrelation.Target) {
+func dwsTargets(msg channel.InboundMessage, now time.Time, projectKey string, tickets []dwsTicket) (string, []dwscorrelation.Target) {
 	numbers := make(map[string]bool)
 	for _, number := range conversation.MentionedTicketNumbers(msg.Text) {
 		if strings.EqualFold(number[:strings.LastIndexByte(number, '-')], projectKey) {
@@ -243,30 +223,36 @@ func dwsTargets(msg channel.InboundMessage, now time.Time, projectKey string, ti
 			continue
 		}
 		options = append(options, dwscorrelation.Target{
-			ID: tk.ID, Kind: "ticket", Number: tk.Number, Summary: qa.Text(tk.Title+"\n"+tk.Summary, 350),
-			LastResponse: qa.Text(strings.Join(candidate.match.WaitingInfoQuestions, "\n"), 220),
+			ID: tk.ID, Number: tk.Number, Summary: dwsPromptText(tk.Title+"\n"+tk.Summary, 350),
+			LastResponse: dwsPromptText(strings.Join(candidate.match.WaitingInfoQuestions, "\n"), 220),
 			Participants: slices.Sorted(maps.Keys(candidate.match.ParticipantIDs)),
 		})
-	}
-	if dwsQAActive(record) && !msg.SentAt.Before(now.Add(-dwsQAWindow)) && !msg.SentAt.Before(record.CreatedAt.Add(-dwsLeadWindow)) {
-		options = append(options, dwscorrelation.Target{ID: record.ID, Kind: "qa", Summary: qa.Text(record.Question, 350),
-			LastResponse: qa.Text(record.Conclusion, 220), Participants: []string{record.SenderID},
-			MessageIDs: []string{record.QuestionMessageID, record.AnswerMessageID}})
 	}
 	return "", options
 }
 
+var dwsSensitiveText = regexp.MustCompile(`(?i)(?:https?://[^\s<>"，。]+|(?:postgres(?:ql)?|mysql|redis)://[^\s<>"，。]+|[[:alnum:]._%+\-]+@[[:alnum:].\-]+\.[a-z]{2,}|\b1[3-9][0-9]{9}\b|\bbearer[ \t]+[\w.+/=-]+|["']?(?:api[_ -]?key|password|passwd|secret|token|session[_ -]?webhook|authorization|密码|密钥|令牌)["']?\s*[:=：]\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,，;；]+))`)
+
+func dwsPromptText(text string, limit int) string {
+	text = dwsSensitiveText.ReplaceAllString(strings.TrimSpace(text), "[已隐藏]")
+	runes := []rune(text)
+	if len(runes) > limit {
+		return string(runes[:limit]) + "…"
+	}
+	return text
+}
+
 func dwsMessageInput(msg channel.InboundMessage, messages []dwsMessage) dwscorrelation.Message {
-	input := dwscorrelation.Message{ID: msg.PlatformMsgID, Sender: msg.SenderID, ReplyTo: msg.ReplyToMsgID, Text: qa.Text(msg.Text, 500)}
+	input := dwscorrelation.Message{ID: msg.PlatformMsgID, Sender: msg.SenderID, ReplyTo: msg.ReplyToMsgID, Text: dwsPromptText(msg.Text, 500)}
 	for _, file := range msg.Attachments[:min(4, len(msg.Attachments))] {
-		input.Files = append(input.Files, qa.Text(strings.TrimSpace(file.Kind+" "+file.FileName), 120))
+		input.Files = append(input.Files, dwsPromptText(strings.TrimSpace(file.Kind+" "+file.FileName), 120))
 	}
 	if len(input.Files) == 0 && msg.Kind != "" && msg.Kind != "text" {
-		input.Files = []string{qa.Text(msg.Kind, 40)}
+		input.Files = []string{dwsPromptText(msg.Kind, 40)}
 	}
 	window := dwsLeadWindow
 	if len(input.Files) > 0 && input.Text == "" {
-		window = dwsQAWindow
+		window = dwsAttachmentContextWindow
 	}
 	for _, nearby := range messages {
 		other := nearby.msg
@@ -274,7 +260,7 @@ func dwsMessageInput(msg channel.InboundMessage, messages []dwsMessage) dwscorre
 			other.SentAt.Before(msg.SentAt.Add(-window)) || other.SentAt.After(msg.SentAt.Add(window)) {
 			continue
 		}
-		if text := qa.Text(other.Text, 220); text != "" {
+		if text := dwsPromptText(other.Text, 220); text != "" {
 			input.NearbyText = append(input.NearbyText, text)
 			if len(input.NearbyText) == 3 {
 				break
@@ -342,9 +328,8 @@ func applyDwsMatches(reviews []dwsReview, matches []dwscorrelation.Match, target
 	}
 }
 
-func (s *Server) applyDwsReviews(ctx context.Context, reviews []dwsReview, qaIDs map[string]bool, modelOK bool) error {
+func (s *Server) applyDwsReviews(ctx context.Context, reviews []dwsReview, modelOK bool) error {
 	var updates []domain.DwsReview
-	qaBatches := make(map[string][]int)
 	for _, item := range reviews {
 		update := item.review
 		if item.target != "" {
@@ -354,9 +339,7 @@ func (s *Server) applyDwsReviews(ctx context.Context, reviews []dwsReview, qaIDs
 				return err
 			}
 			update.Key = dwsLinked
-			if owned && qaIDs[item.target] {
-				qaBatches[item.target] = append(qaBatches[item.target], len(updates))
-			} else if owned {
+			if owned {
 				update.Payload, err = json.Marshal(dwsInbound{InboundMessage: msg, DwsTicketID: item.target})
 				if err != nil {
 					return err
@@ -366,26 +349,6 @@ func (s *Server) applyDwsReviews(ctx context.Context, reviews []dwsReview, qaIDs
 			continue
 		}
 		updates = append(updates, update)
-	}
-	if len(qaBatches) > 0 {
-		byID := make(map[string]channel.InboundMessage)
-		for _, item := range reviews {
-			byID[item.review.ID] = item.item.msg
-		}
-		for id, indexes := range qaBatches {
-			first := indexes[0]
-			msg := byID[updates[first].ID]
-			batch := dwsInbound{InboundMessage: msg, DwsQAID: id}
-			for _, i := range indexes[1:] {
-				batch.DwsRelated = append(batch.DwsRelated, byID[updates[i].ID])
-				updates[i].Consumed = true
-			}
-			payload, err := json.Marshal(batch)
-			if err != nil {
-				return err
-			}
-			updates[first].Payload = payload
-		}
 	}
 	if len(updates) == 0 {
 		return nil
@@ -406,7 +369,7 @@ func (s *Server) processDwsFollowup(ctx context.Context, in dwsInbound) error {
 	if err != nil || !imAccountAllows(account, msg) || !account.PullContext || !slices.Contains(account.DwsGroupIDs, ref.ConversationID) {
 		return err
 	}
-	tickets, candidates, err := s.buildConversationCandidates(ctx, ref)
+	_, candidates, err := s.buildConversationCandidates(ctx, ref)
 	if err != nil {
 		return err
 	}
@@ -414,46 +377,12 @@ func (s *Server) processDwsFollowup(ctx context.Context, in dwsInbound) error {
 	for _, candidate := range candidates {
 		maps.Copy(linked, candidate.LinkedMsgIDs)
 	}
-	if in.DwsTicketID != "" {
-		if linked[msg.PlatformMsgID] {
-			return nil
-		}
-		_, err := s.attachIMMessageToTicket(ctx, in.DwsTicketID, msg, true)
-		if errors.Is(err, store.ErrNotFound) {
-			return nil
-		}
-		return err
-	}
-
-	related := make([]channel.InboundMessage, 0, len(in.DwsRelated))
-	// A callback can link material to a ticket after it was classified.
-	for _, other := range in.DwsRelated {
-		if other.ConversationRef() == ref && other.SenderID == msg.SenderID && !linked[other.PlatformMsgID] {
-			related = append(related, other)
-		}
-	}
 	if linked[msg.PlatformMsgID] {
-		if len(related) == 0 {
-			return nil
-		}
-		msg, related = related[0], related[1:]
+		return nil
 	}
-	records, err := s.store.ListDwsQA(ctx, ref.ProjectID, ref.AccountID, ref.ConversationID, time.Now().UTC().Add(-dwsQAWindow))
-	if err != nil {
-		return err
+	_, err = s.attachIMMessageToTicket(ctx, in.DwsTicketID, msg, true)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
 	}
-	for _, record := range records {
-		if record.ID != in.DwsQAID || record.SenderID != msg.SenderID || !dwsQAActive(record) {
-			continue
-		}
-		prj, err := s.store.GetProject(ctx, ref.ProjectID)
-		if err != nil {
-			return err
-		}
-		sender := &queuedIMSender{srv: s, ref: ref}
-		_, _, err = s.runChannelDispatcher(ctx, prj, msg, "im.dws_qa", tickets, related, conversation.Decision{}, false,
-			sender, s.downloadDingTalkAttachmentsForTicket, &record)
-		return errors.Join(err, sender.err)
-	}
-	return nil
+	return err
 }

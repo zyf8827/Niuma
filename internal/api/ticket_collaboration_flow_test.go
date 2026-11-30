@@ -15,6 +15,52 @@ import (
 	"niuma/internal/store"
 )
 
+func TestTicketCollaboration_DescriptionEditKeepsFindingReadOnly(t *testing.T) {
+	ctx := t.Context()
+	st := store.NewMemoryStore()
+	user := &domain.User{ID: "u", Username: "tech", Role: domain.RoleEngineer, Active: true}
+	if err := st.CreateUser(ctx, user); err != nil {
+		t.Fatal(err)
+	}
+	const token = "test-session"
+	if err := st.CreateSession(ctx, token, user.ID, time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	tk := &domain.Ticket{ID: "ticket", ProjectID: "p", Number: "P-1", InitialSymptom: "整月导出失败",
+		Status: domain.TicketStatusInvestigating, HandlingMode: domain.HandlingModeAI, CreatedAt: time.Now().UTC()}
+	if err := st.CreateTicket(ctx, tk); err != nil {
+		t.Fatal(err)
+	}
+	s := NewServer(config.Default(), st, auth.NewService(st), nil, nil, nil, slog.Default())
+	router := s.Router()
+	call := func(method, suffix, body string, want int) string {
+		t.Helper()
+		req := httptest.NewRequest(method, "/api/v1/tickets/ticket"+suffix, strings.NewReader(body))
+		req.AddCookie(&http.Cookie{Name: auth.CookieName, Value: token})
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Fatalf("%s %s: got %d, want %d: %s", method, suffix, rec.Code, want, rec.Body)
+		}
+		return rec.Body.String()
+	}
+	call(http.MethodPut, "/symptom", `{"text":"月度报表导出失败","expected_symptom_version":1,"client_request_id":"s1"}`, http.StatusOK)
+	call(http.MethodPut, "/symptom", `{"text":"过期的描述","expected_symptom_version":1,"client_request_id":"s2"}`, http.StatusConflict)
+	const oldFinding = "此前已核对导出范围"
+	event := newTicketEvent(tk.ID, "finding_published", "human:tech", map[string]string{"public_text": oldFinding})
+	if err := st.AppendTicketEvent(ctx, event); err != nil {
+		t.Fatal(err)
+	}
+	call(http.MethodPost, "/findings", "{}", http.StatusNotFound)
+	view := call(http.MethodGet, "", "", http.StatusOK)
+	if !strings.Contains(view, "月度报表导出失败") || !strings.Contains(view, "latest_finding") || !strings.Contains(view, oldFinding) {
+		t.Fatalf("unexpected ticket detail: %s", view)
+	}
+	if timeline := call(http.MethodGet, "/timeline", "", http.StatusOK); !strings.Contains(timeline, oldFinding) {
+		t.Fatalf("history missing from the internal timeline: %s", timeline)
+	}
+}
+
 func TestTicketCollaboration_SupplementThenExplicitAssist(t *testing.T) {
 	ctx := t.Context()
 	st := store.NewMemoryStore()

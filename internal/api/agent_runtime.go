@@ -42,7 +42,6 @@ type ProjectAgentRuntime struct {
 	ProjectStatus string        `json:"project_status"`
 	Channels      []RuntimeNode `json:"channels"`
 	Dispatcher    RuntimeNode   `json:"dispatcher"`
-	QA            RuntimeNode   `json:"qa"`
 	Agents        []RuntimeNode `json:"agents"`
 }
 
@@ -357,8 +356,6 @@ func describeToolAction(name string) string {
 		return "创建新工单并分派"
 	case "attach_to_ticket":
 		return "归并消息到已有工单"
-	case "quick_answer":
-		return "生成快速答复"
 	default:
 		if strings.HasPrefix(name, "mcp_") {
 			return "调用外部 MCP 工具 (" + strings.TrimPrefix(name, "mcp_") + ")"
@@ -466,7 +463,7 @@ func buildAgentRuntime(projects []*domain.Project, tickets []*domain.Ticket, run
 			})
 		}
 
-		dispatcherNode := supportNode(prj.ID, "dispatcher", "调度 Agent", "idle", "收到 IM 消息时进行问答或工单归属。", latestRoleRun(runs, prj.ID, domain.AgentRoleDispatcher))
+		dispatcherNode := supportNode(prj.ID, "dispatcher", "调度 Agent", "idle", "收到 IM 消息时受理业务诉求、关联工单并回复。", latestRoleRun(runs, prj.ID, domain.AgentRoleDispatcher))
 		dispatcherNode.Facts = buildDispatcherFacts(prj, countRoleRuns(runs, prj.ID, domain.AgentRoleDispatcher), dispatcherNode.Model)
 		if dispatcherNode.Status == "running" && dispatcherNode.CurrentAction == "" {
 			dispatcherNode.CurrentAction = "正在分析消息并执行归属调度"
@@ -488,7 +485,6 @@ func buildAgentRuntime(projects []*domain.Project, tickets []*domain.Ticket, run
 				},
 			},
 			Dispatcher: dispatcherNode,
-			QA:         supportNode(prj.ID, "qa", "问答 Agent", "idle", "由调度发起，按需检索项目知识库。", latestRoleRun(runs, prj.ID, domain.AgentRoleQA)),
 			Agents:     []RuntimeNode{},
 		}
 
@@ -522,7 +518,6 @@ func buildAgentRuntime(projects []*domain.Project, tickets []*domain.Ticket, run
 		)
 
 		tally(&snap.Summary, view.Dispatcher.Status)
-		tally(&snap.Summary, view.QA.Status)
 		for _, node := range view.Agents {
 			tally(&snap.Summary, node.Status)
 		}

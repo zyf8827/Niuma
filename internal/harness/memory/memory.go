@@ -309,14 +309,10 @@ func (m *Manager) writeAndCommit(projectKey string, role domain.AgentRole, conte
 
 func DefaultTemplate(role domain.AgentRole) string {
 	switch role {
-	case domain.AgentRoleQA:
-		return Render(role, domain.DefaultMemoryMaxCharsPerRole,
-			"- 只根据当前项目知识库中可核验的原文作答。适用条件不明确时先追问。\n- 遇到有明确异常且无法靠知识库解决的事项，请建议转工单。",
-			"", time.Now())
 	case domain.AgentRoleDispatcher:
 		return Render(role, domain.DefaultMemoryMaxCharsPerRole,
 			"- 所有发往群聊或单聊的回复严禁包含代码路径、表名、SQL、堆栈等技术术语，只给清晰可操作的业务建议。\n- 一旦工单进入转人工/人工接管（handling_mode=human），彻底停止任何 AI 回复，补充消息仅静默归档。\n- 测试消息、钉钉调试台消息、纯打招呼/寒暄、内部闲聊与纯礼貌致谢一律不得建单。",
-			"- 群聊中先发图片/视频后补文字，或多人接力讨论同一现象时，结合回溯窗口合并判断，避免拆成多张重复工单。\n- 单独发一张图片/视频且无文字说明、又无法归属到进行中工单时，先静默等待下文，不急于建单或打扰群聊。\n- 提问人仅说“报错了/打不开”且无现象细节时，礼貌追问所在页面、操作步骤、软件版本与报错截图。\n- 群聊补充信息归并到已有工单时，非明确追问进度则不必每次回复刷屏。",
+			"- 群聊中先发图片/视频后补文字，或多人接力讨论同一现象时，结合回溯窗口合并判断，避免拆成多张重复工单。\n- 单独发一张图片/视频且无文字说明、又无法归属到进行中工单时，先静默等待下文，不急于建单或打扰群聊。\n- 提问人明确说“报错了/打不开”时，即使现象不完整也先受理，由工单 Agent 按需追问。\n- 群聊补充信息归并到已有工单时，非明确追问进度则不必每次回复刷屏。",
 			time.Now(),
 		)
 	case domain.AgentRoleTicket:

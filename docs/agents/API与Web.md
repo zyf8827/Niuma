@@ -59,29 +59,27 @@
 | `POST /projects/{id}/kb/import` | `multipart/form-data`（`file` 为 `.zip` 压缩包，可选 `instructions` 迁移说明）；安全解包后异步启动知识库迁移智能体，返回 `202` 与 `KBImportJob` |
 | `GET /projects/{id}/kb/imports` | 项目知识库迁移任务列表 |
 | `GET /projects/{id}/kb/imports/{job_id}` | 单个知识库迁移任务详情（含写入条目、跳过项、警告与关联 `run_id`） |
-| `GET /projects/{id}/qa-records?page=1` | 已登录。项目问答记录按时间倒序分页，每页 20 条。返回 `items` 与 `has_more`，记录包含脱敏问题、结论、转单结果与问答模型用量。 |
 | `GET /tickets` | 全部工单；筛选参数 `project_id`、`status`、`mode`、`issue_kind`、`q` |
 | `GET`、`POST /projects/{id}/tickets` | 项目工单列表、创建（`title` 必填；`priority` 只接受 P1–P4，空值和其他写法记为 P3；建单时同事务写入工单 Agent 事件） |
 | `GET /tickets/{id}`、`GET /tickets/{id}/timeline` | 工单详情与登录时间线。详情含 revision、symptom_version、现象、公开研判和当前协助请求 ID |
 | `POST /tickets/{id}/actions` | `{action, reason}`；`action` 取 `takeover`、`claim`、`close`、`reopen`、`return_to_ai`；仅人工处理中的工单可显式交回智能体，此动作写入人工期间补充条数、文字条数和附件数并唤醒；`close` 可带 `resolution`（`resolved\|unresolved\|duplicate\|invalid`）和 `human_conclusion_md`，结果与关闭同事务保存。无既有且没有新结论时拒绝关闭 |
 | `POST /tickets/{id}/tech-assist` | 工单协作补充：`multipart/form-data`（`content_md` 加多个 `files`）或 JSON（`content_md`、`files`）；上传文件以唯一文件名保存到 `<data_dir>/attachments/<工单ID>/tech_assist/`，请求上限 64 MiB。AI 处理中的工单提交后进入排查并唤醒智能体。人工处理中仅记录，交回智能体时一并传入。新页面的显式协助提交包含 assist_request_id、expected_revision、client_request_id，过期返回 409。已关闭工单的协作区只读 |
 | `POST /tickets/{id}/supplements` | 普通文字或附件补充。需要 client_request_id。等待技术协助时仅记录材料，不恢复 Agent 或改变协助起算时间 |
-| `PUT /tickets/{id}/symptom` | 人工更正现象，提交同单来源、理由、expected_symptom_version 与 client_request_id |
-| `POST /tickets/{id}/findings` | 人工发布公开研判，提交本单依据、expected_revision 和 client_request_id。可引用同单旧研判作更正 |
+| `PUT /tickets/{id}/symptom` | 人工更正问题描述，提交 text、expected_symptom_version 与 client_request_id。可选填更正理由和本单来源 |
 | `GET /tickets/{id}/duplicates` | 双向重复工单关系、有效重复数、知识复盘状态。反向关系用 cursor 分页 |
 | `PUT /tickets/{id}/duplicate` | 更正、建立或撤销重复关联。关联目标限定同项目已解决工单，target_id 为 null 时撤销 |
 | `GET /tickets/{id}/assist-deliveries` | 逐目标技术协助通知回执，隐藏收件人、配置指纹和凭证 |
 | `POST /tickets/{id}/assist-deliveries/{delivery_id}/retry` | 重试本轮协助的指定目标，已受理的目标不可重发 |
 | `POST /tickets/{id}/knowledge-review` | 提交原单复核理由和 expected_input_version，选择重新核验或继续停用 |
 | `GET /tickets/{id}/tech-assist/files` | 已登录即可。列出该工单 `tech_assist/` 下的普通文件，兼容旧文件名与 `file_<唯一ID>_原名`。不含目录、符号链接和其他非普通文件；目录不存在时 `items` 为空 |
-| `GET /tickets/{id}/tech-assist/file?name=` | 已登录即可。按单个文件名读取上述目录中的一个普通文件。txt、text、log、md、markdown、json、yaml、yml、csv、toml、ini、conf、cfg 以 `text/plain` 内联；png、jpeg、gif、webp 以内联光栅图返回。HTML、SVG 及其他类型仅以 `application/octet-stream` 附件下载，并设置 `X-Content-Type-Options: nosniff` 与 `Content-Security-Policy: sandbox`，避免活动内容同源内联。拒绝目录外路径、目录和符号链接。详情页文本预览最多读取前 256 KiB |
+| `GET /tickets/{id}/tech-assist/file?name=` | 已登录即可。按单个文件名读取上述目录中的一个普通文件。txt、text、log、md、markdown、json、yaml、yml、csv、toml、ini、conf、cfg 以 `text/plain` 内联。png、jpg、jpeg、jfif、gif、webp 以内联光栅图返回。HTML、SVG 及其他类型仅以 `application/octet-stream` 附件下载，并设置 `X-Content-Type-Options: nosniff` 与 `Content-Security-Policy: sandbox`，避免活动内容同源内联。拒绝目录外路径、目录和符号链接。详情页文本预览最多读取前 256 KiB |
 | `POST /tickets/{id}/mark-fixed` | `{fixed_version, fix_ref, note_md, notify_reporter}`；`note_md` 会覆盖人工结论 |
 | `POST /tickets/{id}/relay-reply` | 独立 Bot 工单携带 `client_request_id`，返回 202 与 `delivery_id`。平台确认后写入人工代发时间线。 |
 | `GET /tickets/{id}/im-deliveries` | 返回工单最近 20 条投递的类型及状态。 |
 | `GET /tickets/{id}/im-deliveries/{delivery_id}` | 查询该工单的代发状态，包括 `pending`、`sending`、`sent`、`cancelled`、`failed` 和 `unknown`。 |
 | `PUT /tickets/{id}/human-conclusion` | 写入非空人工结论。处理结果卡片优先显示人工结论 |
 | `GET /tickets/{id}/export` | 流式返回 zip（`ticket.json`、`README.md`、`timeline.jsonl`、`agent/`、`attachments/`） |
-| `GET /agent-runtime` | 已登录。按项目返回运行拓扑，包含每个 IM 账号、Web 建单、调度 Agent、问答 Agent，以及未关闭工单上的工单 Agent、知识库迁移、知识整理和记忆反思。状态来自工单、最近一次运行记录和迁移任务。工单卡片另带该工单工单 Agent 的输入、输出和调用次数 |
+| `GET /agent-runtime` | 已登录。按项目返回运行拓扑，包含每个 IM 账号、Web 建单、调度 Agent，以及未关闭工单上的工单 Agent、知识库迁移、知识整理和记忆反思。状态来自工单、最近一次运行记录和迁移任务。工单卡片另带该工单工单 Agent 的输入、输出和调用次数 |
 | `GET /live` | 已登录。SSE。工单、Agent 运行或知识库迁移写入提交后推送 `event: status`；模型调用写入后按运行节流推送 `kind=usage`。另推送 `event: flow` 表示实时消息交接。心跳 15 秒并复查会话 |
 | `GET /tickets/{id}/agent/runs` | 工单的 Agent 运行记录 |
 | `GET /tickets/{id}/model-usage` | 已登录。该工单工单 Agent 的模型用量（输入、输出、调用次数，按模型汇总）。调度 Agent 不计入。响应另含按北京时间聚合的 `days`、`weeks`、`months`，工单页不展示 |
@@ -115,7 +113,7 @@
 
 `GET /live` 推送状态变化，不推每一步进度。`store.SetChangeNotifier` 在工单、Agent 运行、知识库迁移写入提交后调用；模型调用不走它，`api` 对每个运行每 5 秒至多发一条 `kind=usage`，客户端收到后只刷新用量视图。事件是 `event: status`，`data` 为 `{kind, project_id, ticket_id, run_id}`。`kind` 取 `ticket`、`run`、`usage`、`kb_import`。订阅缓冲 8 条，满了丢掉一条并改发 `kind=refresh`，让客户端整页重拉。连接先发 `event: ready`。每 15 秒心跳并复查会话。
 
-同一连接上的 `event: flow` 携带 `{kind, project_id, from, to}`，端点为角色标识、入口标识或工单 ID。钉钉消息交给调度、成功发出的自动回复、问答往返、工单任务交接、结果交给调度以及调度关单后实际启动知识整理时推送。事件不含消息正文与会话标识，不落库、不补发，订阅缓冲满时可以丢弃。
+同一连接上的 `event: flow` 携带 `{kind, project_id, from, to}`，端点为角色标识、入口标识或工单 ID。钉钉消息交给调度、成功发出的自动回复、工单任务交接、结果交给调度以及调度关单后实际启动知识整理时推送。事件不含消息正文与会话标识，不落库、不补发，订阅缓冲满时可以丢弃。
 
 `SSEBroker` 按 `run_id` 订阅运行步骤；事件格式是 `id: <事件ID>`、`event: <类型>`、`data: <JSON>`。每个订阅的缓冲是 32 条，满了直接丢弃。两类 Agent 落库后调用 `Publish`。SSE 支持 `Last-Event-ID`，缓冲缺口从 Store 补齐，并在心跳时重新检查会话。
 
@@ -133,7 +131,7 @@ web/src/
 └── pages/                 # Dashboard、TicketDetail、Projects、ProjectDetail、SystemSettings、Login
 ```
 
-路由：`/`、`/projects`、`/tickets/:id`、`/system`（`/agents`、`/tickets`、`/knowledge` 重定向至 `/projects`），以及项目分区 `/projects/:projectId/{section}`。对象分区是 `tickets`（工单）、`qa`（问答记录）、`runtime`（运行状态）、`knowledge`（知识库）、`repos`（代码仓库）；配置分区在 `settings/` 下，有 `im`、`profile`、`agents`、`memory`。`/projects/:projectId` 跳转到 `tickets`，旧的 `?tab=<分区键>` 链接跳转到对应路径，分区键不变。分区与路径的对应关系只在 `layouts/projectSections.ts` 定义，作用域栏、命令面板和页面都从那里取。一次只看当前项目。
+路由：`/`、`/projects`、`/tickets/:id`、`/system`（`/agents`、`/tickets`、`/knowledge` 重定向至 `/projects`），以及项目分区 `/projects/:projectId/{section}`。对象分区是 `tickets`（工单）、`runtime`（运行状态）、`knowledge`（知识库）、`repos`（代码仓库）；配置分区在 `settings/` 下，有 `im`、`profile`、`agents`、`memory`。`/projects/:projectId` 跳转到 `tickets`，旧的 `?tab=<分区键>` 链接跳转到对应路径，分区键不变。分区与路径的对应关系只在 `layouts/projectSections.ts` 定义，作用域栏、命令面板和页面都从那里取。一次只看当前项目。
 
 约定：
 
@@ -149,7 +147,8 @@ web/src/
 - **新增或修改后端字段时同步改 `types/domain.ts`**，它是手写维护的，没有代码生成。
 - 样式以 antd 组件与内联 `style={{}}` 为主；跨组件复用的少量类放在 `styles/app.css`（`niuma-*`）。没有 CSS Modules 或 Tailwind，不引入新的样式方案。
 - 表格用固定列宽（`tableLayout="fixed"` 加数值 `scroll.x`），让一列弹性伸缩并截断；窄屏下整表横向滚动，操作列用 `fixed: 'right'` 保持可见。不要用 `scroll={{ x: 'max-content' }}`，列宽会退化成最小宽度，小屏上把操作列挤出视口。卡片里带工具栏的表格（工单表）加 `niuma-table-card--with-toolbar`，单元格左右内边距 16px，与工具栏、分页对齐；其它表格保持 antd 小号表格的 8px。列宽要把内边距算进去。
-- 工单详情的「工单时间线」默认只显示事件类型、操作者、时间与可读摘要（`TicketTimeline`）；点击单条或「全部展开」才渲染结构化详情和原始 payload。
+- 工单详情的「问题描述」默认展示正文，未关闭的工单可点「编辑」更新。「问题研判」由 AI 发布，有已发布记录时只读展示。附件列表中的图片可点「预览」打开。
+- 工单详情的「工单时间线」默认只显示事件类型、操作者、时间与可读摘要（`TicketTimeline`）；点击单条或「全部展开」才渲染结构化详情和原始 payload。事件按发生时间先后排列，建单时一并归入的 IM 消息显示其实际发送时间，因此排在受理之前。
 - 项目详情「角色记忆」的「变更历史」（`MemoryChangeHistory`）默认显示最近 10 条，每条带提交号、摘要、操作者与时间。超过 10 条时底部出现「查看更多（还有 N 条）」，每点一次向后端取 10 条；切换角色或离开页面后回到前 10 条。点「查看变更」在抽屉里按行显示该提交对 `MEMORY.md` 的 diff，新增行绿底、删除行红底。
 - 界面文案中文，全局 `ConfigProvider locale={zhCN}`。
 - `web/` 没有 ESLint / Prettier 配置，质量门禁只有 `tsc -b`（`noUnusedLocals` 与 `noUnusedParameters` 开启，未使用的变量会让构建失败）。

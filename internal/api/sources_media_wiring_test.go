@@ -209,3 +209,42 @@ func TestSourcesMediaAndUpdateSummaryWiring(t *testing.T) {
 		t.Fatalf("expected ticket answered with updated summary, got %+v", updated)
 	}
 }
+
+func TestResolveAttachmentContainerPath(t *testing.T) {
+	attachDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(attachDir, "tech_assist"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{"tech_assist/dtatt_1.jfif", "photo.png"} {
+		if err := os.WriteFile(filepath.Join(attachDir, filepath.FromSlash(rel)), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Explicit paths map under the sandbox's read-only attachment mount.
+	p, err := resolveAttachmentContainerPath(attachDir, "tech_assist/dtatt_1.jfif")
+	if err != nil || p != "/readonly/attachments/tech_assist/dtatt_1.jfif" {
+		t.Fatalf("expected the sandbox attachment path, got %q, %v", p, err)
+	}
+	// Bare IDs fall back to tech_assist/, exactly like resolveAttachmentHostPath.
+	p, err = resolveAttachmentContainerPath(attachDir, "dtatt_1.jfif")
+	if err != nil || p != "/readonly/attachments/tech_assist/dtatt_1.jfif" {
+		t.Fatalf("expected the tech_assist fallback, got %q, %v", p, err)
+	}
+	if p, err = resolveAttachmentContainerPath(attachDir, "photo.png"); err != nil || p != "/readonly/attachments/photo.png" {
+		t.Fatalf("expected a root attachment, got %q, %v", p, err)
+	}
+	// The host and sandbox resolvers must agree on what exists.
+	if _, err = resolveAttachmentHostPath(attachDir, "dtatt_1.jfif"); err != nil {
+		t.Fatalf("host resolver should accept what the sandbox resolver accepts: %v", err)
+	}
+
+	for _, bad := range []string{"", ".", "../../etc/passwd", "tech_assist/../../x", "missing.png", "tech_assist"} {
+		if got, err := resolveAttachmentContainerPath(attachDir, bad); err == nil {
+			t.Fatalf("file_id %q must be rejected, got %q", bad, got)
+		}
+	}
+	if _, err := resolveAttachmentContainerPath("", "photo.png"); err == nil {
+		t.Fatal("a ticket without attachments must not resolve anything")
+	}
+}

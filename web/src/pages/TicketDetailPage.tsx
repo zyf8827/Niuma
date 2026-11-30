@@ -16,6 +16,7 @@ import {
   Descriptions,
   Divider,
   Form,
+  Image,
   Input,
   Modal,
   Row,
@@ -36,7 +37,7 @@ import { CodeEditor } from '../components/CodeEditor';
 import { ModelUsagePanel } from '../components/ModelUsagePanel';
 import { TicketTimeline, attachmentDisplayName, formatTimelineTime, resolutionLabel } from '../components/TicketTimeline';
 import { HandlingModeTag, IssueKindTag, PriorityTag, TicketSourceTag, TicketStatusTag, priorityLevel } from '../components/TicketBadges';
-import { TicketCasePanels, postExplicitAction, submitExplicitTechAssist, submitSupplement, type TicketCaseView } from '../components/TicketCasePanels';
+import { TicketCasePanels, postExplicitAction, submitExplicitTechAssist, submitSupplement } from '../components/TicketCasePanels';
 import type { AgentEvent } from '../types/domain';
 
 function formatFileSize(size: number): string {
@@ -58,6 +59,8 @@ export function TicketDetailPage() {
   const [assistText, setAssistText] = useState('');
   const [assistFiles, setAssistFiles] = useState<UploadFile[]>([]);
   const [textPreviewName, setTextPreviewName] = useState('');
+  const [imagePreview, setImagePreview] = useState<{ ticketId: string; name: string }>();
+  const imagePreviewName = imagePreview?.ticketId === id ? imagePreview.name : undefined;
   const [outcomeDialog, setOutcomeDialog] = useState<'close' | 'edit'>();
   const [outcomeForm] = Form.useForm<{ resolution: string; human_conclusion_md?: string }>();
   const [fixModalOpen, setFixModalOpen] = useState(false);
@@ -154,16 +157,14 @@ export function TicketDetailPage() {
     qc.invalidateQueries({ queryKey: ['tickets'] });
   };
 
-  const caseTicket = ticket as TicketCaseView | undefined;
-
   const actionMut = useMutation({
     mutationFn: ({ action, reason, outcome }: {
       action: string; reason?: string; outcome?: { resolution: string; human_conclusion_md?: string };
     }) => {
       if (action === 'takeover') {
         return postExplicitAction(id, action, reason, {
-          assist_request_id: caseTicket?.active_assist_id,
-          expected_revision: caseTicket?.revision ?? 0,
+          assist_request_id: ticket?.active_assist_id,
+          expected_revision: ticket?.revision ?? 0,
         });
       }
       return api.ticketAction(id, action, reason, outcome);
@@ -191,10 +192,10 @@ export function TicketDetailPage() {
   const assistMut = useMutation({
     mutationFn: (resume: boolean) => {
       const rawFiles: File[] = assistFiles.flatMap<File>((f) => f.originFileObj ? [f.originFileObj] : f instanceof File ? [f] : []);
-      if (resume && caseTicket?.active_assist_id) {
+      if (resume && ticket?.active_assist_id) {
         return submitExplicitTechAssist(id, assistText, rawFiles, {
-          assist_request_id: caseTicket.active_assist_id,
-          expected_revision: caseTicket.revision ?? 0,
+          assist_request_id: ticket.active_assist_id,
+          expected_revision: ticket.revision ?? 0,
         });
       }
       return submitSupplement(id, assistText, rawFiles);
@@ -374,7 +375,7 @@ export function TicketDetailPage() {
                 )}
               </Space>
             </Card>
-            <TicketCasePanels ticket={ticket} timeline={timelineItems} />
+            <TicketCasePanels key={ticket.id} ticket={ticket} timeline={timelineItems} />
             {ticket.status === 'waiting_info' && latestWaitingInfo && (
               <Card title="待补充信息">
                 <Alert
@@ -489,7 +490,7 @@ export function TicketDetailPage() {
                               >
                                 提交补充
                               </Button>
-                              {caseTicket?.active_assist_id && (
+                              {ticket.active_assist_id && (
                                 <Button
                                   loading={assistMut.isPending}
                                   disabled={actionMut.isPending || (!assistText.trim() && assistFiles.length === 0)}
@@ -570,6 +571,15 @@ export function TicketDetailPage() {
                                         {textPreviewName === file.name ? '收起' : '预览'}
                                       </Button>
                                     )}
+                                    {file.preview === 'image' && (
+                                      <Button
+                                        size="small"
+                                        aria-label={`预览图片 ${attachmentDisplayName(file.name)}`}
+                                        onClick={() => setImagePreview({ ticketId: id, name: file.name })}
+                                      >
+                                        预览
+                                      </Button>
+                                    )}
                                     <Button
                                       size="small"
                                       icon={<DownloadOutlined />}
@@ -579,14 +589,6 @@ export function TicketDetailPage() {
                                       下载
                                     </Button>
                                   </Space>
-                                  {file.preview === 'image' && (
-                                    <img
-                                      alt={file.name}
-                                      loading="lazy"
-                                      src={api.techAssistFileURL(id, file.name)}
-                                      style={{ display: 'block', maxWidth: '100%', maxHeight: 360, marginTop: 8, objectFit: 'contain' }}
-                                    />
-                                  )}
                                   {file.name === textPreviewName && file.preview === 'text' && (
                                     textPreview.isFetching ? (
                                       <Typography.Text type="secondary">正在加载预览…</Typography.Text>
@@ -691,6 +693,18 @@ export function TicketDetailPage() {
           </Space>
         </Col>
       </Row>
+
+      <Image
+        alt={imagePreviewName ? attachmentDisplayName(imagePreviewName) : undefined}
+        wrapperStyle={{ display: 'none' }}
+        preview={{
+          visible: !!imagePreviewName,
+          src: imagePreviewName ? api.techAssistFileURL(id, imagePreviewName) : undefined,
+          onVisibleChange: (visible) => {
+            if (!visible) setImagePreview(undefined);
+          },
+        }}
+      />
 
       <Modal
         title={outcomeDialog === 'close' ? '记录处理结果并关闭' : '人工结论'}

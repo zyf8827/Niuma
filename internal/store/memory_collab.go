@@ -178,7 +178,7 @@ func (m *MemoryStore) applySymptomLocked(in domain.SymptomRevision) (domain.Symp
 	if version != in.ExpectedVersion {
 		return domain.Symptom{}, false, ErrConflict
 	}
-	if len(in.SourceEventIDs) == 0 {
+	if !human && len(in.SourceEventIDs) == 0 {
 		return domain.Symptom{}, false, ErrInvalidInput
 	}
 	for _, id := range in.SourceEventIDs {

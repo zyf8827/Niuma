@@ -109,6 +109,7 @@ type Tool interface {
 - `ValidateWorkspaceWritePath` 是写路径的唯一校验：绝对路径必须在 `/workspace` 下，相对路径按 `/workspace` 解析。
 - `Manager.Exec` 即 `docker exec <容器> bash -lc <命令>`，超时默认 120 秒、上限 600 秒。
 - `TruncateOrSpill`：输出超过 16KB 或 400 行时，把完整输出写到 `<workspace>/.out/out_<id>.txt`，只回传头 4KB、尾 4KB 和落盘路径。截断按完整行与 UTF-8 边界对齐，不会切断中文字符。
+- `ocr_parse` 的离线回退也走 `Manager.Exec`：未配置远端 OCR 模型时，`internal/media` 把内嵌的 `ocr_offline.py` 经带引号的 heredoc 交给容器里的 `python3 -I -`，附件在 `/readonly/attachments/` 下的路径作为参数传入。脚本自行输出错误并屏蔽 stderr（onnxruntime 会往那里打警告），onnxruntime 线程数取 cgroup 的 CPU 配额——默认按宿主机核数开线程，在 2 核配额下会慢一个数量级。因为是在容器里执行命令，这条路线下 `ocr_parse` 的权限是 `write_workspace`（串行）；配置了远端模型时仍是 `read_only`。
 
 ## 6. 文件工具（`harness/tools`）
 
@@ -142,7 +143,8 @@ type Tool interface {
 | `TranscribeAudio` | `POST /audio/transcriptions` | multipart 上传，请求 `verbose_json` |
 | `OCRImage` | `POST /chat/completions` | 带 `image_url` 的视觉识别 |
 
-- `Chat` 默认开启 `stream: true`（含 `stream_options.include_usage`），兼容非流式 JSON 响应；不解析模型的推理内容字段，只取 `content` 与 `tool_calls`。超时采用**流式空闲超时**（默认 120 秒，可通过系统配置调整）：只要持续收到字节就重置计时，避免长输出被误杀；一旦空闲超时返回 `ErrStreamIdleTimeout` 且不在同档位盲目重试（直接尝试 `Fallback` 或报错）。对 429 / 5xx 及连接错误指数退避最多重试 2 次，主档位失败后按 `ModelProfile.Fallback` 顺序降级。调用方用 `WithCallAttr` 带上项目、运行和角色后，成功的那一次写入 `llm_calls`（含降级后的实际模型）。没有限流，也不算金额。向量、语音转写和 OCR 不记用量。连通性测试不带归属，因此不记。
+- `Chat` 默认开启 `stream: true`（含 `stream_options.include_usage`），兼容非流式 JSON 响应。超时采用**流式空闲超时**（默认 120 秒，可通过系统配置调整）：只要持续收到字节就重置计时，避免长输出被误杀；一旦空闲超时返回 `ErrStreamIdleTimeout` 且不在同档位盲目重试（直接尝试 `Fallback` 或报错）。对 429 / 5xx 及连接错误指数退避最多重试 2 次，主档位失败后按 `ModelProfile.Fallback` 顺序降级。调用方用 `WithCallAttr` 带上项目、运行和角色后，成功的那一次写入 `llm_calls`（含降级后的实际模型）。没有限流，也不算金额。向量、语音转写和 OCR 不记用量。连通性测试不带归属，因此不记。
+- `Chat` 按档位的 `thinking_replay` 从 SSE 或 JSON 保留 `reasoning_content`，与正文分开保存。历史消息只向原供应商、端点和模型回传，工单检查点也保存这些字段。上下文压缩保留尾部消息中的思考内容，摘要只使用正文和工具记录。百炼摘要模式下保存并原样回传 `encrypted_content`。带思考内容的请求若收到 HTTP 错误，只记录状态码，避免错误响应回显历史思考。配置与自动策略见[本地运行与配置](本地运行与配置.md#模型思考内容回传)。
 - `Redactor` 是预留的出站脱敏钩子，目前只有空实现。
 - 模型档位解析 `ResolveModel(role, projectModels, systemLLM)` 是四级继承：**Project 角色 > Project 默认 > 系统角色默认 > 系统全局默认**。档位名不存在或一路为空都返回错误。支持 `dispatcher / ticket / curator / memory_reflect / dws_correlation / kb_migrator`；其中 `kb_migrator` 没有自己的项目默认和系统角色默认，项目槽位留空时直接返回 `curator` 的解析结果。
 - 档位与 provider 只在系统配置里定义；Project 的 `models` 只能填已有档位名或留空。

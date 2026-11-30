@@ -69,3 +69,37 @@ func TestStateMachine_ConfirmedIssueAndMarkFixed(t *testing.T) {
 		t.Fatalf("unexpected closed bug state: %+v", tk)
 	}
 }
+
+// Conversation linked while a ticket is created is stamped with when each message was sent,
+// so it precedes the acceptance. Publicly it is the question itself, not a later supplement.
+func TestProjectMilestones_AcceptanceHidesTheLinkedQuestion(t *testing.T) {
+	accept := time.Date(2026, 11, 30, 17, 13, 5, 0, time.UTC)
+	events := []*domain.TicketEvent{
+		{ID: "tevt_2", Type: "im_message", Payload: []byte(`{"text":"登录激活扫码的地方"}`), CreatedAt: accept.Add(-4 * time.Minute)},
+		{ID: "tevt_1", Type: "im_message", Payload: []byte(`{"text":"[图片]"}`), CreatedAt: accept.Add(-8 * time.Minute)},
+		{ID: "tevt_3", Type: "im_message", Payload: []byte(`{"text":"升级到工单排查"}`), CreatedAt: accept.Add(-time.Minute)},
+		{ID: "tevt_4", Type: "status_changed", Payload: []byte(`{"to":"investigating","reason":"im_dispatcher_created"}`), CreatedAt: accept},
+		{ID: "tevt_5", Type: "im_message", Payload: []byte(`{"text":"扫码后页面空白"}`), CreatedAt: accept.Add(2 * time.Minute)},
+	}
+	items := ProjectMilestones(events)
+	var texts []string
+	for _, item := range items {
+		texts = append(texts, item.Text)
+	}
+	if len(texts) != 2 || texts[0] != "已受理" || texts[1] != "已收到补充" || !items[0].CreatedAt.Equal(accept) {
+		t.Fatalf("milestones = %+v", items)
+	}
+}
+
+// A web question is written just after the acceptance in the same transaction.
+func TestProjectMilestones_WebQuestionIsNotASupplement(t *testing.T) {
+	accept := time.Date(2026, 11, 30, 17, 13, 5, 0, time.UTC)
+	events := []*domain.TicketEvent{
+		{ID: "tevt_1", Type: "status_changed", Payload: []byte(`{"to":"investigating","reason":"ticket created"}`), CreatedAt: accept},
+		{ID: "tevt_2", Type: "web_question", Payload: []byte(`{"text":"导出失败"}`), CreatedAt: accept.Add(50 * time.Microsecond)},
+	}
+	items := ProjectMilestones(events)
+	if len(items) != 1 || items[0].Text != "已受理" {
+		t.Fatalf("milestones = %+v", items)
+	}
+}

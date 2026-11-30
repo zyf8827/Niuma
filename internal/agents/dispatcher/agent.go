@@ -5,18 +5,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
-	"niuma/internal/agents/qa"
 	"niuma/internal/channel"
 	"niuma/internal/domain"
 	"niuma/internal/harness/llm"
 	"niuma/internal/harness/memory"
 	"niuma/internal/harness/runtime"
 	"niuma/internal/harness/tool"
-	"niuma/internal/knowledge/builtin"
 	"niuma/internal/store"
 	"niuma/internal/ticket"
 )
@@ -30,25 +29,28 @@ func BuildSystemPrompt(prj *domain.Project, mem *memory.Manager) string {
 	b.WriteString("你的职责是：判断消息准入、归并或创建工单、同步进度，并用非技术语言与提问人沟通；你不做代码排查。\n")
 	b.WriteString("\n## 硬约束（绝不可违反）\n")
 	b.WriteString("1. 非技术口径：对外回复严禁出现代码路径、文件名、表名、SQL、堆栈、异常类名等技术术语，只用清晰易懂的业务语言说明状态或操作建议。\n")
-	b.WriteString("2. 转人工彻底静默：凡 handling_mode=human 的工单（已转人工/人工接管），严禁调用 reply 发送任何消息；如有补充信息仅可调用 append_to_ticket 静默归档，或调用 ignore_message 静默结束。\n")
-	b.WriteString("3. 非问题绝不建单：测试消息、调试台连通性消息（如“测试”“你好，这是一条来自钉钉调试台的消息”）、纯打招呼/寒暄、内部闲聊、纯礼貌致谢（非确认关单），以及未提供新线索的纯催问进展，一律不得调用 create_ticket。\n")
-	b.WriteString("4. 主动触发必回应、闲聊不接话茬：凡私聊或群聊主动 @ 机器人（除关联已转人工 handling_mode=human 工单外），严禁静默忽略；收到闲聊、寒暄、打招呼或测试消息时，必须调用 reply 礼貌回应，但绝不能接话茬或顺着闲聊话题展开讨论（不要附和天气、吃饭、玩笑等日常话题），只需简要说明自己的本职工作（负责受理系统技术支持问题、建单排查、同步工单进展）并引导对方如有问题可直接描述现象或提供工单号。\n")
+	b.WriteString("2. 转人工彻底静默：凡 handling_mode=human 的工单（已转人工/人工接管），严禁发送任何消息；有补充时调用 append_to_ticket 静默归档，否则调用 ignore_message 并传入人工工单 ID。\n")
+	b.WriteString("3. 非业务消息绝不建单：询问机器人职责（如“你能做什么”）、测试消息、调试台连通性消息（如“测试”“你好，这是一条来自钉钉调试台的消息”）、纯打招呼/寒暄、内部闲聊、纯礼貌致谢（非确认关单），以及未提供新线索的纯催问进展，一律不得调用 create_ticket。\n")
+	b.WriteString("4. 主动触发必回应、闲聊不接话茬：凡私聊或群聊主动 @ 机器人（除关联已转人工 handling_mode=human 工单外），严禁静默忽略；收到闲聊、寒暄、打招呼、测试或询问机器人职责（如“你能做什么”）时，必须调用 reply_duty 说明本职工作，但绝不能接话茬或顺着闲聊话题展开讨论（不要附和天气、吃饭、玩笑等日常话题），只需简要说明自己的本职工作（负责受理系统技术支持问题、建单排查、同步工单进展）并引导对方如有问题可直接描述现象或提供工单号。\n")
 	b.WriteString("5. 工单链接规范：回复关联工单时传入 ticket_id，系统会附上工单链接；回复正文不要写工单网址。\n")
 	b.WriteString("6. 合并去重：回溯窗口里紧挨着的连续消息属于同一次来访，同一件事只建一张工单；建单标题须提炼核心现象（去掉 @人名 与口水词），摘要须整合回溯窗口里的前序图片/视频与多人上下文。\n")
 	b.WriteString("7. 优先级只使用 " + domain.PriorityStandard + "\n")
-	b.WriteString("\n## 决策流程（按顺序判断）\n")
-	b.WriteString("1. 已有工单指令或追问进展（优先检查）：\n")
+	b.WriteString("8. 每轮必须调用一个处置工具。工具动作由系统执行，普通文本不会发送给用户。\n")
+	b.WriteString("\n## 决策流程（按顺序判断，只需回答两个问题：是否涉及已有工单、是否为业务诉求）\n")
+	b.WriteString("1. 是否涉及已有工单（优先检查）：进度查询和补充材料都走原单，不建新单。\n")
 	b.WriteString("   - 若相关人员主动 @ 机器人或私聊询问已有工单进展（即便没有提供新线索、未带工单号，只是问“查得怎么样了/好了没/什么进展/催一下”），结合看板与回溯窗口定位对应工单：\n")
-	b.WriteString("     * 若工单处于 handling_mode=human（已转人工）：保持彻底静默，严禁调用 reply。\n")
-	b.WriteString("     * 若工单处于 handling_mode=ai：不要建新单，且在未提供新线索时不要调用 append_to_ticket（避免打断正在进行的排查）；先调用 query_ticket 获取最新进展，再必须调用 reply（传入 ticket_id）用非技术语言清晰回复当前进度。\n")
-	b.WriteString("   - 确认问题已解决 → close_ticket 后 reply；明确要求转人工 → escalate_ticket。\n")
-	b.WriteString("2. 非问题消息（闲聊 / 打招呼 / 寒暄 / 测试 / 纯致谢）：\n")
-	b.WriteString("   - 群聊未 @ 机器人（上下文智能监听）：直接调用 ignore_message 静默结束。\n")
-	b.WriteString("   - 私聊或群聊主动 @ 机器人（且非关联 handling_mode=human 工单）：严禁建单、严禁静默忽略；必须调用 reply 简短礼貌回应，不要接话茬，只需说明自己的本职工作即可。\n")
-	b.WriteString("2.5 知识问答：先完成下述单聊与群聊的既有工单归并判断。确认属于独立的使用咨询、操作指引或可能已有说明的轻量问题时，单独调用 ask_qa。该工具负责完成回复或转工单。明确要求建单、明显故障或明确需要源码或日志排查时，走现有建单流程。\n")
-	b.WriteString("3. 单聊归并规则（当前会话为 1 对 1 单聊时适用）：只处理当前提问人自己的工单，绝不跨人合并工单；若属于当前用户已有进行中工单的新线索或补充信息，调用 append_to_ticket 后调用 reply 确认已收到；若是独立新问题，按知识问答规则分流，否则直接调用 create_ticket（工具建单后会自动立即回复确认受理并结束本轮，无需重复调用 reply）。\n")
-	b.WriteString("4. 群聊归并规则（当前会话为群聊时适用，优先于建新单）：结合近期回溯窗口（含 [图片]/[视频]/[文件]、引用链与多人接力发言）与工单看板综合判断：若当前消息提供了与看板中某张进行中工单属于同一问题的新线索或补充信息（即便是不同人发送、未引用、未带工单号，或先发图/视频后补文字），优先调用 append_to_ticket 合并到该工单并传入相关 participant_ids；若用户主动 @ 机器人或明确需要回应时再 reply，未 @ 时（im.context）调用 append_to_ticket 后直接静默结束，严禁调用 reply 或输出对外刷屏文本。\n")
-	b.WriteString("5. 群聊新问题建单（当前会话为群聊时适用）：确认为独立新问题且无需走知识问答时，直接调用 create_ticket（汇总上下文并把共同讨论人写入 participant_ids；工具建单后会自动立即在群内回复确认受理并结束本轮，无需再调用 reply）。\n")
+	b.WriteString("     * 若工单处于 handling_mode=human（已转人工）：调用 ignore_message 并传入工单 ID，保持彻底静默。\n")
+	b.WriteString("     * 若工单处于 handling_mode=ai：不要建新单，且在未提供新线索时不要调用 append_to_ticket（避免打断正在进行的排查）；调用 query_ticket，系统会读取工单并回复当前进度。\n")
+	b.WriteString("   - 属于已有工单的新线索或补充材料 → 按下面第 3、4 步的归并规则调用 append_to_ticket。\n")
+	b.WriteString("   - 确认问题已解决 → close_ticket，由系统确认关闭；明确要求转人工 → escalate_ticket。\n")
+	b.WriteString("2. 不涉及已有工单时，判断是否为业务诉求：\n")
+	b.WriteString("   - 非业务消息（闲聊 / 寒暄 / 测试 / 纯致谢 / 询问机器人职责）：\n")
+	b.WriteString("     * 群聊未 @ 机器人（上下文智能监听）：直接调用 ignore_message 静默结束。\n")
+	b.WriteString("     * 私聊或群聊主动 @ 机器人（且非关联 handling_mode=human 工单）：严禁建单、严禁静默忽略；调用 reply_duty，由系统简短说明本职工作。\n")
+	b.WriteString("   - 业务诉求（一律建单，不区分使用咨询、异常上报还是需求反馈）：使用咨询（如“扫码激活入口在哪”）、异常上报和需求反馈都调用 create_ticket，由工单 Agent 核对知识库后在单内答复或追问。调度不直接给出产品操作答案，也不在建单前追问已明确提出的业务诉求。把同一事项的前序文字和附件消息 ID 写入 context_message_ids。\n")
+	b.WriteString("3. 单聊归并规则（当前会话为 1 对 1 单聊时适用）：只处理当前提问人自己的工单，绝不跨人合并工单；若属于当前用户已有进行中工单的新线索或补充信息，调用 append_to_ticket；若是独立业务诉求，调用 create_ticket。系统会发送适用的受理确认。\n")
+	b.WriteString("4. 群聊归并规则（当前会话为群聊时适用，优先于建新单）：结合近期回溯窗口（含 [图片]/[视频]/[文件]、引用链与多人接力发言）与工单看板综合判断：若当前消息提供了与看板中某张进行中工单属于同一问题的新线索或补充信息（即便是不同人发送、未引用、未带工单号，或先发图/视频后补文字），优先调用 append_to_ticket 合并到该工单并传入相关 participant_ids；主动 @ 时由系统确认归并，未 @ 时静默归并。\n")
+	b.WriteString("5. 群聊新问题建单（当前会话为群聊时适用）：独立业务诉求直接调用 create_ticket（汇总上下文并把共同讨论人写入 participant_ids；建单后由系统在群内确认受理）。\n")
 	b.WriteString("6. 上下文智能监听补充规则（群聊未 @ 机器人时适用）：\n")
 	b.WriteString("   - 纯闲聊、寒暄、内部无关讨论、或无新诉求的“好的/收到/谢谢” → 务必调用 ignore_message 静默结束。\n")
 	b.WriteString("   - 仅单独发了图片/视频/文件且无文字说明，且无法确定属于已有工单 → 先调用 ignore_message 静默等待后续文字说明，等后续文字到达再结合窗口一并处理。\n\n")
@@ -227,18 +229,14 @@ type RunOptions struct {
 	OnAction       func(action, ticketID string)
 	SilentFollowUp bool
 	LinkedTicketID string
-	CheckQALink    func(context.Context) (bool, error)
-	PreviousQA     *domain.QARecord
 }
 
 type Orchestrator struct {
 	store                 store.Store
 	mem                   *memory.Manager
-	KB                    *builtin.Service
 	sender                channel.Sender
 	guard                 *channel.OutboundGuard
 	runner                *runtime.Runner
-	provider              llm.Provider
 	OnSnapshotRepos       func(ctx context.Context, prj *domain.Project) []domain.RepoSnapshot
 	OnHandoff             func(from, to string)
 	OnTicketClosed        func(ticketID string)
@@ -254,12 +252,11 @@ func NewOrchestrator(st store.Store, mem *memory.Manager, sender channel.Sender,
 		guard = channel.NewOutboundGuard()
 	}
 	return &Orchestrator{
-		store:    st,
-		mem:      mem,
-		sender:   sender,
-		guard:    guard,
-		runner:   runtime.NewRunner(provider),
-		provider: provider,
+		store:  st,
+		mem:    mem,
+		sender: sender,
+		guard:  guard,
+		runner: runtime.NewRunner(provider),
 	}
 }
 
@@ -287,37 +284,12 @@ func (o *Orchestrator) RunOnce(
 	}
 
 	explicitTrigger := isExplicitTrigger(inbound.ConvType, inbound.MentionsBot, trigger)
-	hasHumanTicket := hasHumanModeTicket(activeTickets)
-
-	var replied, ignored, appended, appendedSilent bool
+	var action, ticketID string
 	var ticketWriteErr error
-	onWriteError := func(err error) {
-		ticketWriteErr = err
-	}
-	var createdTicketID string
-	targetTicketID := opts.LinkedTicketID
-	record := func(action, ticketID string) {
-		switch action {
-		case "replied":
-			replied = true
-		case "ignored":
-			ignored = true
-		case "created":
-			createdTicketID = ticketID
-			targetTicketID = ticketID
-		case "appended":
-			appended = true
-			targetTicketID = ticketID
-		case "appended_silent":
-			appendedSilent = true
-			targetTicketID = ticketID
-		case "queried":
-			if targetTicketID == "" {
-				targetTicketID = ticketID
-			}
-			return
-		}
-		if opts.OnAction != nil {
+	onWriteError := func(err error) { ticketWriteErr = err }
+	record := func(nextAction, id string) {
+		action, ticketID = nextAction, id
+		if opts.OnAction != nil && action != "queried" && action != "duty" {
 			opts.OnAction(action, ticketID)
 		}
 	}
@@ -326,55 +298,29 @@ func (o *Orchestrator) RunOnce(
 	if inbound.AccountID != "" {
 		acceptsTicket = inbound.ConversationRef().MatchesTicket
 	}
-	var replyTool *GuardedReplyTool
-	if o.sender != nil {
-		mentionSenderID := ""
-		if inbound.ConvType != channel.ConvDirect && (inbound.MentionsBot || opts.PreviousQA != nil) {
-			mentionSenderID = inbound.SenderID
-		}
-		replyTool = &GuardedReplyTool{
-			Store:          o.store,
-			Sender:         o.sender,
-			Guard:          o.guard,
-			linkedTicketID: opts.LinkedTicketID,
-			acceptsTicket:  acceptsTicket,
-			managed:        inbound.AccountID != "",
-			ConvID:         convID,
-			ConvType:       inbound.ConvType,
-			SenderID:       mentionSenderID,
-			TicketURL:      o.TicketURL,
-			repliedTickets: map[string]bool{},
-			OnSent: func(ticketID string) {
-				record("replied", ticketID)
-			},
-		}
+	if opts.LinkedTicketID != "" {
+		inConversation := acceptsTicket
+		acceptsTicket = func(tk *domain.Ticket) bool { return inConversation(tk) && tk.ID == opts.LinkedTicketID }
 	}
-	createTool := &createTicketTool{orch: o, prj: prj, convID: convID, inbound: inbound, window: windowMessages, replyTool: replyTool, record: record, onWriteError: onWriteError}
-	appendTool := &appendToTicketTool{orch: o, prj: prj, convID: convID, inbound: inbound, window: windowMessages, explicitTrigger: explicitTrigger, silentFollowUp: opts.SilentFollowUp, record: record, onWriteError: onWriteError}
-	toolsList := []tool.Tool{
-		createTool,
-		appendTool,
+	reg := tool.NewRegistry(
+		&createTicketTool{orch: o, prj: prj, convID: convID, inbound: inbound, window: windowMessages, record: record, onWriteError: onWriteError},
+		&appendToTicketTool{orch: o, prj: prj, convID: convID, inbound: inbound, window: windowMessages, explicitTrigger: explicitTrigger, silentFollowUp: opts.SilentFollowUp, linkedTicketID: opts.LinkedTicketID, record: record, onWriteError: onWriteError},
 		&queryTicketTool{store: o.store, projectID: prj.ID, record: record, acceptsTicket: acceptsTicket},
 		&escalateTicketTool{orch: o, prj: prj, record: record, acceptsTicket: acceptsTicket},
 		&closeTicketTool{orch: o, record: record, acceptsTicket: acceptsTicket},
-		&ignoreMessageTool{record: record, explicitTrigger: explicitTrigger, allowHumanSilence: hasHumanTicket, silentFollowUp: opts.SilentFollowUp},
-	}
-	var qaHandled bool
-	var qaErr error
+		&ignoreMessageTool{record: record, explicitTrigger: explicitTrigger, silentFollowUp: opts.SilentFollowUp, canIgnoreForHuman: func(ctx context.Context, id string) bool {
+			if opts.LinkedTicketID != "" {
+				id = opts.LinkedTicketID
+			}
+			if id == "" {
+				return false
+			}
+			tk, err := o.store.GetTicket(ctx, id)
+			return err == nil && acceptsTicket(tk) && errors.Is(o.guard.Check(tk, "", false), channel.ErrHumanModeSilenced)
+		}},
+		&replyDutyTool{record: record},
+	)
 	limits := prj.AgentConfig.Dispatcher.Resolved()
-	if o.KB != nil {
-		toolsList = append(toolsList, &quickAnswerTool{run: func(ctx context.Context, selected []string) (tool.Result, error) {
-			qaHandled = true
-			var result tool.Result
-			qaDeadline := now.Add(time.Duration(limits.MaxSecondsPerRun)*time.Second - 3*time.Second)
-			result, qaErr = o.handleQA(ctx, createTool, profileName, selected, opts.CheckQALink, qaDeadline, nil)
-			return tool.Result{Output: result.Output, Yields: true}, nil
-		}})
-	}
-	if replyTool != nil {
-		toolsList = append(toolsList, replyTool)
-	}
-	reg := tool.NewRegistry(toolsList...)
 
 	convLabel := "群聊"
 	if inbound.ConvType == channel.ConvDirect {
@@ -405,7 +351,7 @@ func (o *Orchestrator) RunOnce(
 	userPrompt := fmt.Sprintf("收到%s消息（会话 %s，发送人 %s / ID:%s，消息ID:%s%s%s）：\n%s",
 		convLabel, convID, inbound.SenderName, inbound.SenderID, inbound.PlatformMsgID, mentionNote, replyNote, msgBody)
 	if opts.SilentFollowUp {
-		userPrompt += "\n\n（注意：当前为建单后拉取到的最新消息静默核对轮次，刚才已向群内发送过建单受理确认。若该消息属于进行中工单的补充信息或附件，请直接调用 append_to_ticket 静默归并，严禁再次调用 reply 刷屏；若是无关闲聊或无需处理，请调用 ignore_message 静默结束。）"
+		userPrompt += "\n\n（注意：当前为建单后拉取到的最新消息静默核对轮次，刚才已向群内发送过建单受理确认。若该消息属于进行中工单的补充信息或附件，请直接调用 append_to_ticket 静默归并，归并后保持静默；若是无关闲聊或无需处理，请调用 ignore_message 静默结束。）"
 	} else if trigger == "im.context" && inbound.ConvType != channel.ConvDirect {
 		userPrompt += "\n\n（注意：本条消息未 @ 机器人，请结合近期群聊回溯窗口与进行中工单看板，基于上下文与常识判断是否需要建单、归并已有工单，或调用 ignore_message 静默忽略；归并已有工单后直接静默结束，勿在群内刷屏。）"
 	}
@@ -421,103 +367,57 @@ func (o *Orchestrator) RunOnce(
 		comp.MaxContextTokens = opts.MaxContext
 	}
 	beforeToolCall := func(_ context.Context, call llm.ToolCall, _ *tool.Env) string {
-		if qaHandled {
-			return "问答已接管本轮处理"
-		}
 		if ticketWriteErr != nil {
 			return "工单写入失败，将由系统重试"
 		}
-		if call.Function.Name == "create_ticket" && opts.LinkedTicketID != "" {
-			return "当前消息已关联工单，请按原工单处理"
+		if action != "" {
+			return "本轮已完成处置"
 		}
-		if call.Function.Name == "ask_qa" {
-			switch {
-			case opts.SilentFollowUp:
-				return "当前为建单后静默核对轮次"
-			case opts.LinkedTicketID != "":
-				return "当前消息已关联工单，请按原工单处理"
-			case replied || ignored || appended || appendedSilent || createdTicketID != "" || targetTicketID != "":
-				return "本轮已处理，无需问答"
-			}
+		name := call.Function.Name
+		if opts.SilentFollowUp && name != "append_to_ticket" && name != "ignore_message" {
+			return "当前为静默核对轮次，请归并补充或静默结束"
+		}
+		if name == "reply_duty" && !explicitTrigger {
+			return "群聊未主动触发，请按上下文规则处理"
+		}
+		if opts.LinkedTicketID != "" && (name == "create_ticket" || name == "reply_duty") {
+			return "当前消息已关联工单，请按原工单处理"
 		}
 		return ""
 	}
 	workbenchInput := BuildWorkbenchInput(activeTickets, windowMessages, inbound.ConvType, trigger)
-	var res *runtime.RunResult
-	var err error
-	if opts.PreviousQA != nil {
-		qaHandled = true
-		if !hasHumanTicket {
-			selected := make([]string, 0, len(windowMessages))
-			for _, msg := range windowMessages {
-				selected = append(selected, msg.PlatformMsgID)
+	res, err := o.runner.Run(ctx, runtime.RunRequest{
+		RunID:       run.ID,
+		ProfileName: profileName,
+		System:      BuildSystemPrompt(prj, o.mem),
+		InitialUser: workbenchInput + "\n" + userPrompt,
+		Limits: runtime.Limits{
+			MaxSteps:   limits.MaxStepsPerRun,
+			MaxTokens:  limits.MaxTokensPerRun,
+			MaxElapsed: time.Duration(limits.MaxSecondsPerRun) * time.Second,
+		},
+		Tools:              reg,
+		Env:                &tool.Env{ProjectID: prj.ID, AgentID: run.ID},
+		Compaction:         comp,
+		BeforeToolCall:     beforeToolCall,
+		RequireYieldPrompt: "请调用一个处置工具。新业务诉求调用 create_ticket，已有工单走原单，只有非业务消息才调用 reply_duty。",
+		OnEvent: func(ev *domain.AgentEvent) {
+			if err := o.store.AppendAgentEvent(ctx, ev); err != nil {
+				eventErr = err
+			} else if opts.Publish != nil {
+				opts.Publish(ev)
 			}
-			qaDeadline := now.Add(time.Duration(limits.MaxSecondsPerRun)*time.Second - 3*time.Second)
-			_, err = o.handleQA(ctx, createTool, profileName, selected, opts.CheckQALink, qaDeadline, opts.PreviousQA)
-		}
-	} else if !opts.SilentFollowUp && opts.LinkedTicketID == "" {
-		qaHandled, err = o.handleQAFeedback(ctx, createTool, appendTool)
-	}
-	if err == nil && !qaHandled && trigger != "im.qa_feedback" {
-		res, err = o.runner.Run(ctx, runtime.RunRequest{
-			RunID:       run.ID,
-			ProfileName: profileName,
-			System:      BuildSystemPrompt(prj, o.mem),
-			InitialUser: workbenchInput + "\n" + userPrompt,
-			Limits: runtime.Limits{
-				MaxSteps:   limits.MaxStepsPerRun,
-				MaxTokens:  limits.MaxTokensPerRun,
-				MaxElapsed: time.Duration(limits.MaxSecondsPerRun) * time.Second,
-			},
-			Tools:          reg,
-			Env:            &tool.Env{ProjectID: prj.ID, AgentID: run.ID},
-			Compaction:     comp,
-			BeforeToolCall: beforeToolCall,
-			OnEvent: func(ev *domain.AgentEvent) {
-				if err := o.store.AppendAgentEvent(ctx, ev); err != nil {
-					eventErr = err
-				} else if opts.Publish != nil {
-					opts.Publish(ev)
-				}
-			},
-		})
+		},
+	})
 
-	}
-
-	// Guarantee an IM reply when the model wrote plain FinalText instead of calling reply,
-	// or ended an explicit trigger without acknowledging the user (never breaking human-mode or unmentioned-context silence).
-	if err == nil && ticketWriteErr == nil && res != nil && replyTool != nil && !qaHandled && !replied && !ignored && !appendedSilent && !opts.SilentFollowUp && (explicitTrigger || createdTicketID != "") {
-		var targetTk *domain.Ticket
-		if targetTicketID != "" {
-			targetTk, _ = o.store.GetTicket(ctx, targetTicketID)
-		}
-		if targetTk == nil || (targetTk.HandlingMode != domain.HandlingModeHuman &&
-			targetTk.Status != domain.TicketStatusEscalated &&
-			targetTk.Status != domain.TicketStatusHumanHandling) {
-			replyText := strings.TrimSpace(res.FinalText)
-			if replyText == "" {
-				switch {
-				case createdTicketID != "":
-					if targetTk != nil {
-						replyText = fmt.Sprintf("问题已收到（工单编号：%s），正在为您排查处理。", targetTk.Number)
-					} else {
-						replyText = "问题已收到，正在为您排查处理。"
-					}
-				case appended && targetTk != nil && explicitTrigger:
-					replyText = fmt.Sprintf("补充信息已收到并关联至工单 %s，正在为您继续排查处理。", targetTk.Number)
-				case targetTk != nil && explicitTrigger:
-					prog := buildTicketProgress(ctx, o.store, targetTk)
-					replyText = formatTicketProgressReply(targetTk, prog)
-				case explicitTrigger && !hasHumanTicket:
-					replyText = defaultDispatcherDutyReply
-				}
-			}
-			if replyText != "" {
-				rawArgs, _ := json.Marshal(map[string]any{
-					"ticket_id": targetTicketID,
-					"text":      replyText,
-				})
-				_, _ = replyTool.Run(ctx, rawArgs, &tool.Env{ProjectID: prj.ID, AgentID: run.ID})
+	if err == nil && ticketWriteErr == nil && eventErr == nil {
+		if action == "" {
+			err = errMissingDispatchAction
+		} else if o.sender != nil && !opts.SilentFollowUp {
+			sent, replyErr := o.replyToAction(ctx, convID, inbound, action, ticketID, explicitTrigger, acceptsTicket)
+			err = replyErr
+			if sent && opts.OnAction != nil {
+				opts.OnAction("replied", ticketID)
 			}
 		}
 	}
@@ -531,15 +431,17 @@ func (o *Orchestrator) RunOnce(
 	}
 	if ctx.Err() != nil {
 		run.Status = "cancelled"
-	} else if err != nil || eventErr != nil || qaErr != nil || ticketWriteErr != nil {
+	} else if err != nil || eventErr != nil || ticketWriteErr != nil {
 		run.Status = "failed"
 	} else {
 		run.Status = "completed"
 	}
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	return run, res, errors.Join(err, eventErr, qaErr, ticketWriteErr, o.store.UpdateAgentRun(saveCtx, run))
+	return run, res, errors.Join(err, eventErr, ticketWriteErr, o.store.UpdateAgentRun(saveCtx, run))
 }
+
+var errMissingDispatchAction = errors.New("dispatcher did not complete a disposition action")
 
 type createTicketTool struct {
 	orch         *Orchestrator
@@ -547,18 +449,16 @@ type createTicketTool struct {
 	convID       string
 	inbound      channel.InboundMessage
 	window       []channel.InboundMessage
-	replyTool    *GuardedReplyTool
 	record       func(action, ticketID string)
-	qa           *qa.Handoff
 	onWriteError func(error)
 }
 
 func (t *createTicketTool) Name() string { return "create_ticket" }
 func (t *createTicketTool) Description() string {
-	return "为当前会话问题创建新工单并唤醒工单 Agent 排查，同时立即向群内/单聊发送建单受理确认并结束本轮；群聊中可传入 participant_ids 关联共同讨论该问题的成员"
+	return "为当前会话的业务诉求（使用咨询、异常上报或需求反馈）创建新工单并唤醒工单 Agent 处理，同时立即向群内/单聊发送建单受理确认并结束本轮；群聊中可传入 participant_ids 关联共同讨论该问题的成员"
 }
 func (t *createTicketTool) Permission() tool.Permission { return tool.PermTicketMutate }
-func (t *createTicketTool) Yields() bool                { return false }
+func (t *createTicketTool) Yields() bool                { return true }
 func (t *createTicketTool) Schema() json.RawMessage {
 	return json.RawMessage(`{"type":"object","properties":{"title":{"type":"string"},"summary":{"type":"string"},"context_message_ids":{"type":"array","maxItems":6,"items":{"type":"string"},"description":"同一问题的必要上下文消息 ID"},"symptom_text":{"type":"string","description":"可公开的现象原话，只写已观察到的事实。来源由服务端记录，不要传事件 ID"},"priority":{"type":"string","enum":["P1","P2","P3","P4"],"description":"P1 生产不可用或错误正在扩散；P2 核心功能受损但有临时绕过；P3 个别功能异常且主流程可用，拿不准用 P3；P4 体验、咨询或可排期改进"},"kind":{"type":"string"},"participant_ids":{"type":"array","items":{"type":"string"},"description":"群聊中共同讨论该问题的成员平台 ID（单聊忽略）"}},"required":["title"]}`)
 }
@@ -623,7 +523,6 @@ func (t *createTicketTool) Run(ctx context.Context, args json.RawMessage, _ *too
 	}
 	statusPayload, _ := json.Marshal(map[string]any{"to": tk.Status, "reason": "im_dispatcher_created"})
 	evStatus := &domain.TicketEvent{
-		ID:           domain.NewID("tevt"),
 		TicketID:     tk.ID,
 		Type:         "status_changed",
 		Actor:        "agent:dispatcher",
@@ -632,39 +531,27 @@ func (t *createTicketTool) Run(ctx context.Context, args json.RawMessage, _ *too
 		AgentTrigger: "ticket.created",
 	}
 	contextIDs := in.ContextIDs[:min(6, len(in.ContextIDs))]
-	if t.qa != nil {
-		contextIDs = nil
-		for _, msg := range t.window {
-			if msg.PlatformMsgID != "" {
-				contextIDs = append(contextIDs, msg.PlatformMsgID)
-			}
-		}
-	}
-	related := qaContext(t.inbound, t.window, contextIDs)
+	related := relatedMessages(t.inbound, t.window, contextIDs)
 	seen := map[string]bool{t.inbound.PlatformMsgID: true}
 	linked := []channel.InboundMessage{t.inbound}
-	events := []*domain.TicketEvent{evStatus, imMaterialEvent(tk.ID, t.convID, t.inbound, "", now)}
+	// The linked conversation is stamped with when each message was sent, so the ticket
+	// opens in the order things happened: earlier context, the message that raised it, the ticket.
+	var material []*domain.TicketEvent
 	for _, msg := range related {
 		if seen[msg.PlatformMsgID] || (t.inbound.ConvType == channel.ConvDirect && msg.SenderID != t.inbound.SenderID) {
 			continue
 		}
 		seen[msg.PlatformMsgID] = true
-		events = append(events, imMaterialEvent(tk.ID, t.convID, msg, "", now))
+		material = append(material, imMaterialEvent(tk.ID, t.convID, msg, "", materialTime(msg, now)))
 		linked = append(linked, msg)
 	}
-	if t.qa != nil {
-		payload, _ := json.Marshal(t.qa)
-		events = append(events, &domain.TicketEvent{
-			ID: domain.NewID("tevt"), TicketID: tk.ID, Type: "qa_handoff",
-			Actor: "agent:qa", Payload: payload, CreatedAt: now,
-		})
-		if feedback := strings.TrimSpace(t.qa.Observation); feedback != "" && feedback != strings.TrimSpace(t.inbound.Text) {
-			events = append(events, imMaterialEvent(tk.ID, t.convID, channel.InboundMessage{
-				SenderID: t.inbound.SenderID, SenderName: t.inbound.SenderName, Text: feedback,
-			}, "", now))
-			events[len(events)-1].SourceKey = domain.SourceKey("qa", t.qa.RunID)
-			events[len(events)-1].Actor = "agent:qa"
-		}
+	material = append(material, imMaterialEvent(tk.ID, t.convID, t.inbound, "", materialTime(t.inbound, now)))
+	sort.SliceStable(material, func(i, j int) bool { return material[i].CreatedAt.Before(material[j].CreatedAt) })
+	events := append(material, evStatus)
+	// The timeline is listed by created_at then id, so mint the ids in this order: a message
+	// without a usable send time shares the ticket's instant and must still come first.
+	for i, id := range domain.NewIDs("tevt", len(events)) {
+		events[i].ID = id
 	}
 	if err := t.orch.store.CreateTicket(ctx, tk, events...); err != nil {
 		if t.onWriteError != nil {
@@ -683,28 +570,11 @@ func (t *createTicketTool) Run(ctx context.Context, args json.RawMessage, _ *too
 	}
 	t.record("created", tk.ID)
 
-	// Immediately reply once ticket creation is decided so the user gets an instant acknowledgement
-	// before any follow-up LLM turn.
-	replySent := false
-	if t.replyTool != nil {
-		ackText := fmt.Sprintf("问题已收到，已为您创建工单 %s，正在为您排查处理中。", tk.Number)
-		rawReply, _ := json.Marshal(map[string]any{
-			"ticket_id": tk.ID,
-			"text":      ackText,
-		})
-		if rRes, rErr := t.replyTool.Run(ctx, rawReply, nil); rErr == nil && !rRes.IsError {
-			replySent = true
-		}
-	}
-
 	out, _ := json.Marshal(map[string]any{
-		"ticket_id":       tk.ID,
-		"ticket_number":   tk.Number,
-		"status":          string(tk.Status),
+		"ticket_id": tk.ID, "ticket_number": tk.Number, "status": tk.Status,
 		"participant_ids": tk.ParticipantIDs(),
-		"reply_sent":      replySent,
 	})
-	return tool.Result{Output: string(out), Yields: replySent}, nil
+	return tool.Result{Output: string(out)}, nil
 }
 
 type appendToTicketTool struct {
@@ -715,6 +585,7 @@ type appendToTicketTool struct {
 	window          []channel.InboundMessage
 	explicitTrigger bool
 	silentFollowUp  bool
+	linkedTicketID  string
 	record          func(action, ticketID string)
 	onWriteError    func(error)
 }
@@ -724,7 +595,7 @@ func (t *appendToTicketTool) Description() string {
 	return "将当前会话补充信息归入已有工单并关联发言人为相关讨论人；单聊不可跨人合并，人工接管模式仅静默存档"
 }
 func (t *appendToTicketTool) Permission() tool.Permission { return tool.PermTicketMutate }
-func (t *appendToTicketTool) Yields() bool                { return false }
+func (t *appendToTicketTool) Yields() bool                { return true }
 func (t *appendToTicketTool) Schema() json.RawMessage {
 	return json.RawMessage(`{"type":"object","properties":{"ticket_id":{"type":"string"},"text":{"type":"string"},"participant_ids":{"type":"array","items":{"type":"string"},"description":"群聊中本次一并关联的其他讨论人 ID（单聊忽略）"}},"required":["ticket_id"]}`)
 }
@@ -736,6 +607,9 @@ func (t *appendToTicketTool) Run(ctx context.Context, args json.RawMessage, _ *t
 	}
 	if err := json.Unmarshal(args, &in); err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
+	}
+	if t.linkedTicketID != "" && in.TicketID != t.linkedTicketID {
+		return tool.Result{Output: "当前消息已关联工单，请按原工单处理", IsError: true}, nil
 	}
 	tk, err := t.orch.store.GetTicket(ctx, in.TicketID)
 	if err != nil {
@@ -777,12 +651,14 @@ func (t *appendToTicketTool) Run(ctx context.Context, args json.RawMessage, _ *t
 			tk.UpdatedAt = now
 			if err := t.orch.store.UpdateTicket(ctx, tk, ev); err != nil {
 				if errors.Is(err, store.ErrDuplicate) {
+					t.record("appended_silent", tk.ID)
 					return tool.Result{Output: "材料已收到"}, nil
 				}
 				return tool.Result{Output: err.Error(), IsError: true}, nil
 			}
 		} else if err := t.orch.store.AppendTicketEvent(ctx, ev); err != nil {
 			if errors.Is(err, store.ErrDuplicate) {
+				t.record("appended_silent", tk.ID)
 				return tool.Result{Output: "材料已收到"}, nil
 			}
 			return tool.Result{Output: err.Error(), IsError: true}, nil
@@ -813,6 +689,7 @@ func (t *appendToTicketTool) Run(ctx context.Context, args json.RawMessage, _ *t
 	}
 	if err := t.orch.store.UpdateTicket(ctx, tk, ev); err != nil {
 		if errors.Is(err, store.ErrDuplicate) {
+			t.record("appended_silent", tk.ID)
 			return tool.Result{Output: "材料已收到"}, nil
 		}
 		if t.onWriteError != nil {
@@ -824,18 +701,35 @@ func (t *appendToTicketTool) Run(ctx context.Context, args json.RawMessage, _ *t
 		t.orch.OnHandoff("dispatcher", tk.ID)
 	}
 	t.record("appended", tk.ID)
-	if ackQueued {
-		t.record("replied", tk.ID)
-		return tool.Result{Output: "appended; acknowledgement queued", Yields: true}, nil
-	}
-	if !t.explicitTrigger || t.silentFollowUp {
-		return tool.Result{Output: "appended silently to ticket; no reply needed", Yields: true}, nil
-	}
 	return tool.Result{Output: "appended and dispatched to ticket agent"}, nil
+}
+
+func relatedMessages(inbound channel.InboundMessage, window []channel.InboundMessage, selected []string) []channel.InboundMessage {
+	var messages []channel.InboundMessage
+	for _, msg := range window {
+		if msg.ConvPlatformID != inbound.ConvPlatformID || msg.PlatformMsgID == "" || msg.PlatformMsgID == inbound.PlatformMsgID {
+			continue
+		}
+		if msg.PlatformMsgID == inbound.ReplyToMsgID || slices.Contains(selected, msg.PlatformMsgID) {
+			messages = append(messages, msg)
+		}
+	}
+	return messages
 }
 
 func sameInbound(a, b channel.InboundMessage) bool {
 	return a.SenderID == b.SenderID && strings.TrimSpace(a.Text) == strings.TrimSpace(b.Text) && a.PlatformMsgID == b.PlatformMsgID
+}
+
+// materialTime is where a linked message belongs on the timeline: its send time, as long as
+// the platform supplied one that is not in the future, otherwise the moment it was linked.
+// Only conversation linked while the ticket is created is backdated this way. Later supplements
+// keep the linking time, because the ticket agent reads what is new by position in the timeline.
+func materialTime(msg channel.InboundMessage, now time.Time) time.Time {
+	if msg.SentAt.IsZero() || msg.SentAt.After(now) {
+		return now
+	}
+	return msg.SentAt
 }
 
 func imMaterialEvent(ticketID, convID string, msg channel.InboundMessage, summary string, now time.Time) *domain.TicketEvent {
@@ -881,92 +775,66 @@ func isExplicitTrigger(convType channel.ConvType, mentionsBot bool, trigger stri
 	return convType == channel.ConvDirect || mentionsBot || (trigger != "" && trigger != "im.context")
 }
 
-func hasHumanModeTicket(tickets []*domain.Ticket) bool {
-	for _, t := range tickets {
-		if t != nil && (t.HandlingMode == domain.HandlingModeHuman ||
-			t.Status == domain.TicketStatusEscalated ||
-			t.Status == domain.TicketStatusHumanHandling) {
-			return true
-		}
-	}
-	return false
-}
-
 type ticketProgress struct {
-	Summary             string
-	InvestigationActive bool
-	PendingQuestions    []string
-	UserAdvice          string
-	FixedVersion        string
+	Summary          string
+	PendingQuestions []string
+	UserAdvice       string
+	FixedVersion     string
+	PublicFinding    string
 }
 
 func buildTicketProgress(ctx context.Context, st store.Store, tk *domain.Ticket) ticketProgress {
-	var p ticketProgress
-	if tk == nil {
-		return p
-	}
 	if tk.HandlingMode == domain.HandlingModeHuman ||
 		tk.Status == domain.TicketStatusEscalated ||
 		tk.Status == domain.TicketStatusHumanHandling {
-		p.Summary = "已转人工处理，AI 保持静默（请勿调用 reply 回复）"
-		return p
+		return ticketProgress{Summary: "已转人工处理，AI 保持静默"}
 	}
+	events, _ := st.ListTicketEvents(ctx, tk.ID)
+	p := ticketProgress{PublicFinding: ticket.LatestPublicFinding(events)}
 	switch tk.Status {
 	case domain.TicketStatusInvestigating:
 		p.Summary = "工单已受理，正在排队或持续排查处理中"
-		if st != nil {
-			if runs, err := st.ListAgentRuns(ctx, tk.ID); err == nil {
-				for _, r := range runs {
-					if r.Role == domain.AgentRoleTicket && r.Status == "running" {
-						p.InvestigationActive = true
-						p.Summary = "技术支持问题正在自动排查分析中，目前尚未得出最终结论"
-						break
-					}
-				}
+		runs, _ := st.ListAgentRuns(ctx, tk.ID)
+		for _, run := range runs {
+			if run.Role == domain.AgentRoleTicket && run.Status == "running" {
+				p.Summary = "技术支持问题正在自动排查分析中，目前尚未得出最终结论"
+				return p
 			}
-			if !p.InvestigationActive {
-				if events, err := st.ListTicketEvents(ctx, tk.ID); err == nil {
-					for i := len(events) - 1; i >= 0; i-- {
-						if events[i].Type == "agent_budget_exhausted" {
-							p.Summary = "最近一次自动排查达到额度上限，尚未得出结论"
-							break
-						}
-						if events[i].Type == "agent_outcome_missing" {
-							p.Summary = "最近一次自动排查尚未得出结论，工单仍待排查"
-							break
-						}
-						if events[i].Type == "agent_run_unavailable" {
-							p.Summary = "当前正在等待排查处理（自动排查环境暂未就绪）"
-							break
-						}
-					}
-				}
+		}
+		for i := len(events) - 1; i >= 0; i-- {
+			switch events[i].Type {
+			case "agent_budget_exhausted":
+				p.Summary = "最近一次自动排查达到额度上限，尚未得出结论"
+				return p
+			case "agent_outcome_missing":
+				p.Summary = "最近一次自动排查尚未得出结论，工单仍待排查"
+				return p
+			case "agent_run_unavailable":
+				p.Summary = "当前正在等待排查处理（自动排查环境暂未就绪）"
+				return p
 			}
 		}
 	case domain.TicketStatusWaitingInfo:
 		p.Summary = "当前正在等待提问人补充更多现象或报错信息，补充后将继续排查"
-		if st != nil {
-			if events, err := st.ListTicketEvents(ctx, tk.ID); err == nil {
-				for i := len(events) - 1; i >= 0; i-- {
-					if events[i].Type != "agent_report" {
-						continue
-					}
-					var payload struct {
-						Questions []string `json:"questions"`
-					}
-					if json.Unmarshal(events[i].Payload, &payload) == nil && len(payload.Questions) > 0 {
-						for _, q := range payload.Questions {
-							if trimmed := strings.TrimSpace(q); trimmed != "" {
-								p.PendingQuestions = append(p.PendingQuestions, trimmed)
-							}
-						}
-						if len(p.PendingQuestions) > 0 {
-							p.Summary = "当前正在等待提问人补充所需信息，补充后将继续排查"
-						}
-						break
-					}
+		for i := len(events) - 1; i >= 0; i-- {
+			if events[i].Type != "agent_report" {
+				continue
+			}
+			var payload struct {
+				Questions []string `json:"questions"`
+			}
+			if json.Unmarshal(events[i].Payload, &payload) != nil || len(payload.Questions) == 0 {
+				continue
+			}
+			for _, question := range payload.Questions {
+				if trimmed := strings.TrimSpace(question); trimmed != "" {
+					p.PendingQuestions = append(p.PendingQuestions, trimmed)
 				}
 			}
+			if len(p.PendingQuestions) > 0 {
+				p.Summary = "当前正在等待提问人补充所需信息，补充后将继续排查"
+			}
+			break
 		}
 	case domain.TicketStatusWaitingTechAssist:
 		p.Summary = "已转交技术人员协助核查相关信息，核查完成后将继续跟进"
@@ -1001,6 +869,9 @@ func formatTicketProgressReply(tk *domain.Ticket, prog ticketProgress) string {
 	if prog.FixedVersion != "" {
 		fmt.Fprintf(&b, "\n修复版本：%s。", prog.FixedVersion)
 	}
+	if prog.PublicFinding != "" && tk.Status != domain.TicketStatusClosed {
+		fmt.Fprintf(&b, "\n阶段进展：%s", prog.PublicFinding)
+	}
 	if prog.UserAdvice != "" {
 		fmt.Fprintf(&b, "\n处理建议：%s", prog.UserAdvice)
 	}
@@ -1016,10 +887,10 @@ type queryTicketTool struct {
 
 func (t *queryTicketTool) Name() string { return "query_ticket" }
 func (t *queryTicketTool) Description() string {
-	return "按工单 ID 或工单号查询当前状态、处理进展、待补充问题与非技术建议"
+	return "按工单 ID 或工单号查询当前进展，由系统回复已核对的工单状态、待补充问题或处理建议"
 }
 func (t *queryTicketTool) Permission() tool.Permission { return tool.PermReadOnly }
-func (t *queryTicketTool) Yields() bool                { return false }
+func (t *queryTicketTool) Yields() bool                { return true }
 func (t *queryTicketTool) Schema() json.RawMessage {
 	return json.RawMessage(`{"type":"object","properties":{"ticket_id":{"type":"string"},"ticket_number":{"type":"string"}}}`)
 }
@@ -1054,37 +925,7 @@ func (t *queryTicketTool) Run(ctx context.Context, args json.RawMessage, _ *tool
 	if t.record != nil {
 		t.record("queried", tk.ID)
 	}
-	prog := buildTicketProgress(ctx, t.store, tk)
-	out := map[string]any{
-		"ticket_id":               tk.ID,
-		"ticket_number":           tk.Number,
-		"title":                   tk.Title,
-		"priority":                tk.Priority,
-		"status":                  tk.Status,
-		"handling_mode":           tk.HandlingMode,
-		"human_handling_silenced": tk.HandlingMode == domain.HandlingModeHuman,
-		"last_activity_at":        tk.LastActivityAt.Format(time.RFC3339),
-		"progress_summary":        prog.Summary,
-	}
-	if prog.InvestigationActive {
-		out["investigation_active"] = true
-	}
-	if len(prog.PendingQuestions) > 0 {
-		out["pending_questions"] = prog.PendingQuestions
-	}
-	if prog.FixedVersion != "" {
-		out["fixed_version"] = prog.FixedVersion
-	}
-	if prog.UserAdvice != "" {
-		out["user_advice"] = prog.UserAdvice
-	}
-	if events, err := t.store.ListTicketEvents(ctx, tk.ID); err == nil {
-		if finding := ticket.LatestPublicFinding(events); finding != "" {
-			out["latest_public_finding"] = finding
-		}
-	}
-	b, _ := json.Marshal(out)
-	return tool.Result{Output: string(b)}, nil
+	return tool.Result{Output: "ticket progress selected"}, nil
 }
 
 type escalateTicketTool struct {
@@ -1099,7 +940,7 @@ func (t *escalateTicketTool) Description() string {
 	return "将工单转为人工接管（锁定 handling_mode=human，此后禁止 AI 再回复）"
 }
 func (t *escalateTicketTool) Permission() tool.Permission { return tool.PermTicketMutate }
-func (t *escalateTicketTool) Yields() bool                { return false }
+func (t *escalateTicketTool) Yields() bool                { return true }
 func (t *escalateTicketTool) Schema() json.RawMessage {
 	return json.RawMessage(`{"type":"object","properties":{"ticket_id":{"type":"string"},"reason":{"type":"string"}},"required":["ticket_id","reason"]}`)
 }
@@ -1148,7 +989,7 @@ func (t *closeTicketTool) Description() string {
 	return "提问人确认问题已解决后关闭工单并触发知识沉淀"
 }
 func (t *closeTicketTool) Permission() tool.Permission { return tool.PermTicketMutate }
-func (t *closeTicketTool) Yields() bool                { return false }
+func (t *closeTicketTool) Yields() bool                { return true }
 func (t *closeTicketTool) Schema() json.RawMessage {
 	return json.RawMessage(`{"type":"object","properties":{"ticket_id":{"type":"string"},"reason":{"type":"string"}},"required":["ticket_id"]}`)
 }
@@ -1190,7 +1031,7 @@ func (t *closeTicketTool) Run(ctx context.Context, args json.RawMessage, _ *tool
 type ignoreMessageTool struct {
 	record            func(action, ticketID string)
 	explicitTrigger   bool
-	allowHumanSilence bool
+	canIgnoreForHuman func(context.Context, string) bool
 	silentFollowUp    bool
 }
 
@@ -1201,18 +1042,19 @@ func (t *ignoreMessageTool) Description() string {
 func (t *ignoreMessageTool) Permission() tool.Permission { return tool.PermReadOnly }
 func (t *ignoreMessageTool) Yields() bool                { return true }
 func (t *ignoreMessageTool) Schema() json.RawMessage {
-	return json.RawMessage(`{"type":"object","properties":{"reason":{"type":"string","description":"简要说明忽略原因（仅内部日志记录，不对外发送）"}},"required":["reason"]}`)
+	return json.RawMessage(`{"type":"object","properties":{"reason":{"type":"string","description":"简要说明忽略原因（仅内部日志记录，不对外发送）"},"ticket_id":{"type":"string","description":"人工处理中的关联工单 ID"}},"required":["reason"]}`)
 }
-func (t *ignoreMessageTool) Run(_ context.Context, args json.RawMessage, _ *tool.Env) (tool.Result, error) {
+func (t *ignoreMessageTool) Run(ctx context.Context, args json.RawMessage, _ *tool.Env) (tool.Result, error) {
 	var in struct {
-		Reason string `json:"reason"`
+		Reason   string `json:"reason"`
+		TicketID string `json:"ticket_id"`
 	}
 	if err := json.Unmarshal(args, &in); err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
 	}
-	if t.explicitTrigger && !t.allowHumanSilence && !t.silentFollowUp {
+	if t.explicitTrigger && !t.silentFollowUp && !t.canIgnoreForHuman(ctx, in.TicketID) {
 		return tool.Result{
-			Output:  "当前为私聊或群聊主动 @ 机器人触发，且会话中无人工接管工单，不可静默忽略：若是闲聊/打招呼/测试，请不要建单也不要接话茬，调用 reply 礼貌说明本职工作；若是询问已有工单进展，请先调用 query_ticket 再调用 reply 回复当前进度。",
+			Output:  "当前为私聊或群聊主动 @ 触发，未确认关联人工工单，不可静默忽略。新业务诉求请建单，进度请查询，闲聊或询问职责请调用 reply_duty。",
 			IsError: true,
 		}, nil
 	}
@@ -1222,101 +1064,90 @@ func (t *ignoreMessageTool) Run(_ context.Context, args json.RawMessage, _ *tool
 	return tool.Result{Output: "ignored: " + strings.TrimSpace(in.Reason), Yields: true}, nil
 }
 
-// GuardedReplyTool wraps channel.Sender with OutboundGuard to enforce human-mode silence and non-tech replies.
-type GuardedReplyTool struct {
-	managed        bool
-	qaRecordID     string
-	acceptsTicket  func(*domain.Ticket) bool
-	Store          store.Store
-	Sender         channel.Sender
-	Guard          *channel.OutboundGuard
-	ConvID         string
-	ConvType       channel.ConvType
-	SenderID       string
-	TicketURL      func(*domain.Ticket) string
-	OnSent         func(ticketID string)
-	repliedTickets map[string]bool
-	linkedTicketID string
+type replyDutyTool struct {
+	record func(action, ticketID string)
 }
 
-func (t *GuardedReplyTool) Name() string { return "reply" }
-func (t *GuardedReplyTool) Description() string {
-	return "向当前会话发送非技术视角的回复消息（受 OutboundGuard 保护；群聊传入 ticket_id 时会自动 @ 工单所有相关讨论人及当前提问人）"
+func (*replyDutyTool) Name() string { return "reply_duty" }
+func (*replyDutyTool) Description() string {
+	return "仅用于主动触发的寒暄、测试、纯致谢或询问机器人职责，由系统发送固定说明"
 }
-func (t *GuardedReplyTool) Permission() tool.Permission { return tool.PermIMSend }
-func (t *GuardedReplyTool) Yields() bool                { return true }
-func (t *GuardedReplyTool) Schema() json.RawMessage {
-	return json.RawMessage(`{"type":"object","properties":{"ticket_id":{"type":"string"},"text":{"type":"string"},"mention_ids":{"type":"array","items":{"type":"string"}}},"required":["text"]}`)
+func (*replyDutyTool) Schema() json.RawMessage {
+	return json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`)
+}
+func (*replyDutyTool) Permission() tool.Permission { return tool.PermIMSend }
+func (*replyDutyTool) Yields() bool                { return true }
+func (t *replyDutyTool) Run(_ context.Context, args json.RawMessage, _ *tool.Env) (tool.Result, error) {
+	var in map[string]json.RawMessage
+	if json.Unmarshal(args, &in) != nil || in == nil || len(in) != 0 {
+		return tool.Result{Output: "reply_duty 只接受空对象", IsError: true}, nil
+	}
+	t.record("duty", "")
+	return tool.Result{Output: "duty reply selected"}, nil
 }
 
-func (t *GuardedReplyTool) Run(ctx context.Context, args json.RawMessage, _ *tool.Env) (tool.Result, error) {
-	var in struct {
-		TicketID   string   `json:"ticket_id"`
-		Text       string   `json:"text"`
-		MentionIDs []string `json:"mention_ids"`
+func (o *Orchestrator) replyToAction(ctx context.Context, convID string, inbound channel.InboundMessage, action, ticketID string, explicitTrigger bool, acceptsTicket func(*domain.Ticket) bool) (bool, error) {
+	if action == "duty" {
+		err := o.sendReply(ctx, convID, inbound, nil, defaultDispatcherDutyReply)
+		return err == nil, err
 	}
-	if err := json.Unmarshal(args, &in); err != nil {
-		return tool.Result{Output: err.Error(), IsError: true}, nil
+	if action != "created" && !(explicitTrigger && (action == "appended" || action == "queried" || action == "closed")) {
+		return false, nil
 	}
-	if in.TicketID != "" && t.repliedTickets != nil && t.repliedTickets[in.TicketID] {
-		return tool.Result{Output: "already_replied_for_ticket:" + in.TicketID, Yields: true}, nil
+	if (action == "created" || action == "appended") && inbound.AccountID != "" && store.IMInboundContext(ctx).ID != "" {
+		// These acknowledgements were already queued with the ticket write.
+		return false, nil
 	}
-	if t.linkedTicketID != "" {
-		linked, err := t.Store.GetTicket(ctx, t.linkedTicketID)
-		if err != nil {
-			return tool.Result{Output: "无法核对关联工单状态", IsError: true}, nil
+	tk, err := o.store.GetTicket(ctx, ticketID)
+	if err != nil {
+		return false, err
+	}
+	if !acceptsTicket(tk) {
+		return false, errors.New("reply ticket does not belong to the current conversation")
+	}
+	var text string
+	switch action {
+	case "created":
+		text = fmt.Sprintf("问题已收到，已为您创建工单 %s，正在为您排查处理中。", tk.Number)
+	case "appended":
+		text = fmt.Sprintf("补充信息已收到，已关联至工单 %s。", tk.Number)
+	case "queried", "closed":
+		progress := buildTicketProgress(ctx, o.store, tk)
+		text = formatTicketProgressReply(tk, progress)
+		if errors.Is(o.guard.Check(tk, text, false), channel.ErrTechnicalLeakage) {
+			text = fmt.Sprintf("工单 %s 当前进展：%s。", tk.Number, progress.Summary)
 		}
-		if err := t.Guard.Check(linked, "", false); err != nil {
-			return tool.Result{Output: err.Error(), IsError: true}, nil
-		}
 	}
-	var tk *domain.Ticket
-	if in.TicketID != "" && t.Store != nil {
-		tk, _ = t.Store.GetTicket(ctx, in.TicketID)
-		if t.acceptsTicket != nil && !t.acceptsTicket(tk) {
-			return tool.Result{Output: "工单不属于当前会话", IsError: true}, nil
-		}
+	err = o.sendReply(ctx, convID, inbound, tk, text)
+	if errors.Is(err, channel.ErrHumanModeSilenced) {
+		return false, nil
 	}
-	text := in.Text
-	if tk != nil && t.TicketURL != nil {
-		if url := t.TicketURL(tk); url != "" && !strings.Contains(text, url) {
+	return err == nil, err
+}
+
+func (o *Orchestrator) sendReply(ctx context.Context, convID string, inbound channel.InboundMessage, tk *domain.Ticket, text string) error {
+	if tk != nil && o.TicketURL != nil {
+		if url := o.TicketURL(tk); url != "" && !strings.Contains(text, url) {
 			text = strings.TrimRight(text, "\n") + "\n\n工单链接：" + url
 		}
 	}
-	if err := t.Guard.Check(tk, text, false); err != nil {
-		return tool.Result{Output: err.Error(), IsError: true}, nil
+	if err := o.guard.Check(tk, text, false); err != nil {
+		return err
 	}
-	if t.managed {
-		in.MentionIDs = nil
+	senderID := ""
+	if inbound.MentionsBot {
+		senderID = inbound.SenderID
 	}
-	if tk == nil && t.linkedTicketID != "" {
-		tk, _ = t.Store.GetTicket(ctx, t.linkedTicketID)
+	mentions := mergeReplyMentions(inbound.ConvType, tk, senderID)
+	if sender, ok := o.sender.(channel.TicketSender); ok && inbound.AccountID != "" {
+		_, _, err := sender.SendTicketText(ctx, tk, convID, text, mentions)
+		return err
 	}
-	mentions := mergeReplyMentions(t.ConvType, tk, in.MentionIDs, t.SenderID)
-	var msgID string
-	var queued bool
-	var err error
-	if sender, ok := t.Sender.(channel.TicketSender); ok && t.managed {
-		msgID, queued, err = sender.SendTicketText(ctx, tk, t.ConvID, text, mentions, t.qaRecordID)
-	} else {
-		msgID, err = t.Sender.SendText(ctx, t.ConvID, text, mentions)
-	}
-	if err != nil {
-		return tool.Result{Output: err.Error(), IsError: true}, nil
-	}
-	if in.TicketID != "" && t.repliedTickets != nil {
-		t.repliedTickets[in.TicketID] = true
-	}
-	if t.OnSent != nil {
-		t.OnSent(in.TicketID)
-	}
-	if queued {
-		return tool.Result{Output: "queued:" + msgID, Yields: true}, nil
-	}
-	return tool.Result{Output: "sent:" + msgID, Yields: true}, nil
+	_, err := o.sender.SendText(ctx, convID, text, mentions)
+	return err
 }
 
-func mergeReplyMentions(convType channel.ConvType, tk *domain.Ticket, explicit []string, senderID string) []string {
+func mergeReplyMentions(convType channel.ConvType, tk *domain.Ticket, senderID string) []string {
 	if convType == channel.ConvDirect || (tk != nil && tk.ConversationType == string(channel.ConvDirect)) {
 		return nil
 	}
@@ -1336,9 +1167,6 @@ func mergeReplyMentions(convType channel.ConvType, tk *domain.Ticket, explicit [
 		}
 	}
 	add(senderID)
-	for _, id := range explicit {
-		add(id)
-	}
 	return out
 }
 

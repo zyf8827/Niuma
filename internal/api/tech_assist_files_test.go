@@ -23,8 +23,10 @@ func TestTechAssistFiles_ReadsOldAndUniqueNames(t *testing.T) {
 	assist := filepath.Join(dataDir, "attachments", "tkt_1", "tech_assist")
 	const oldName = "gateway.log"
 	const uniqueName = "file_01ARZ3NDEKTSV4RRFFQ69G5FAV_shot.PNG"
+	const dingTalkName = "dtatt_shot.JFIF"
 	writeAssistFile(t, assist, oldName, "old-log")
 	writeAssistFile(t, assist, uniqueName, "png-bytes")
+	writeAssistFile(t, assist, dingTalkName, "jpeg-bytes")
 
 	list := techAssistGET(t, handler, token, "/api/v1/tickets/tkt_1/tech-assist/files")
 	if list.Code != http.StatusOK {
@@ -46,6 +48,9 @@ func TestTechAssistFiles_ReadsOldAndUniqueNames(t *testing.T) {
 	if got[uniqueName].Preview != "image" || got[uniqueName].Size != int64(len("png-bytes")) {
 		t.Fatalf("unique name entry = %+v", got[uniqueName])
 	}
+	if got[dingTalkName].Preview != "image" {
+		t.Fatalf("JFIF entry = %+v", got[dingTalkName])
+	}
 
 	old := techAssistGET(t, handler, token, techAssistFilePath("tkt_1", oldName))
 	if old.Code != http.StatusOK || old.Body.String() != "old-log" {
@@ -58,6 +63,12 @@ func TestTechAssistFiles_ReadsOldAndUniqueNames(t *testing.T) {
 		t.Fatalf("image status %d body %q", image.Code, image.Body)
 	}
 	assertFileHeaders(t, image, "inline", "image/png", uniqueName)
+
+	jfif := techAssistGET(t, handler, token, techAssistFilePath("tkt_1", dingTalkName))
+	if jfif.Code != http.StatusOK || jfif.Body.String() != "jpeg-bytes" {
+		t.Fatalf("JFIF status %d body %q", jfif.Code, jfif.Body)
+	}
+	assertFileHeaders(t, jfif, "inline", "image/jpeg", dingTalkName)
 
 	empty := techAssistGET(t, handler, token, "/api/v1/tickets/tkt_2/tech-assist/files")
 	if empty.Code != http.StatusOK || strings.TrimSpace(empty.Body.String()) != `{"items":[]}` {

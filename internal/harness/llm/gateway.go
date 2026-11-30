@@ -26,6 +26,7 @@ type Message struct {
 	Content    string     `json:"content,omitempty"`
 	ToolCallID string     `json:"tool_call_id,omitempty"`
 	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
+	Thinking   *Thinking  `json:"thinking,omitempty"`
 }
 
 type ToolCall struct {
@@ -348,15 +349,20 @@ func (g *OpenAICompatGateway) chatWithRetry(ctx context.Context, prof config.Mod
 }
 
 func (g *OpenAICompatGateway) chatSingle(ctx context.Context, prof config.ModelProfile, prov config.ProviderConfig, req ChatRequest) (*ChatResponse, bool, error) {
+	if !prof.ThinkingReplay.Valid() {
+		return nil, false, fmt.Errorf("invalid thinking_replay %q", prof.ThinkingReplay)
+	}
 	payload := make(map[string]any, len(prof.Params)+6)
 	for k, v := range prof.Params {
 		payload[k] = v
 	}
 	payload["model"] = prof.Model
-	payload["messages"] = req.Messages
 	if len(req.Tools) > 0 {
 		payload["tools"] = req.Tools
 	}
+	replay := resolveThinkingReplay(prof, prov)
+	messages, sentThinking := replay.messages(req.Messages, payload["tools"] != nil)
+	payload["messages"] = messages
 	if req.Temperature != nil {
 		payload["temperature"] = *req.Temperature
 	}
@@ -408,10 +414,12 @@ func (g *OpenAICompatGateway) chatSingle(ctx context.Context, prof config.ModelP
 
 	if resp.StatusCode >= 300 {
 		retryable := resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500
-		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		msg := strings.TrimSpace(string(snippet))
-		if msg != "" {
-			return nil, retryable, fmt.Errorf("llm provider %s returned HTTP %d: %s", prof.Provider, resp.StatusCode, msg)
+		// Some providers echo invalid request fields in their error body.
+		if !sentThinking {
+			snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+			if msg := strings.TrimSpace(string(snippet)); msg != "" {
+				return nil, retryable, fmt.Errorf("llm provider %s returned HTTP %d: %s", prof.Provider, resp.StatusCode, msg)
+			}
 		}
 		return nil, retryable, fmt.Errorf("llm provider %s returned HTTP %d", prof.Provider, resp.StatusCode)
 	}
@@ -424,6 +432,7 @@ func (g *OpenAICompatGateway) chatSingle(ctx context.Context, prof config.ModelP
 			}
 			return nil, ctx.Err() == nil, err
 		}
+		replay.retain(&out.Message)
 		return out, false, nil
 	}
 
@@ -434,7 +443,11 @@ func (g *OpenAICompatGateway) chatSingle(ctx context.Context, prof config.ModelP
 		}
 		return nil, ctx.Err() == nil, err
 	}
-	return parseJSONChatResponse(respBytes)
+	out, retryable, err := parseJSONChatResponse(respBytes)
+	if err == nil {
+		replay.retain(&out.Message)
+	}
+	return out, retryable, err
 }
 
 type usagePayload struct {
@@ -466,8 +479,8 @@ func parseJSONChatResponse(respBytes []byte) (*ChatResponse, bool, error) {
 	var parsed struct {
 		Model   string `json:"model"`
 		Choices []struct {
-			Message      Message `json:"message"`
-			FinishReason string  `json:"finish_reason"`
+			Message      chatMessage `json:"message"`
+			FinishReason string      `json:"finish_reason"`
 		} `json:"choices"`
 		Usage usagePayload `json:"usage"`
 	}
@@ -478,7 +491,7 @@ func parseJSONChatResponse(respBytes []byte) (*ChatResponse, bool, error) {
 		return nil, false, fmt.Errorf("llm returned zero choices")
 	}
 	return &ChatResponse{
-		Message:        parsed.Choices[0].Message,
+		Message:        parsed.Choices[0].Message.historyMessage(),
 		FinishReason:   parsed.Choices[0].FinishReason,
 		TokensIn:       parsed.Usage.PromptTokens,
 		CachedTokensIn: parsed.Usage.cachedInputTokens(),
@@ -490,6 +503,9 @@ func parseJSONChatResponse(respBytes []byte) (*ChatResponse, bool, error) {
 func parseSSEChatResponse(r io.Reader, onActivity func()) (*ChatResponse, error) {
 	reader := bufio.NewReader(r)
 	var content strings.Builder
+	var reasoning strings.Builder
+	var sawReasoning bool
+	var encryptedContent string
 	var role string
 	var model string
 	var finishReason string
@@ -520,6 +536,7 @@ func parseSSEChatResponse(r io.Reader, onActivity func()) (*ChatResponse, error)
 					Model   string `json:"model"`
 					Choices []struct {
 						Delta struct {
+							chatThinking
 							Role      string `json:"role"`
 							Content   string `json:"content"`
 							ToolCalls []struct {
@@ -559,6 +576,13 @@ func parseSSEChatResponse(r io.Reader, onActivity func()) (*ChatResponse, error)
 						}
 						if c.Delta.Content != "" {
 							content.WriteString(c.Delta.Content)
+						}
+						if c.Delta.ReasoningContent != nil {
+							sawReasoning = true
+							reasoning.WriteString(*c.Delta.ReasoningContent)
+						}
+						if c.Delta.EncryptedContent != "" {
+							encryptedContent = c.Delta.EncryptedContent
 						}
 						for _, tc := range c.Delta.ToolCalls {
 							acc := toolCalls[tc.Index]
@@ -619,12 +643,14 @@ func parseSSEChatResponse(r io.Reader, onActivity func()) (*ChatResponse, error)
 			})
 		}
 	}
+	message := chatMessage{Role: role, Content: content.String(), ToolCalls: assembled}
+	if sawReasoning {
+		value := reasoning.String()
+		message.ReasoningContent = &value
+	}
+	message.EncryptedContent = encryptedContent
 	return &ChatResponse{
-		Message: Message{
-			Role:      role,
-			Content:   content.String(),
-			ToolCalls: assembled,
-		},
+		Message:        message.historyMessage(),
 		FinishReason:   finishReason,
 		TokensIn:       tokensIn,
 		CachedTokensIn: cachedTokensIn,

@@ -11,12 +11,10 @@ import (
 
 type Target struct {
 	ID           string   `json:"id"`
-	Kind         string   `json:"kind"`
 	Number       string   `json:"number,omitempty"`
 	Summary      string   `json:"summary"`
 	LastResponse string   `json:"last_response,omitempty"`
 	Participants []string `json:"participants"`
-	MessageIDs   []string `json:"message_ids,omitempty"`
 }
 
 type Message struct {

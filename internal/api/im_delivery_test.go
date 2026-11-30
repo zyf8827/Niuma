@@ -160,12 +160,54 @@ func TestIMDispatcher_TextTransport(t *testing.T) {
 	msg := channel.InboundMessage{AccountID: "text-account", ProjectID: p.ID, Channel: "text", ConvType: channel.ConvDirect,
 		ConvPlatformID: "conversation", SenderID: "reporter", PlatformMsgID: "message", Text: "无法登录", SentAt: time.Now().UTC()}
 	sender := &textIMSender{}
-	action, id, err := s.runChannelDispatcher(t.Context(), p, msg, "direct", nil, []channel.InboundMessage{msg}, conversation.Decision{}, false, sender, nil, nil)
+	action, id, err := s.runChannelDispatcher(t.Context(), p, msg, "direct", nil, []channel.InboundMessage{msg}, conversation.Decision{}, false, sender, nil)
 	if action != "created" || err != nil || sender.text == "" {
 		t.Fatalf("dispatch result=%q outbound=%q err=%v", action, sender.text, err)
 	}
 	tk, err := st.GetTicket(t.Context(), id)
 	if err != nil || !msg.ConversationRef().MatchesTicket(tk) {
 		t.Fatalf("ticket=%+v err=%v", tk, err)
+	}
+}
+
+func TestIMInbound_MissingDispatchActionIsRetriedWithoutReply(t *testing.T) {
+	ctx := t.Context()
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"请在设置里扫描激活码。"}}]}`))
+	}))
+	defer model.Close()
+
+	cfg := config.Default()
+	cfg.Storage.DataDir = t.TempDir()
+	cfg.LLM.Providers["test"] = config.ProviderConfig{BaseURL: model.URL, APIKey: "test"}
+	cfg.LLM.ModelProfiles["test"] = config.ModelProfile{Provider: "test", Model: "test"}
+	cfg.LLM.DefaultModelProfile = "test"
+	cfg.LLM.RoleDefaultProfiles["dispatcher"] = "test"
+	st := store.NewMemoryStore()
+	p := &domain.Project{ID: "im-test", Key: "IM", Name: "IM"}
+	if err := st.CreateProject(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	account := domain.IMAccount{Platform: domain.IMDingTalk, ID: "ima", ProjectID: p.ID, Name: "Bot", AppKey: "test", Enabled: true, Mode: "http"}
+	if err := st.SaveIMAccount(ctx, &account); err != nil {
+		t.Fatal(err)
+	}
+	s := NewServer(cfg, st, auth.NewService(st), memory.NewManager(cfg.Storage.DataDir), nil, nil, slog.Default())
+	inbound := channel.InboundMessage{ConvType: channel.ConvDirect, ConvPlatformID: "dm", SenderID: "reporter",
+		PlatformMsgID: "message", Text: "激活码在哪里扫？", SentAt: time.Now().UTC()}
+	if err := s.acceptIMMessage(ctx, account, inbound); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ProcessIMInbound(ctx); err != nil {
+		t.Fatal(err)
+	}
+	next := time.Now().UTC().Add(time.Minute)
+	row, err := st.ClaimIMInbound(ctx, next, next.Add(time.Minute), "test")
+	if err != nil || row.Attempts != 2 || row.Result != "dispatch_failed" || row.ReplyID != "" || row.TicketID != "" {
+		t.Fatalf("retry attempts=%d result=%q ticket=%q reply=%q err=%v", row.Attempts, row.Result, row.TicketID, row.ReplyID, err)
+	}
+	if _, err := st.ClaimIMDelivery(ctx, next, next.Add(time.Minute)); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("unexpected queued reply: %v", err)
 	}
 }
