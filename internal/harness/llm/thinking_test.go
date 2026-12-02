@@ -161,6 +161,23 @@ data: [DONE]
 	}
 }
 
+func TestThinkingReplay_ArkEncryptedContentStaysWithItsModel(t *testing.T) {
+	provider := config.ProviderConfig{BaseURL: "https://ark.cn-beijing.volces.com/api/v3"}
+	profile := config.ModelProfile{Provider: "ark", Model: "doubao-seed-2-1-pro-260915"}
+	replay := resolveThinkingReplay(profile, provider)
+	message := chatMessage{Role: "assistant", chatThinking: chatThinking{EncryptedContent: "ciphertext"}}.historyMessage()
+	replay.retain(&message)
+	history := []Message{message}
+	got, sent := replay.messages(history, true)
+	if !sent || got[0].EncryptedContent != "ciphertext" {
+		t.Fatalf("expected Ark reasoning to be replayed: %+v", got)
+	}
+	profile.Model = "doubao-seed-2-1-lite-260915"
+	if got, sent := resolveThinkingReplay(profile, provider).messages(history, true); sent || got[0].EncryptedContent != "" {
+		t.Fatalf("reasoning was sent to a different model: %+v", got)
+	}
+}
+
 func TestDefaultThinkingParamsMatchProviderAndModel(t *testing.T) {
 	deepseek := defaultThinkingParams(config.ModelProfile{Model: "deepseek-flash"}, config.ProviderConfig{BaseURL: "https://api.deepseek.com/v1"})
 	thinking, _ := deepseek["thinking"].(map[string]any)

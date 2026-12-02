@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"errors"
-	"strings"
 	"time"
 
 	"niuma/internal/agents/curator"
@@ -60,8 +59,9 @@ func (s *Server) curateClosedTicket(ctx context.Context, ticketID, source string
 	llmCfg := s.cfg.LLM
 	s.cfgMu.RUnlock()
 
+	llmCfg.ProjectFallbackProfiles = prj.AgentConfig.Models.RoleFallbackProfiles
 	resolved, err := llm.ResolveModel(domain.AgentRoleCurator, prj.AgentConfig.Models, llmCfg)
-	if err != nil || strings.TrimSpace(llmCfg.Providers[resolved.Profile.Provider].APIKey) == "" {
+	if err != nil || !llm.HasChatModel(llmCfg, resolved.Profile, string(domain.AgentRoleCurator), "") {
 		s.logger.Info("curator skipped: model profile or provider key not configured", "ticket_id", tk.ID)
 		return nil
 	}
@@ -177,8 +177,9 @@ func (s *Server) reflectProjectMemories(ctx context.Context, prj *domain.Project
 	llmCfg := s.cfg.LLM
 	s.cfgMu.RUnlock()
 
+	llmCfg.ProjectFallbackProfiles = prj.AgentConfig.Models.RoleFallbackProfiles
 	resolved, err := llm.ResolveModel(domain.AgentRoleMemoryReflect, prj.AgentConfig.Models, llmCfg)
-	if err != nil || strings.TrimSpace(llmCfg.Providers[resolved.Profile.Provider].APIKey) == "" {
+	if err != nil || !llm.HasChatModel(llmCfg, resolved.Profile, string(domain.AgentRoleMemoryReflect), "") {
 		return
 	}
 	c := curator.New(s.store, s.kb, s.mem, s.llmGateway(llmCfg))

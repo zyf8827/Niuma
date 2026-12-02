@@ -28,6 +28,7 @@ import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Link, Navigate, NavLink, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { api } from '../api/client';
+import { CHAT_SCENARIOS } from '../modelScenarios';
 import { CodeEditor } from '../components/CodeEditor';
 import { MemoryChangeHistory } from '../components/MemoryChangeHistory';
 import { ProjectTicketNotifications } from '../components/ProjectTicketNotifications';
@@ -159,6 +160,7 @@ export function ProjectDetailPage() {
         // Unset slots are omitted by the API (omitempty). '' selects the inherit option instead of a blank box.
         models: {
           default: cfg.models?.default ?? '',
+          role_fallback_profiles: Object.fromEntries(CHAT_SCENARIOS.map(({ key }) => [key, cfg.models?.role_fallback_profiles?.[key] ?? []])),
           dispatcher: cfg.models?.dispatcher ?? '',
           dws_correlation: cfg.models?.dws_correlation ?? '',
           ticket: cfg.models?.ticket ?? '',
@@ -206,7 +208,14 @@ export function ProjectDetailPage() {
       return api.updateAgentConfig(projectId, {
         ...detail?.project.agent_config,
         ...vals,
-        models: { ...savedAgentConfig?.models, ...vals.models },
+        models: {
+          ...savedAgentConfig?.models,
+          ...vals.models,
+          role_fallback_profiles: {
+            ...savedAgentConfig?.models.role_fallback_profiles,
+            ...vals.models?.role_fallback_profiles,
+          },
+        },
         notify_policy: notify,
       });
     },
@@ -272,6 +281,15 @@ export function ProjectDetailPage() {
       })
       .map(([k, v]) => ({ value: k, label: `${k} (${v.provider} / ${v.model})` })),
   ];
+
+  const fallbackOptions = optionsForKind('llm').slice(1);
+  const fallbackField = (key: string, label = '备用模型') => (
+    <Col xs={24} md={12}>
+      <Form.Item name={['models', 'role_fallback_profiles', key]} label={label}>
+        <Select mode="multiple" allowClear options={fallbackOptions} placeholder="继承系统备用档位" />
+      </Form.Item>
+    </Col>
+  );
 
   // Links written before sections became path segments used ?tab=.
   const legacyTab = searchParams.get('tab');
@@ -489,6 +507,10 @@ export function ProjectDetailPage() {
                             <Select options={optionsForKind('llm', false, '继承项目默认')} />
                           </Form.Item>
                         </Col>
+                        {fallbackField('dispatcher')}
+                        {fallbackField('duty_chat', '机器人对话备用模型')}
+                        {fallbackField('ticket_symptom', '工单现象修订备用模型')}
+                        {fallbackField('ticket_public_finding', '工单研判发布备用模型')}
                         <AgentSectionTitle title="调度上下文回溯" hint="主动 @ 机器人或私聊时读取近期消息，默认回看 60 分钟、最多 200 条。" />
                         <Col xs={24} sm={12} md={8}>
                           <Form.Item name={['dispatcher', 'lookback_minutes']} label="回溯时间窗 (分钟)">
@@ -537,11 +559,6 @@ export function ProjectDetailPage() {
                             <InputNumber min={1} max={60} style={{ width: '100%' }} />
                           </Form.Item>
                         </Col>
-                        <Col span={24}>
-                          <Form.Item name={['dispatcher', 'extra_prompt']} label="调度附加提示词">
-                            <CodeEditor minHeight={120} readOnly={!isSuperAdmin} placeholder="补充本项目的受理规范或话术要求..." />
-                          </Form.Item>
-                        </Col>
                       </Row>
                     ),
                   },
@@ -555,6 +572,7 @@ export function ProjectDetailPage() {
                             <Select options={optionsForKind('llm', false, '继承项目默认')} />
                           </Form.Item>
                         </Col>
+                        {fallbackField('dws_correlation')}
                       </Row>
                     ),
                   },
@@ -568,6 +586,7 @@ export function ProjectDetailPage() {
                             <Select options={optionsForKind('llm', false, '继承项目默认')} />
                           </Form.Item>
                         </Col>
+                        {fallbackField('ticket')}
                         <AgentSectionTitle title="附件理解" hint="对话模型原生支持的模态直接发给模型。其余模态可使用对应工具，未指定档位时继承系统设置。" />
                         <Col xs={24} sm={12} md={8}>
                           <Form.Item name={['models', 'vision']} label="视觉理解">
@@ -689,6 +708,8 @@ export function ProjectDetailPage() {
                             <Select options={optionsForKind('llm', false, '继承项目默认')} />
                           </Form.Item>
                         </Col>
+                        {fallbackField('curator')}
+                        {fallbackField('recurring_ticket_review', '重复工单复盘备用模型')}
                         <AgentSectionTitle title="关闭工单后的知识提炼" hint="工单关闭后立即提炼。定时 Cron 还没接入。" />
                         <Col xs={24} sm={12} lg={6}>
                           <Form.Item name={['curator', 'enabled']} label="启用总结" valuePropName="checked">
@@ -718,6 +739,7 @@ export function ProjectDetailPage() {
                             <Select options={optionsForKind('llm', false, '继承项目默认')} />
                           </Form.Item>
                         </Col>
+                        {fallbackField('memory_reflect')}
                         <AgentSectionTitle title="角色记忆" hint="打开后按下面的 Cron 更新调度、工单和总结角色的 Learned 区块。" />
                         <Col xs={24} sm={12} lg={6}>
                           <Form.Item name={['memory', 'auto_reflect_enabled']} label="启用自动记忆反思" valuePropName="checked">
@@ -743,10 +765,11 @@ export function ProjectDetailPage() {
                     children: (
                       <Row gutter={16}>
                         <Col xs={24} md={12}>
-                          <Form.Item name={['models', 'kb_migrator']} label="模型档位" extra="留空时沿用总结 Agent 的档位。">
-                            <Select options={optionsForKind('llm', false, '沿用总结 Agent')} />
+                          <Form.Item name={['models', 'kb_migrator']} label="模型档位" extra="留空时使用系统知识库迁移档位或沿用总结 Agent。">
+                            <Select options={optionsForKind('llm', false, '继承系统设置')} />
                           </Form.Item>
                         </Col>
+                        {fallbackField('kb_migrator')}
                         <AgentSectionTitle
                           title="导入运行预算"
                           hint="上传知识库压缩包时使用。解压体积和文件数在系统设置 → 接入与通知。"

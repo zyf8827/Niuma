@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -74,6 +75,15 @@ func TestResolveModel_KnowledgeMigrationFollowsCuratorUntilOverridden(t *testing
 	res, err = ResolveModel(domain.AgentRoleKBMigrator, domain.ProjectModelConfig{}, sys)
 	if err != nil || res.ProfileName != "strong" || res.Source != "system_default" {
 		t.Fatalf("expected system_default strong, got %+v err=%v", res, err)
+	}
+}
+
+func TestResolveModel_KnowledgeMigrationUsesSystemRoleOverride(t *testing.T) {
+	sys := config.Default().LLM
+	sys.RoleDefaultProfiles["kb_migrator"] = "fast"
+	res, err := ResolveModel(domain.AgentRoleKBMigrator, domain.ProjectModelConfig{Curator: "strong"}, sys)
+	if err != nil || res.ProfileName != "fast" || res.Source != "system_role" {
+		t.Fatalf("expected explicit system migration model, got %+v, %v", res, err)
 	}
 }
 
@@ -315,8 +325,8 @@ func TestGateway_SSEStreamingToolCallsAndIdleTimeout(t *testing.T) {
 	if !errors.Is(err, ErrStreamIdleTimeout) {
 		t.Fatalf("expected ErrStreamIdleTimeout, got %v", err)
 	}
-	if attempts != 1 {
-		t.Fatalf("expected idle timeout not to retry same profile, got %d attempts", attempts)
+	if attempts != 3 {
+		t.Fatalf("expected idle timeout to honor the retry budget, got %d attempts", attempts)
 	}
 }
 
@@ -363,5 +373,73 @@ func TestGateway_ParsesCachedTokensFromJSONAndSSE(t *testing.T) {
 	}
 	if resp2.TokensIn != 2000 || resp2.CachedTokensIn != 1600 || resp2.TokensOut != 80 {
 		t.Fatalf("unexpected DeepSeek cached usage: %+v", resp2)
+	}
+}
+
+func TestGateway_ScenarioFallbackDistinguishesQuotaFromRateLimit(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Model string }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+		}
+		switch req.Model {
+		case "primary":
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"error":{"code":"1308","message":"quota exhausted"}}`))
+		case "limited":
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"error":{"code":1302,"message":"rate limited"}}`))
+		default:
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`))
+		}
+	}))
+	defer srv.Close()
+
+	gateway := NewGateway(config.LLMConfig{
+		Providers: map[string]config.ProviderConfig{"test": {BaseURL: srv.URL}},
+		ModelProfiles: map[string]config.ModelProfile{
+			"primary": {Provider: "test", Model: "primary", Fallback: []string{"unused"}},
+			"limited": {Provider: "test", Model: "limited"},
+			"ready":   {Provider: "test", Model: "ready"},
+		},
+		RoleFallbackProfiles: map[string][]string{"scenario": {"limited", "ready"}},
+	}, nil)
+	gateway.SetRetryAttempts(2)
+	var attempted []string
+	gateway.SetChatDiagnostics(func() func(ChatDetail) {
+		return func(detail ChatDetail) { attempted = append(attempted, detail.Model) }
+	})
+	response, err := gateway.Chat(t.Context(), ChatRequest{ProfileName: "primary", Scenario: "scenario"})
+	if err != nil || response.Model != "ready" ||
+		!slices.Equal(attempted, []string{"primary", "limited", "limited", "ready"}) {
+		t.Fatalf("unexpected fallback sequence %v, response %+v, error %v", attempted, response, err)
+	}
+}
+
+func TestGateway_ProjectAndGlobalFallbackPrecedence(t *testing.T) {
+	primary := config.ModelProfile{Provider: "test", Model: "primary", Fallback: []string{"legacy"}}
+	gateway := NewGateway(config.LLMConfig{
+		ModelProfiles: map[string]config.ModelProfile{
+			"project": {Provider: "test", Model: "project"},
+			"scene":   {Provider: "test", Model: "scene"},
+			"common":  {Provider: "test", Model: "common"},
+			"legacy":  {Provider: "test", Model: "legacy"},
+		},
+		ProjectFallbackProfiles: map[string][]string{"dispatcher": {"project"}},
+		RoleFallbackProfiles:    map[string][]string{"duty_chat": {"scene"}},
+		DefaultFallbackProfiles: []string{"common"},
+	}, nil)
+	got := gateway.candidates(primary, "dispatcher", "duty_chat")
+	if len(got) != 2 || got[1].Model != "project" {
+		t.Fatalf("expected project override, got %v", got)
+	}
+	got = gateway.candidates(primary, "ticket", "")
+	if len(got) != 2 || got[1].Model != "common" {
+		t.Fatalf("expected global common fallback, got %v", got)
+	}
+	gateway.cfg.ProjectFallbackProfiles = nil
+	got = gateway.candidates(primary, "dispatcher", "duty_chat")
+	if len(got) != 2 || got[1].Model != "scene" {
+		t.Fatalf("expected inherited system scene fallback, got %v", got)
 	}
 }

@@ -65,9 +65,6 @@ func BuildSystemPrompt(prj *domain.Project, mem *memory.Manager) string {
 			}
 		}
 	}
-	if prj != nil && prj.AgentConfig.Dispatcher.ExtraPrompt != "" {
-		b.WriteString("## 项目调度附加指令\n" + prj.AgentConfig.Dispatcher.ExtraPrompt + "\n")
-	}
 	return strings.TrimRight(b.String(), "\n")
 }
 

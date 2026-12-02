@@ -157,3 +157,19 @@ func TestLDAPSettings_InvalidPersistedSectionIsRejected(t *testing.T) {
 		t.Fatalf("LDAP = %+v, retention = %+v; want startup LDAP and the persisted retention", cfg.LDAP, cfg.Retention)
 	}
 }
+
+func TestLDAPSettings_TestRequiresPasswordForChangedAddress(t *testing.T) {
+	server, _ := newLDAPTestServer(t)
+	server.cfg.LDAP = config.LDAPConfig{
+		URL: "ldaps://old.example.test", BindDN: "cn=bind", BindPassword: "saved-secret",
+	}
+	w := httptest.NewRecorder()
+	server.handleTestLDAP(w, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(
+		`{"url":"ldaps://new.example.test","base_dn":"ou=people","bind_dn":"cn=bind"}`)))
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "绑定密码") {
+		t.Fatalf("status = %d: %s", w.Code, w.Body.String())
+	}
+	if server.cfg.LDAP.URL != "ldaps://old.example.test" {
+		t.Fatal("test modified saved settings")
+	}
+}

@@ -2,9 +2,14 @@ package auth
 
 import (
 	"errors"
+	"net"
 	"os"
 	"strings"
 	"testing"
+	"time"
+
+	ber "github.com/go-asn1-ber/asn1-ber"
+	"github.com/go-ldap/ldap/v3"
 
 	"niuma/internal/config"
 	"niuma/internal/domain"
@@ -54,4 +59,47 @@ func TestLDAPLogin_ProtectsSameNameLocalAccount(t *testing.T) {
 	if err != nil || local.ID != admin.ID || local.Role != domain.RoleSuperAdmin {
 		t.Fatalf("local authentication changed: %v", err)
 	}
+}
+
+func TestLDAP_TransportUsesPlaintextOnlyWhenEnabled(t *testing.T) {
+	check := func(t *testing.T, plaintext bool, want ber.Tag) {
+		t.Helper()
+		listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer listener.Close()
+		if err := listener.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+
+		done := make(chan error, 1)
+		go func() {
+			done <- TestLDAP(t.Context(), config.LDAPConfig{
+				URL: "ldap://" + listener.Addr().String(), AllowPlaintext: plaintext,
+				BindDN: "cn=service", BindPassword: "fake-test-password",
+			})
+		}()
+		conn, err := listener.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if err := conn.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		packet, err := ber.ReadPacket(conn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(packet.Children) < 2 || packet.Children[1].Tag != want {
+			t.Fatalf("unexpected LDAP request, want application tag %d", want)
+		}
+		conn.Close()
+		if err := <-done; !errors.Is(err, ErrLDAPUnavailable) {
+			t.Fatalf("unexpected error after server disconnect: %v", err)
+		}
+	}
+	t.Run("default starts TLS", func(t *testing.T) { check(t, false, ldap.ApplicationExtendedRequest) })
+	t.Run("explicit plaintext binds directly", func(t *testing.T) { check(t, true, ldap.ApplicationBindRequest) })
 }

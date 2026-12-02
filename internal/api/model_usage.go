@@ -20,9 +20,10 @@ func (s *Server) llmGateway(cfg config.LLMConfig) *llm.OpenAICompatGateway {
 	gw := llm.NewGateway(cfg, nil)
 	gw.SetHTTPTimeout(s.llmHTTPTimeout())
 	s.cfgMu.RLock()
-	retryMax := s.cfg.Harness.LLMRetryMax
+	harness := s.cfg.Harness
 	s.cfgMu.RUnlock()
-	gw.SetRetryAttempts(retryMax)
+	gw.SetRetryAttempts(harness.LLMRetryMax)
+	gw.SetSimulatePi(harness.SimulatePi)
 	gw.SetUsageRecorder(s)
 	gw.SetChatDiagnostics(s.llmDetailRecorder)
 	return gw

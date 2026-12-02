@@ -173,6 +173,16 @@ func (m *MemoryStore) DeleteUser(_ context.Context, id string) error {
 	return nil
 }
 
+func cloneProject(p *domain.Project) *domain.Project {
+	cp := *p
+	fallbacks := maps.Clone(p.AgentConfig.Models.RoleFallbackProfiles)
+	for role, names := range fallbacks {
+		fallbacks[role] = slices.Clone(names)
+	}
+	cp.AgentConfig.Models.RoleFallbackProfiles = fallbacks
+	return &cp
+}
+
 func (m *MemoryStore) CreateProject(_ context.Context, p *domain.Project) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -181,8 +191,8 @@ func (m *MemoryStore) CreateProject(_ context.Context, p *domain.Project) error 
 		return ErrConflict
 	}
 	m.projectKeys[key] = struct{}{}
-	cp := *p
-	m.projects[p.ID] = &cp
+	cp := cloneProject(p)
+	m.projects[p.ID] = cp
 	return nil
 }
 
@@ -193,8 +203,8 @@ func (m *MemoryStore) GetProject(_ context.Context, id string) (*domain.Project,
 	if !ok {
 		return nil, ErrNotFound
 	}
-	cp := *p
-	return &cp, nil
+	cp := cloneProject(p)
+	return cp, nil
 }
 
 func (m *MemoryStore) ListProjects(_ context.Context) ([]*domain.Project, error) {
@@ -202,8 +212,8 @@ func (m *MemoryStore) ListProjects(_ context.Context) ([]*domain.Project, error)
 	defer m.mu.RUnlock()
 	out := make([]*domain.Project, 0, len(m.projects))
 	for _, p := range m.projects {
-		cp := *p
-		out = append(out, &cp)
+		cp := cloneProject(p)
+		out = append(out, cp)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
 	return out, nil
@@ -215,9 +225,9 @@ func (m *MemoryStore) UpdateProject(_ context.Context, p *domain.Project) error 
 	if _, ok := m.projects[p.ID]; !ok {
 		return ErrNotFound
 	}
-	cp := *p
+	cp := cloneProject(p)
 	cp.Name = m.projects[p.ID].Name
-	m.projects[p.ID] = &cp
+	m.projects[p.ID] = cp
 	return nil
 }
 

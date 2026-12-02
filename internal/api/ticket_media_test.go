@@ -11,17 +11,20 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"niuma/internal/config"
 	"niuma/internal/domain"
 	"niuma/internal/harness/llm"
 	"niuma/internal/store"
+	ticketstate "niuma/internal/ticket"
 )
 
 func TestTicketWorker_UsesEachModelsNativeMediaAndFallbackTools(t *testing.T) {
 	ctx := t.Context()
 	st := store.NewMemoryStore()
 	project := &domain.Project{ID: "p1", Key: "TEST", Name: "Test"}
+	project.AgentConfig.Models.RoleFallbackProfiles = map[string][]string{"ticket": {"audio", "text"}}
 	if err := st.CreateProject(ctx, project); err != nil {
 		t.Fatal(err)
 	}
@@ -133,11 +136,12 @@ func TestTicketWorker_UsesEachModelsNativeMediaAndFallbackTools(t *testing.T) {
 	cfg.LLM.DefaultModelProfile = "vision"
 	cfg.LLM.ModelProfiles["vision"] = config.ModelProfile{
 		Provider: "test", Model: "vision", InputModalities: []config.InputModality{config.InputImage, config.InputVideo},
-		Fallback: []string{"audio", "test/text"},
 	}
 	cfg.LLM.ModelProfiles["audio"] = config.ModelProfile{
 		Provider: "test", Model: "audio", InputModalities: []config.InputModality{config.InputAudio},
 	}
+	cfg.LLM.DefaultFallbackProfiles = []string{"audio"}
+	cfg.LLM.ModelProfiles["text"] = config.ModelProfile{Provider: "test", Model: "text"}
 	cfg.LLM.ModelProfiles["speech"] = config.ModelProfile{Kind: config.ModelKindASR, Provider: "test", Model: "speech"}
 	cfg.LLM.RoleDefaultProfiles["asr"] = "speech"
 	s := NewServer(cfg, st, nil, nil, nil, nil, slog.Default())
@@ -146,8 +150,26 @@ func TestTicketWorker_UsesEachModelsNativeMediaAndFallbackTools(t *testing.T) {
 	}
 	updated, err := st.GetTicket(ctx, ticket.ID)
 	modelsMu.Lock()
+	firstRun := strings.Join(models, ",")
+	modelsMu.Unlock()
+	if err != nil || updated.Status != domain.TicketStatusWaitingInfo || firstRun != "vision,audio,text,text" {
+		t.Fatalf("expected fallback to stay active through the first run, got ticket %+v, models %s, error %v", updated, firstRun, err)
+	}
+
+	if err := ticketstate.Transition(updated, domain.TicketStatusInvestigating, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	supplement := newTicketEvent(updated.ID, "supplement_received", "human:test", map[string]string{"content": "补充现场信息"})
+	supplement.AgentTrigger = "ticket.message_appended"
+	if err := st.UpdateTicket(ctx, updated, supplement); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ProcessTicketAgentEvent(ctx); err != nil {
+		t.Fatal(err)
+	}
+	modelsMu.Lock()
 	defer modelsMu.Unlock()
-	if err != nil || updated.Status != domain.TicketStatusWaitingInfo || strings.Join(models, ",") != "vision,audio,text,vision,audio,text" {
-		t.Fatalf("expected completed run and model fallback sequence, got ticket %+v, models %v, error %v", updated, models, err)
+	if got := strings.Join(models, ","); got != firstRun+",vision,audio,text" {
+		t.Fatalf("expected a new wake to retry the primary, got %s", got)
 	}
 }

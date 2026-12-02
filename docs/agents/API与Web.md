@@ -12,7 +12,7 @@
 ## 2. 鉴权与会话（`internal/auth`）
 
 - `POST /auth/login` 支持内部账号（bcrypt）以及启用后的 LDAP 账号。两种登录共享会话机制。会话令牌存 Store（`auth_sessions` 表），TTL 7 天：重启后仍有效。
-- LDAP 先使用服务账号在 Base DN 下搜索单一匹配，再使用用户凭证绑定。采用 LDAPS 或 StartTLS 并校验服务端证书。LDAP 首次登录建普通账号，与同名内部账号分别存储。
+- LDAP 先使用服务账号在 Base DN 下搜索单一匹配，再使用用户凭证绑定。默认采用 LDAPS 或 StartTLS 并校验服务端证书。管理员可为 `ldap://` 显式开启明文连接。LDAP 首次登录建普通账号，与同名内部账号分别存储。
 - Cookie 名 `niuma_session`，带 `HttpOnly`、`SameSite=Lax`、`Path=/`。
 - 已登录账号可访问所有项目、处理工单与编辑知识库。管理员可创建项目和内部账号、修改后台与 Project 配置，以及管理角色记忆。历史项目管理员、研发和只读角色均获得普通账号的权限。已有成员数据保留，当前授权不读取成员记录。
 - handler 里用 `auth.CurrentUser(r.Context())` 取当前用户；事件里的 actor 记为 `human:<用户名>`。
@@ -25,7 +25,7 @@
 | 方法与路径 | 说明 |
 | --- | --- |
 | `GET /healthz` | 存活检查，不需要登录 |
-| `GET /auth/login-options` | 无需登录，只返回 LDAP 可用标志和演示账号提示标志 |
+| `GET /auth/login-options` | 无需登录，只返回 LDAP 可用标志和演示账号提示标志。LDAP 启用时，登录页将其放在首位并默认选中 |
 | `GET /public/tickets/{id}/{signature}` | 凭签名链接免登录读取单张工单。返回编号、标题、状态、优先级、受理及更新时间，以及已保存的人工结论（优先）或对外处理建议，以及修复版本、待补充问题和最新已发送人工回复。另返回原始现象、通过公开文本检查的标准化现象（`problem_phenomenon`）、问题图片 URL（`symptom_images`）、最新问题研判与公开排查经过，事件仅含固定投影字段。持有链接的访问者可见 `source` 的平台、会话类型、Bot 显示名以及有记录时的单聊提问人或群聊显示名 |
 | `GET /public/tickets/{id}/{signature}/symptom-images/{name}` | 凭同一工单签名免登录预览建单时从钉钉收取的问题图片。只读取单独保存的问题图片 |
 | `POST /auth/login`、`POST /auth/logout` | 登录、登出。登录可传 `source=local\|ldap`，默认 `local` |
@@ -43,7 +43,7 @@
 | `PATCH /projects/{id}` | 仅超管。用 `{name}` 修改项目显示名称，项目代号与链接保持原样 |
 | `DELETE /projects/{id}` | 仅超管。请求体 `{confirmation}` 必须与当前「项目代号/项目名称」完全一致，不符返回 `409`。删除项目、工单、IM 记录、运行记录与配置。磁盘上的知识库、记忆文件和历史模型用量保留，项目代号不可复用 |
 | `PUT /projects/{id}/profile` | 更新项目档案 `profile_md` |
-| `PUT /projects/{id}/agent-config` | **整体替换** `agent_config`；模型字段（含 `models.kb_migrator`）必须是系统已定义且类型匹配的档位名或留空，`memory.reflect_cron` 必须是合法的五段式 Cron（可带 `TZ=` 前缀，留空按 `0 3 * * *`），否则 400。通知 Webhook、外部源 `dsn` / `headers` 只写不回显，省略原字段时保留已有值。工单通知使用 `notify_policy.ticket_event_emails`（逗号分隔）、`ticket_event_webhook_url`、`ticket_event_sign_secret`、`ticket_event_keyword`。Webhook 和加签密钥的配置状态通过 `has_ticket_event_webhook` 和 `has_ticket_event_sign_secret` 返回，传空字符串清除对应值 |
+| `PUT /projects/{id}/agent-config` | **整体替换** `agent_config`；模型字段（含 `models.kb_migrator` 和 `models.role_fallback_profiles`）必须是系统已定义且类型匹配的档位名或留空，`memory.reflect_cron` 必须是合法的五段式 Cron（可带 `TZ=` 前缀，留空按 `0 3 * * *`），否则 400。通知 Webhook、外部源 `dsn` / `headers` 只写不回显，省略原字段时保留已有值。工单通知使用 `notify_policy.ticket_event_emails`（逗号分隔）、`ticket_event_webhook_url`、`ticket_event_sign_secret`、`ticket_event_keyword`。Webhook 和加签密钥的配置状态通过 `has_ticket_event_webhook` 和 `has_ticket_event_sign_secret` 返回，传空字符串清除对应值 |
 | `POST /projects/{id}/external-sources/test` | 仅超管。测试项目外部知识源（MCP / 只读 SQL / 钉钉文档）连通性，返回 `ok` 与耗时 |
 | `GET /projects/{id}/repos` | 已登录可读。列出项目配置的代码仓库（含 `has_secret`、`last_synced_at` 与脱敏后的 `last_sync_error`，不含 `secret`） |
 | `POST /projects/{id}/repos`、`PUT`、`DELETE /projects/{id}/repos/{repo_id}` | 仅管理员。新增、更新、删除项目代码仓库；更新时 `secret` 留空保留原值，传 `clear_secret=true` 清除 |
@@ -89,6 +89,7 @@
 | `GET /agent-runs/{id}/events` | 运行事件 |
 | `GET /agent-runs/{id}/stream` | SSE，回放已落库事件并订阅实时事件。知识库迁移与工单 Agent 都发布实时事件 |
 | `GET`、`PUT /system/ldap` | 管理员读取或应用 LDAP 设置。绑定密码仅可写，响应只返回是否已设置。保存即时生效并写入 `system_config.yaml`，重启后优先于启动 YAML 和 `NIUMA_LDAP_BIND_PASSWORD`；要回到启动配置就删掉文件里的 `ldap` 段 |
+| `POST /system/ldap/test` | 超级管理员用当前表单值测试 LDAP 连接、服务账号绑定和搜索 Base DN，无需保存或启用 LDAP |
 | `GET`、`PUT /system/config`、`POST /system/config/reset` | 读写、重置系统配置；保存后写入 `system_config.yaml`，见 §4 |
 | `POST /system/models/test` | 仅超管。测试指定供应商与模型档位（含自定义 `params`）的连通性，返回耗时与结果 |
 | `GET`、`PUT /system/defaults` | 模型默认档位与沙箱镜像的简版读写 |
@@ -103,6 +104,7 @@
 ## 4. 配置接口的语义
 
 - `PUT /system/config` 里 `sandbox / channel / harness / notify / retention` 是**整段替换**；`llm` 是逐字段合并，provider 的 `api_key` 可写但不回显（留空保留原值，响应通过 `has_api_key` 表示是否已配置）。调用方必须回传完整段落。 `channel.dingtalk_poll_interval_sec` 为所有项目共用的 dws 拉取间隔，范围 10–300 秒，默认 30 秒。`server` 只接受 `public_base_url`：空字符串清空，省略该段则保留原值。地址须是 `http` 或 `https` 根地址，不能带账号、路径、参数或锚点，末尾斜杠会被去掉。管理台在「系统设置 → 基础设置」编辑。该地址用于独立 IM 账号回调、机器人消息和结论卡片中的工单链接，以及邮件和群通知里的处理链接。响应另有 `default_public_base_url`：配置为空时链接使用这个本机地址（`http://127.0.0.1` 加监听端口）。正式部署必须填写外部地址。
+- 系统设置的「模型配置」顶部管理供应商，每个预设可建立多条连接。列表展示连接名称、供应商预设、标识、端点和凭证状态，编辑弹窗维护端点和凭证。连接通过独立标识供模型档位引用。页面提供供应商和常用模型预设，也接受自定义模型 ID 和 OpenAI 兼容 Base URL。系统「模型配置 → Agent 模型」按 Agent 并排显示主模型和备用模型。场景备用配置由 `llm.role_fallback_profiles` 保存有序的系统档位引用，`llm.default_fallback_profiles` 保存未配置场景或角色时使用的通用备用档位。项目在「Agent 设置」的对应 Agent 标签页通过 `agent_config.models.role_fallback_profiles` 覆盖系统档位，清空后继承系统配置。模型档位编辑器维护该档位的 `fallback`。全局最大尝试次数在「执行与运行」设置。Coding / Token Plan 使用各自的套餐端点和凭证，按供应商的许可场景使用。
 - `api_key`、`session_secret`、SMTP 密码与 LDAP 绑定密码永远不出现在响应里（`json:"-"`），`api_key_env` 可见。超级管理员可写入 `notify.smtp_password` 更新 SMTP 密码，省略时保留，空字符串清除。响应以 `notify.has_smtp_password` 表示配置状态。响应里的 `server` 只有 `public_base_url`。
 - `reset` 把 `server`、`database`、`storage` 之外的段落恢复为 `config.Default()`（默认仅预置对话大模型，其余多模态与向量能力默认留空）。`public_base_url` 属于 `server`，恢复默认时保留。
 - Embedding 允许在系统设置中修改或清空；若发生变更，接口返回 `embedding_changed: true` 与 `warnings` 提醒重建向量索引。
@@ -134,6 +136,8 @@ web/src/
 ```
 
 路由：`/`、`/projects`、`/tickets/:id`、`/system`（`/agents`、`/tickets`、`/knowledge` 重定向至 `/projects`），以及项目分区 `/projects/:projectId/{section}`。对象分区是 `tickets`（工单）、`runtime`（运行状态）、`knowledge`（知识库）、`repos`（代码仓库）；配置分区在 `settings/` 下，有 `im`、`profile`、`agents`、`memory`。`/projects/:projectId` 跳转到 `tickets`，旧的 `?tab=<分区键>` 链接跳转到对应路径，分区键不变。分区与路径的对应关系只在 `layouts/projectSections.ts` 定义，作用域栏、命令面板和页面都从那里取。一次只看当前项目。
+
+工单时间线的知识沉淀记录会链接到项目知识库的具体条目，知识库通过 `doc` 查询参数定位文件。历史事件以保存的路径显示入口。
 
 约定：
 

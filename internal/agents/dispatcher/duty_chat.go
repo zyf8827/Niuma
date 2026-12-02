@@ -35,6 +35,7 @@ func (o *Orchestrator) dutyReply(ctx context.Context, profile string, project *d
 	}
 	response, err := o.provider.Chat(ctx, llm.ChatRequest{
 		ProfileName:     profile,
+		Scenario:        "duty_chat",
 		DisableThinking: true,
 		Messages: []llm.Message{
 			{Role: "system", Content: system},

@@ -214,6 +214,7 @@ func (s *Server) Router() http.Handler {
 			// System defaults, full config & sandbox check
 			r.With(requireSuperAdmin).Get("/system/ldap", s.handleGetLDAP)
 			r.With(requireSuperAdmin).Put("/system/ldap", s.handleUpdateLDAP)
+			r.With(requireSuperAdmin).Post("/system/ldap/test", s.handleTestLDAP)
 			r.Get("/system/defaults", s.handleGetSystemDefaults)
 			r.With(requireSuperAdmin).Put("/system/defaults", s.handleUpdateSystemDefaults)
 			r.Get("/system/config", s.handleGetSystemConfig)
@@ -558,6 +559,16 @@ func (s *Server) handleUpdateAgentConfig(w http.ResponseWriter, r *http.Request)
 			}
 		}
 	}
+	for role, names := range cfg.Models.RoleFallbackProfiles {
+		if len(names) == 0 {
+			delete(cfg.Models.RoleFallbackProfiles, role)
+			continue
+		}
+		if err := validateFallbackProfiles(validProfiles, "场景 "+role, names); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
 	p.AgentConfig = cfg
 	p.UpdatedAt = time.Now().UTC()
 	if err := s.store.UpdateProject(r.Context(), p); err != nil {
@@ -691,12 +702,13 @@ func (s *Server) handleTriggerMemoryReflect(w http.ResponseWriter, r *http.Reque
 	s.cfgMu.RLock()
 	llmCfg := s.cfg.LLM
 	s.cfgMu.RUnlock()
+	llmCfg.ProjectFallbackProfiles = p.AgentConfig.Models.RoleFallbackProfiles
 	resolved, err := llm.ResolveModel(domain.AgentRoleMemoryReflect, p.AgentConfig.Models, llmCfg)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "请先配置可用的记忆反思模型")
 		return
 	}
-	if strings.TrimSpace(llmCfg.Providers[resolved.Profile.Provider].APIKey) == "" {
+	if !llm.HasChatModel(llmCfg, resolved.Profile, string(domain.AgentRoleMemoryReflect), "") {
 		writeErr(w, http.StatusBadRequest, "请先配置记忆反思模型的供应商凭证")
 		return
 	}
@@ -1247,6 +1259,7 @@ func (s *Server) handleStreamAgentEvents(w http.ResponseWriter, r *http.Request)
 const embeddingChangedWarning = "全局向量嵌入模型已修改，已有向量索引将失效并需要重新构建"
 
 type providerUpdateInput struct {
+	Preset    string `json:"preset,omitempty"`
 	Name      string `json:"name,omitempty"`
 	BaseURL   string `json:"base_url"`
 	APIKeyEnv string `json:"api_key_env,omitempty"`
@@ -1254,10 +1267,12 @@ type providerUpdateInput struct {
 }
 
 type llmConfigUpdateInput struct {
-	DefaultModelProfile string                         `json:"default_model_profile"`
-	RoleDefaultProfiles map[string]string              `json:"role_default_profiles"`
-	Providers           map[string]providerUpdateInput `json:"providers"`
-	ModelProfiles       map[string]config.ModelProfile `json:"model_profiles"`
+	DefaultFallbackProfiles []string                       `json:"default_fallback_profiles"`
+	RoleFallbackProfiles    map[string][]string            `json:"role_fallback_profiles"`
+	DefaultModelProfile     string                         `json:"default_model_profile"`
+	RoleDefaultProfiles     map[string]string              `json:"role_default_profiles"`
+	Providers               map[string]providerUpdateInput `json:"providers"`
+	ModelProfiles           map[string]config.ModelProfile `json:"model_profiles"`
 }
 
 func sameEmbedding(current, updated config.LLMConfig) bool {
@@ -1277,7 +1292,24 @@ func sameEmbedding(current, updated config.LLMConfig) bool {
 		current.Providers[before.Provider].BaseURL == updated.Providers[after.Provider].BaseURL
 }
 
+func validateFallbackProfiles(profiles map[string]config.ModelProfile, label string, names []string) error {
+	for _, name := range names {
+		if prof, ok := profiles[name]; !ok || prof.EffectiveKind() != config.ModelKindLLM {
+			return fmt.Errorf("%s的备用对话模型档位不存在或类型不匹配: %s", label, name)
+		}
+	}
+	return nil
+}
+
 func validateLLMConfig(cfg config.LLMConfig) error {
+	if err := validateFallbackProfiles(cfg.ModelProfiles, "全局", cfg.DefaultFallbackProfiles); err != nil {
+		return err
+	}
+	for role, names := range cfg.RoleFallbackProfiles {
+		if err := validateFallbackProfiles(cfg.ModelProfiles, "场景 "+role, names); err != nil {
+			return err
+		}
+	}
 	for name, prof := range cfg.ModelProfiles {
 		if !config.ValidModelKind(prof.Kind) {
 			return fmt.Errorf("模型档位 %s 的类型无效: %s", name, prof.Kind)
@@ -1431,6 +1463,12 @@ func (s *Server) handleUpdateSystemConfig(w http.ResponseWriter, r *http.Request
 		if body.LLM.RoleDefaultProfiles != nil {
 			updated.RoleDefaultProfiles = body.LLM.RoleDefaultProfiles
 		}
+		if body.LLM.DefaultFallbackProfiles != nil {
+			updated.DefaultFallbackProfiles = body.LLM.DefaultFallbackProfiles
+		}
+		if body.LLM.RoleFallbackProfiles != nil {
+			updated.RoleFallbackProfiles = body.LLM.RoleFallbackProfiles
+		}
 		if body.LLM.Providers != nil {
 			providers := make(map[string]config.ProviderConfig, len(body.LLM.Providers))
 			for k, p := range body.LLM.Providers {
@@ -1444,6 +1482,7 @@ func (s *Server) handleUpdateSystemConfig(w http.ResponseWriter, r *http.Request
 					apiKey = os.Getenv(strings.TrimSpace(p.APIKeyEnv))
 				}
 				providers[k] = config.ProviderConfig{
+					Preset:    strings.TrimSpace(p.Preset),
 					Name:      strings.TrimSpace(p.Name),
 					BaseURL:   strings.TrimSpace(p.BaseURL),
 					APIKeyEnv: strings.TrimSpace(p.APIKeyEnv),
@@ -1716,19 +1755,14 @@ func (s *Server) handleKBImport(w http.ResponseWriter, r *http.Request) {
 	harness := s.cfg.Harness
 	s.cfgMu.RUnlock()
 
+	llmCfg.ProjectFallbackProfiles = p.AgentConfig.Models.RoleFallbackProfiles
 	resolved, err := llm.ResolveModel(domain.AgentRoleKBMigrator, p.AgentConfig.Models, llmCfg)
 	if err != nil {
 		_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, 4<<20))
 		writeErr(w, http.StatusBadRequest, "未解析到可用的迁移模型，请先在系统设置配置模型档位: "+err.Error())
 		return
 	}
-	prov, ok := llmCfg.Providers[resolved.Profile.Provider]
-	if !ok {
-		_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, 4<<20))
-		writeErr(w, http.StatusBadRequest, "模型供应商 "+resolved.Profile.Provider+" 未在系统设置中定义")
-		return
-	}
-	if strings.TrimSpace(prov.APIKey) == "" {
+	if !llm.HasChatModel(llmCfg, resolved.Profile, string(domain.AgentRoleKBMigrator), "") {
 		_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, 4<<20))
 		writeErr(w, http.StatusBadRequest, "模型供应商 "+resolved.Profile.Provider+" 未配置 API Key，请先在系统设置中配置凭证后再执行知识库迁移")
 		return

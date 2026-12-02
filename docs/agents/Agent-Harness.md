@@ -145,13 +145,18 @@ type Tool interface {
 | `TranscribeAudio` | `POST /audio/transcriptions` | multipart 上传，请求 `verbose_json` |
 | `OCRImage` | `POST /chat/completions` | 带 `image_url` 的视觉识别 |
 
-- `Chat` 默认开启 `stream: true`（含 `stream_options.include_usage`），兼容非流式 JSON 响应。超时采用**流式空闲超时**（默认 120 秒，可通过系统配置调整）：只要持续收到字节就重置计时，避免长输出被误杀；一旦空闲超时返回 `ErrStreamIdleTimeout` 且不在同档位盲目重试（直接尝试 `Fallback` 或报错）。对 429 / 5xx 及连接错误指数退避最多重试 2 次，主档位失败后按 `ModelProfile.Fallback` 顺序降级。调用方用 `WithCallAttr` 带上项目、运行和角色后，成功的那一次写入 `llm_calls`（含降级后的实际模型）。没有限流，也不算金额。向量、语音转写和 OCR 不记用量。连通性测试不带归属，因此不记。
+- `Chat` 默认开启流式输出和用量回传，也兼容普通 JSON。网络错误、空闲超时、响应中断、临时 429 和 5xx 按 `harness.llm_retry_max` 指数退避，默认共尝试 3 次（含首次）。余额或周期额度耗尽、鉴权失败等需要外部变更的错误直接尝试下一档。父上下文结束即停止调用；有备用档位时可缩短单次空闲等待，为后续档位预留时间。成功调用记录实际模型用量，向量、语音转写、OCR 和连通性测试不记对话用量。
+- 备用档位按项目场景、项目角色、系统场景、系统角色、全局通用备用档位、主档位的 `fallback` 依次查找，采用第一组可用档位。项目留空时继承全局配置。一个运行内切换至备用档位后，后续调用（含上下文压缩、并入本轮的补充材料和工单超时交接）从该备用档位继续，失败时可使用列表中的下一档，下一次唤醒重新尝试主档位。档位保留各自的参数、输入模态和供应商凭证。
+- 百炼按 `Arrearage` 和额度提示区分欠费与临时限流。方舟区分欠费 `403 AccountOverdueError` 与请求频率或突发流量触发的 429。DeepSeek 用 402 表示余额不足，用 429 和 503 表示限流与过载。 [百炼错误码](https://www.alibabacloud.com/help/en/model-studio/error-code) · [方舟错误码](https://docs.volcengine.com/docs/ark/error-codes?lang=zh) · [DeepSeek 错误码](https://api-docs.deepseek.com/zh-cn/quick_start/error_codes/)
+- MiMo 的 429 既可能是限流也可能是 Token Plan 已耗尽。GLM 的 429 以业务码区分，如 `1302` 和 `1305` 可重试，`1113`、`1308` 和 `1310` 切换档位。Kimi Code 的 429 根据消息区分周期额度和临时过载。无法从响应确认额度耗尽时按临时限流处理。 [MiMo 错误码](https://mimo.mi.com/docs/zh-CN/api/guidance/error-codes) · [智谱错误码](https://docs.bigmodel.cn/cn/faq/api-code) · [Kimi Code 错误参考](https://www.kimi.com/code/docs/en/kimi-code/error-reference)
 - `Chat` 按档位的 `thinking_replay` 从 SSE 或 JSON 保留 `reasoning_content`，也接收 vLLM 的 `reasoning`，与正文分开保存。历史消息只向原供应商、端点和模型回传，工单检查点也保存这些字段。工具消息始终发送 `content`，包括空输出。上下文压缩保留尾部消息中的思考内容，摘要只使用正文和工具记录。百炼摘要模式下保存并原样回传 `encrypted_content`。带思考内容的请求若收到 HTTP 错误，只记录状态码，避免错误响应回显历史思考。配置与自动策略见[本地运行与配置](本地运行与配置.md#模型思考内容回传)。
 - 带工具的工单对话按主档位和每个降级档位的输入模态独立组装请求。图片使用 `image_url`（JPEG、PNG、WebP、GIF），音频使用 `input_audio`（WAV、MP3），视频使用 `video_url`（MP4、MOV、WebM）。从当前工单的普通附件和技术协助附件中优先选最近更新的文件，每次最多 8 个、合计 16 MiB 原始数据。附件字节仅进入对话请求，工单检查点保存文本和工具记录。
 - 支持图片、音频或视频的档位分别省去 `ocr_parse`、`audio_transcribe` 或 `video_extract_frames`。语音转写工具需要配置 ASR 档位，单个音频上限为 24 MiB。扫描件 PDF 由提供 `ocr_parse` 的档位处理。`visual_similar_search` 始终提供。
 - `Redactor` 是预留的出站脱敏钩子，目前只有空实现。
-- 模型档位解析 `ResolveModel(role, projectModels, systemLLM)` 是四级继承：**Project 角色 > Project 默认 > 系统角色默认 > 系统全局默认**。档位名不存在或一路为空都返回错误。支持 `dispatcher / ticket / curator / memory_reflect / dws_correlation / kb_migrator`；其中 `kb_migrator` 没有自己的项目默认和系统角色默认，项目槽位留空时直接返回 `curator` 的解析结果。
+- 模型档位解析 `ResolveModel(role, projectModels, systemLLM)` 是四级继承：**Project 角色 > Project 默认 > 系统角色默认 > 系统全局默认**。档位名不存在或一路为空都返回错误。支持 `dispatcher / ticket / curator / memory_reflect / dws_correlation / kb_migrator`；其中 `kb_migrator` 优先使用项目知识库迁移档位，其次使用系统知识库迁移档位，均留空时沿用 `curator` 的解析结果。
 - 档位与 provider 只在系统配置里定义；Project 的 `models` 只能填已有档位名或留空。
+
+系统设置「执行与运行」的 `harness.simulate_pi` 默认关闭。开启后，所有 Agent 的对话请求由共享网关使用 PI 默认编程助手开场、实际工具的简短描述和按工具启用的通用规则。原业务系统提示词完整放入 `<addendum>`。任务和材料按 PI 的普通对话方式原样发送为 `user` 消息，助手消息、工具调用和结果也按原顺序发送。此模式会增加输入 Token。
 
 系统设置「执行与运行」的 `harness.log_llm_call_details` 默认关闭。开启后，对话模型的每次 HTTP 请求尝试（含重试和降级）会向 `<data_dir>/llm_history/YYYY-MM-DD.jsonl` 追加一行，按 UTC 日期分文件。记录请求体、响应体（流式响应保留 SSE 格式）、耗时、HTTP 状态和关联工单与运行 ID。HTTP 错误响应最多保留 64 KiB。目录及新文件权限分别为 0700 和 0600，落盘前脱敏，HTTP 认证头不入文件。关闭后停止新增记录，已有文件由运维管理。
 

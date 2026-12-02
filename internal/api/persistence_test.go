@@ -55,7 +55,7 @@ func TestPersistence_SystemConfigAuthSessionMediaAcrossRestart(t *testing.T) {
 	}
 	s1 := NewServer(cfg1, st, auth1, memory.NewManager(dataDir), nil, nil, slog.Default())
 
-	body := `{"llm":{"default_model_profile":"strong","role_default_profiles":{"dispatcher":"strong","ticket":"strong","curator":"strong","memory_reflect":"strong"},"providers":{"mimo":{"name":"MiMo","base_url":"https://api.xiaomimimo.com/v1","api_key":"sk-persist-secret"}},"model_profiles":{"strong":{"provider":"mimo","model":"mimo-v2.6-flash","max_context":128000}}}}`
+	body := `{"llm":{"default_model_profile":"strong","default_fallback_profiles":["backup"],"role_fallback_profiles":{"ticket":["backup"]},"role_default_profiles":{"dispatcher":"strong","ticket":"strong","curator":"strong","memory_reflect":"strong"},"providers":{"mimo":{"name":"MiMo","preset":"mimo","base_url":"https://api.xiaomimimo.com/v1","api_key":"sk-persist-secret"},"mimo_2":{"name":"MiMo Backup","preset":"mimo","base_url":"https://api.xiaomimimo.com/v1","api_key":"sk-backup-secret"}},"model_profiles":{"strong":{"provider":"mimo","model":"mimo-v2.6-flash","max_context":128000},"backup":{"provider":"mimo_2","model":"mimo-v2.6-pro"}}}}`
 	req := httptest.NewRequest(http.MethodPut, "/api/v1/system/config", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.AddCookie(&http.Cookie{Name: auth.CookieName, Value: token})
@@ -64,8 +64,17 @@ func TestPersistence_SystemConfigAuthSessionMediaAcrossRestart(t *testing.T) {
 	if resp.Code != http.StatusOK {
 		t.Fatalf("PUT /system/config failed: %d %s", resp.Code, resp.Body.String())
 	}
-	if strings.Contains(resp.Body.String(), "sk-persist-secret") {
+	if strings.Contains(resp.Body.String(), "sk-persist-secret") || strings.Contains(resp.Body.String(), "sk-backup-secret") {
 		t.Fatalf("API response leaked provider api_key")
+	}
+
+	projectConfigPath := "/api/v1/projects/" + prj.ID + "/agent-config"
+	projectConfig := httptest.NewRequest(http.MethodPut, projectConfigPath, strings.NewReader(`{"models":{"role_fallback_profiles":{"ticket":["strong"]}}}`))
+	projectConfig.AddCookie(&http.Cookie{Name: auth.CookieName, Value: token})
+	projectResp := httptest.NewRecorder()
+	s1.Router().ServeHTTP(projectResp, projectConfig)
+	if projectResp.Code != http.StatusOK {
+		t.Fatalf("project fallback save failed: %d %s", projectResp.Code, projectResp.Body.String())
 	}
 
 	s1.mediaIndex.Upsert(media.MediaRecord{
@@ -93,6 +102,24 @@ func TestPersistence_SystemConfigAuthSessionMediaAcrossRestart(t *testing.T) {
 	if cfg2.LLM.Providers["mimo"].APIKey != "sk-persist-secret" {
 		t.Fatalf("expected persisted APIKey to reload, got %q", cfg2.LLM.Providers["mimo"].APIKey)
 	}
+	if backup := cfg2.LLM.Providers["mimo_2"]; backup.Preset != "mimo" || backup.APIKey != "sk-backup-secret" || cfg2.LLM.ModelProfiles["backup"].Provider != "mimo_2" {
+		t.Fatal("expected the backup connection and its credential to persist independently")
+	}
+
+	if got := cfg2.LLM.RoleFallbackProfiles["ticket"]; len(got) != 1 || got[0] != "backup" {
+		t.Fatalf("expected the ticket fallback configuration to reload, got %v", got)
+	}
+	if got := cfg2.LLM.DefaultFallbackProfiles; len(got) != 1 || got[0] != "backup" {
+		t.Fatalf("expected global fallback configuration to reload, got %v", got)
+	}
+	storedProject, err := st.GetProject(ctx, prj.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := storedProject.AgentConfig.Models.RoleFallbackProfiles["ticket"]; len(got) != 1 || got[0] != "strong" {
+		t.Fatalf("expected saved project fallback, got %v", got)
+	}
+
 	info, err := os.Stat(filepath.Join(dataDir, "system_config.yaml"))
 	if err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("expected system_config.yaml with 0600 perms, got err=%v mode=%v", err, info.Mode().Perm())

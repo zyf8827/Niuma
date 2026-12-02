@@ -80,6 +80,7 @@ func NewRunner(provider llm.Provider) *Runner {
 // 3. Automatic parallel execution for pure read-only tool batches, sequential for write/mutating batches.
 // 4. Structured context compaction when estimated tokens exceed budget threshold.
 func (r *Runner) Run(ctx context.Context, req RunRequest) (*RunResult, error) {
+	ctx = llm.WithModelRun(ctx)
 	if req.Limits.MaxSteps == 0 {
 		req.Limits.MaxSteps = 60
 	}

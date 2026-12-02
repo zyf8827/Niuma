@@ -1,6 +1,8 @@
 import { DownOutlined, ExpandAltOutlined, RightOutlined, ShrinkOutlined } from '@ant-design/icons';
 import { Button, Space, Tag, Timeline, Typography } from 'antd';
 import { useMemo, useState, type ReactNode } from 'react';
+import { Link } from 'react-router-dom';
+import { projectSectionPath } from '../layouts/projectSections';
 import { IssueKindTag, TicketStatusTag } from './TicketBadges';
 import type { IssueKind, TicketEvent, TicketStatus } from '../types/domain';
 
@@ -417,7 +419,7 @@ function describeConclusion(p: Payload, actor: string): Description {
   };
 }
 
-function describeEvent(ev: TicketEvent): Description {
+function describeEvent(ev: TicketEvent, projectId: string): Description {
   const p = payloadOf(ev);
   const meta = eventMeta[ev.type] ?? { label: ev.type || '未知事件', color: 'default', dot: 'blue' as const };
   const base = { label: meta.label, color: meta.color, dot: meta.dot, actor: actorLabel(ev, p) };
@@ -618,50 +620,60 @@ function describeEvent(ev: TicketEvent): Description {
     }
 
     case 'kb_curated': {
-      if (textOf(p.path)) {
+      const docLink = (path: string) => (
+        <Link to={`${projectSectionPath(projectId, 'knowledge')}?${new URLSearchParams({ doc: path })}`}>
+          {path}
+        </Link>
+      );
+      const path = textOf(p.path);
+      if (path) {
         return {
           ...base,
-          summary: <Headline>{p.changed === true ? '已补充复发知识' : '已复盘，正文无新增事实'}</Headline>,
-          details: <Field label="知识条目">{textOf(p.path)}</Field>,
+          summary: (
+            <>
+              <Headline>{p.changed === true ? '已补充复发知识' : '已复盘，正文无新增事实'}</Headline>
+              {docLink(path)}
+            </>
+          ),
         };
       }
       const actions = (Array.isArray(p.actions) ? p.actions : [])
         .filter(isRecord)
         .map((action) => ({ op: textOf(action.op).toUpperCase(), path: textOf(action.path), reason: textOf(action.reason) }));
-      // A NOOP carries no path; its reason explains why the curator held back, which is worth keeping.
       const writes = actions.filter((action) => action.path !== '');
       const skipped = actions.filter((action) => action.path === '' && action.reason !== '');
+      const notes = writes.filter((action) => action.reason).map((action) => `${action.path} · ${action.reason}`);
       return {
         ...base,
         summary: (
-          <Headline>
-            {writes.length > 0 ? `沉淀知识库条目 ${writes.length} 项` : skipped.length > 0 ? '本次未沉淀知识' : '未产生知识库变更'}
-          </Headline>
-        ),
-        details: writes.length > 0 || skipped.length > 0 ? (
           <>
-            {writes.length > 0 ? (
+            <Headline>
+              {writes.length > 0 ? `沉淀知识库条目 ${writes.length} 项` : skipped.length > 0 ? '本次未沉淀知识' : '未产生知识库变更'}
+            </Headline>
+            {writes.length > 0 && (
               <ul style={{ paddingLeft: 18, margin: 0 }}>
                 {writes.map((action, index) => (
                   <li key={index} style={{ marginBottom: 4, overflowWrap: 'anywhere' }}>
                     <Tag color={kbActionMeta[action.op]?.color ?? 'default'} style={{ marginInlineEnd: 6 }}>
                       {kbActionMeta[action.op]?.label ?? action.op}
                     </Tag>
-                    <Typography.Text code style={{ fontSize: 12 }}>
-                      {action.path}
-                    </Typography.Text>
-                    {action.reason ? <Typography.Text type="secondary"> · {action.reason}</Typography.Text> : null}
+                    {action.op === 'DELETE' ? <Typography.Text code>{action.path}</Typography.Text> : docLink(action.path)}
                   </li>
                 ))}
               </ul>
-            ) : null}
-            {skipped.length > 0 ? (
+            )}
+          </>
+        ),
+        details: (
+          <>
+            {notes.length > 0 && <Field label="变更说明"><Bullets items={notes} /></Field>}
+            {skipped.length > 0 && (
               <Field label={writes.length > 0 ? '跳过的条目' : '未沉淀原因'}>
                 <Bullets items={skipped.map((action) => action.reason)} />
               </Field>
-            ) : null}
+            )}
           </>
-        ) : undefined,
+        ),
       };
     }
 
@@ -739,9 +751,9 @@ function describeEvent(ev: TicketEvent): Description {
   }
 }
 
-export function TicketTimeline({ events }: { events: TicketEvent[] }) {
+export function TicketTimeline({ events, projectId }: { events: TicketEvent[]; projectId: string }) {
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
-  const described = useMemo(() => events.map((ev) => ({ ev, ...describeEvent(ev) })), [events]);
+  const described = useMemo(() => events.map((ev) => ({ ev, ...describeEvent(ev, projectId) })), [events, projectId]);
   const allExpanded = described.length > 0 && described.every((item) => !!expandedIds[item.ev.id]);
 
   const toggle = (id: string) => setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));

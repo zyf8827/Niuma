@@ -3,6 +3,7 @@ export type UserRole = 'super_admin' | 'project_admin' | 'engineer' | 'viewer';
 export type AuthSource = 'local' | 'ldap';
 
 export interface LDAPSettings {
+  allow_plaintext: boolean;
   enabled: boolean;
   url: string;
   base_dn: string;
@@ -38,6 +39,7 @@ export interface UpdateUserInput {
 export type AgentRole = 'dispatcher' | 'ticket' | 'curator' | 'memory_reflect' | 'kb_migrator' | 'dws_correlation';
 
 export interface ProjectModelConfig {
+  role_fallback_profiles?: Record<string, string[]>;
   default?: string;
   dispatcher?: string;
   dws_correlation?: string;
@@ -66,7 +68,6 @@ export interface ProjectAgentConfig {
     max_steps_per_run: number;
     max_tokens_per_run: number;
     max_seconds_per_run: number;
-    extra_prompt?: string;
   };
   ticket_agent: {
     max_concurrent: number;
@@ -164,6 +165,7 @@ export type ModelKind = 'llm' | 'vision' | 'ocr' | 'asr' | 'embedding' | 'rerank
 export type ThinkingReplay = 'auto' | 'off' | 'tool_calls' | 'all';
 
 export interface ProviderConfig {
+  preset?: string;
   name?: string;
   base_url: string;
   api_key_env?: string;
@@ -208,6 +210,8 @@ export interface SystemConfigPayload {
   llm: {
     default_model_profile: string;
     role_default_profiles: Record<string, string>;
+    default_fallback_profiles?: string[];
+    role_fallback_profiles?: Record<string, string[]>;
     providers: Record<string, ProviderConfig>;
     model_profiles: Record<string, ModelProfile>;
   };
@@ -238,6 +242,7 @@ export interface SystemConfigPayload {
     max_inline_output_lines: number;
     llm_retry_max: number;
     log_llm_call_details: boolean;
+    simulate_pi: boolean;
     llm_timeout_sec: number;
   };
   notify: {

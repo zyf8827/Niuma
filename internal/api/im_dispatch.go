@@ -203,8 +203,9 @@ func (s *Server) runChannelDispatcher(ctx context.Context, prj *domain.Project, 
 	llmCfg := s.cfg.LLM
 	s.cfgMu.RUnlock()
 
+	llmCfg.ProjectFallbackProfiles = prj.AgentConfig.Models.RoleFallbackProfiles
 	resolved, resolveErr := llm.ResolveModel(domain.AgentRoleDispatcher, prj.AgentConfig.Models, llmCfg)
-	if resolveErr != nil || strings.TrimSpace(llmCfg.Providers[resolved.Profile.Provider].APIKey) == "" {
+	if resolveErr != nil || !llm.HasChatModel(llmCfg, resolved.Profile, string(domain.AgentRoleDispatcher), "") {
 		s.logger.Warn("IM message waiting for dispatcher model configuration",
 			"project_id", prj.ID, "conv", merged.ConvPlatformID, "trigger", triggerReason)
 		return "", "", errDispatcherModelUnconfigured

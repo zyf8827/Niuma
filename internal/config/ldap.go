@@ -9,12 +9,13 @@ import (
 )
 
 type LDAPConfig struct {
-	Enabled       bool   `yaml:"enabled" json:"enabled"`
-	URL           string `yaml:"url" json:"url"`
-	BaseDN        string `yaml:"base_dn" json:"base_dn"`
-	BindDN        string `yaml:"bind_dn" json:"bind_dn"`
-	BindPassword  string `yaml:"bind_password" json:"-"`
-	UserAttribute string `yaml:"user_attribute" json:"user_attribute"`
+	AllowPlaintext bool   `yaml:"allow_plaintext,omitempty" json:"allow_plaintext"`
+	Enabled        bool   `yaml:"enabled" json:"enabled"`
+	URL            string `yaml:"url" json:"url"`
+	BaseDN         string `yaml:"base_dn" json:"base_dn"`
+	BindDN         string `yaml:"bind_dn" json:"bind_dn"`
+	BindPassword   string `yaml:"bind_password" json:"-"`
+	UserAttribute  string `yaml:"user_attribute" json:"user_attribute"`
 }
 
 var ldapAttributePattern = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9-]*$`)
@@ -27,6 +28,9 @@ func (c LDAPConfig) Validate() error {
 	if err != nil || u.Hostname() == "" || (u.Scheme != "ldap" && u.Scheme != "ldaps") ||
 		u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
 		return errors.New("LDAP 地址须为 ldap:// 或 ldaps://，且只包含主机和可选端口")
+	}
+	if c.AllowPlaintext && u.Scheme != "ldap" {
+		return errors.New("允许明文 LDAP 时，地址须使用 ldap://")
 	}
 	if port := u.Port(); port != "" {
 		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {

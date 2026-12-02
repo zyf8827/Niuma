@@ -128,6 +128,7 @@ type HarnessConfig struct {
 	LLMRetryMax                int     `yaml:"llm_retry_max" json:"llm_retry_max"`
 	LLMTimeoutSec              int     `yaml:"llm_timeout_sec" json:"llm_timeout_sec"`
 	LogLLMCallDetails          bool    `yaml:"log_llm_call_details" json:"log_llm_call_details"`
+	SimulatePi                 bool    `yaml:"simulate_pi" json:"simulate_pi"`
 }
 
 type NotifyConfig struct {
@@ -188,13 +189,17 @@ func ExpectedKindForRole(role string) ModelKind {
 }
 
 type LLMConfig struct {
-	DefaultModelProfile string                    `yaml:"default_model_profile" json:"default_model_profile"`
-	RoleDefaultProfiles map[string]string         `yaml:"role_default_profiles" json:"role_default_profiles"`
-	Providers           map[string]ProviderConfig `yaml:"providers" json:"providers"`
-	ModelProfiles       map[string]ModelProfile   `yaml:"model_profiles" json:"model_profiles"`
+	DefaultFallbackProfiles []string                  `yaml:"default_fallback_profiles,omitempty" json:"default_fallback_profiles,omitempty"`
+	ProjectFallbackProfiles map[string][]string       `yaml:"-" json:"-"`
+	RoleFallbackProfiles    map[string][]string       `yaml:"role_fallback_profiles,omitempty" json:"role_fallback_profiles,omitempty"`
+	DefaultModelProfile     string                    `yaml:"default_model_profile" json:"default_model_profile"`
+	RoleDefaultProfiles     map[string]string         `yaml:"role_default_profiles" json:"role_default_profiles"`
+	Providers               map[string]ProviderConfig `yaml:"providers" json:"providers"`
+	ModelProfiles           map[string]ModelProfile   `yaml:"model_profiles" json:"model_profiles"`
 }
 
 type ProviderConfig struct {
+	Preset    string `yaml:"preset,omitempty" json:"preset,omitempty"`
 	Name      string `yaml:"name,omitempty" json:"name,omitempty"`
 	BaseURL   string `yaml:"base_url" json:"base_url"`
 	APIKeyEnv string `yaml:"api_key_env,omitempty" json:"api_key_env,omitempty"`
@@ -302,10 +307,12 @@ func inferKind(name string, roles map[string]string, p ModelProfile) ModelKind {
 // Sanitized returns a copy of LLMConfig safe for JSON responses with HasAPIKey populated and Kind normalized.
 func (c LLMConfig) Sanitized() LLMConfig {
 	out := LLMConfig{
-		DefaultModelProfile: c.DefaultModelProfile,
-		RoleDefaultProfiles: make(map[string]string, len(c.RoleDefaultProfiles)),
-		Providers:           make(map[string]ProviderConfig, len(c.Providers)),
-		ModelProfiles:       make(map[string]ModelProfile, len(c.ModelProfiles)),
+		DefaultModelProfile:     c.DefaultModelProfile,
+		RoleFallbackProfiles:    c.RoleFallbackProfiles,
+		DefaultFallbackProfiles: c.DefaultFallbackProfiles,
+		RoleDefaultProfiles:     make(map[string]string, len(c.RoleDefaultProfiles)),
+		Providers:               make(map[string]ProviderConfig, len(c.Providers)),
+		ModelProfiles:           make(map[string]ModelProfile, len(c.ModelProfiles)),
 	}
 	for k, v := range c.RoleDefaultProfiles {
 		out.RoleDefaultProfiles[k] = v
@@ -390,7 +397,7 @@ func Default() *Config {
 			},
 			ModelProfiles: map[string]ModelProfile{
 				"fast":   {Kind: ModelKindLLM, Provider: "dashscope", Model: "qwen-plus", MaxContext: 128000},
-				"strong": {Kind: ModelKindLLM, Provider: "deepseek", Model: "deepseek-chat", MaxContext: 128000, Fallback: []string{"dashscope/qwen-max"}},
+				"strong": {Kind: ModelKindLLM, Provider: "deepseek", Model: "deepseek-flash", MaxContext: 128000, Fallback: []string{"dashscope/qwen-max"}},
 			},
 		},
 	}

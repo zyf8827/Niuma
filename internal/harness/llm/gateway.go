@@ -10,8 +10,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -54,6 +56,7 @@ type ToolDefinitionFunction struct {
 }
 
 type ChatRequest struct {
+	Scenario        string
 	ProfileName     string
 	Messages        []Message
 	Tools           []ToolDefinition
@@ -108,8 +111,7 @@ type ResolvedCapability struct {
 
 // ResolveModel resolves the effective LLM profile with 4-tier inheritance:
 // Project Role > Project Default > System Role Default > System Global Default.
-// Knowledge migration has no default tier of its own: when its project slot is empty it
-// resolves to whatever the curator gets.
+// Knowledge migration uses its project or system role slot, then follows the curator.
 func ResolveModel(role domain.AgentRole, proj domain.ProjectModelConfig, sys config.LLMConfig) (ResolvedModel, error) {
 	pick := func(name, source string) (ResolvedModel, bool, error) {
 		if name == "" {
@@ -144,6 +146,9 @@ func ResolveModel(role domain.AgentRole, proj domain.ProjectModelConfig, sys con
 		return res, err
 	}
 	if role == domain.AgentRoleKBMigrator {
+		if res, ok, err := pick(sys.RoleDefaultProfiles[string(role)], "system_role"); ok || err != nil {
+			return res, err
+		}
 		return ResolveModel(domain.AgentRoleCurator, proj, sys)
 	}
 	if res, ok, err := pick(proj.Default, "project_default"); ok || err != nil {
@@ -232,6 +237,7 @@ type OpenAICompatGateway struct {
 	usage         UsageRecorder
 	loadMedia     func(config.ModelProfile) []MediaInput
 	diagnostics   func() func(ChatDetail)
+	simulatePi    bool
 }
 
 // defaultRetryAttempts is the number of tries per chat call when no explicit retry cap is set.
@@ -262,7 +268,7 @@ func (g *OpenAICompatGateway) SetHTTPTimeout(d time.Duration) {
 // SetRetryAttempts caps tries per chat call. Values below 1 keep the built-in default of 3.
 func (g *OpenAICompatGateway) SetRetryAttempts(n int) {
 	if n >= 1 {
-		g.retryAttempts = n
+		g.retryAttempts = min(n, 10)
 	}
 }
 
@@ -275,9 +281,35 @@ func (g *OpenAICompatGateway) SetChatDiagnostics(recorder func() func(ChatDetail
 	g.diagnostics = recorder
 }
 
+func (g *OpenAICompatGateway) SetSimulatePi(enabled bool) {
+	g.simulatePi = enabled
+}
+
 // SetMediaLoader enables native attachment inputs for agent turns with tools.
 func (g *OpenAICompatGateway) SetMediaLoader(load func(config.ModelProfile) []MediaInput) {
 	g.loadMedia = load
+}
+
+type modelRunKey struct{}
+
+// WithModelRun scopes the selected fallback to a single sequence of chat calls.
+func WithModelRun(ctx context.Context) context.Context {
+	if _, ok := ctx.Value(modelRunKey{}).(*modelRun); ok {
+		return ctx
+	}
+	return context.WithValue(ctx, modelRunKey{}, &modelRun{selected: make(map[modelRoute]int)})
+}
+
+type modelRun struct {
+	mu       sync.Mutex
+	selected map[modelRoute]int
+}
+
+type modelRoute struct {
+	gateway  *OpenAICompatGateway
+	profile  string
+	role     string
+	scenario string
 }
 
 func (g *OpenAICompatGateway) Chat(ctx context.Context, req ChatRequest) (*ChatResponse, error) {
@@ -287,11 +319,15 @@ func (g *OpenAICompatGateway) Chat(ctx context.Context, req ChatRequest) (*ChatR
 		return nil, fmt.Errorf("model profile %q not found", req.ProfileName)
 	}
 
-	candidates := []config.ModelProfile{prof}
-	for _, fb := range prof.Fallback {
-		if fbProf, ok := g.resolveFallbackProfile(fb, prof); ok {
-			candidates = append(candidates, fbProf)
-		}
+	attr, _ := callAttrFrom(ctx)
+	route := modelRoute{gateway: g, profile: req.ProfileName, role: attr.Role, scenario: req.Scenario}
+	candidates := g.candidates(prof, route.role, route.scenario)
+	run, _ := ctx.Value(modelRunKey{}).(*modelRun)
+	start := 0
+	if run != nil {
+		run.mu.Lock()
+		defer run.mu.Unlock()
+		start = run.selected[route]
 	}
 
 	var lastErr error
@@ -299,10 +335,13 @@ func (g *OpenAICompatGateway) Chat(ctx context.Context, req ChatRequest) (*ChatR
 	if g.diagnostics != nil {
 		callID = domain.NewID("lchat")
 	}
-	for _, cand := range candidates {
+	for offset, cand := range candidates[start:] {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		prov, ok := g.cfg.Providers[cand.Provider]
-		if !ok {
-			lastErr = fmt.Errorf("provider %q not found", cand.Provider)
+		if !ok || (prov.APIKey == "" && prov.APIKeyEnv != "") {
+			lastErr = fmt.Errorf("provider %q is missing configuration or credentials", cand.Provider)
 			continue
 		}
 		var media []MediaInput
@@ -316,8 +355,17 @@ func (g *OpenAICompatGateway) Chat(ctx context.Context, req ChatRequest) (*ChatR
 			}
 			media = g.loadMedia(cand)
 		}
-		resp, err := g.chatWithRetry(ctx, cand, prov, candidateReq, media, callID)
+		if g.simulatePi {
+			candidateReq.Messages = piMessages(req.Messages, candidateReq.Tools)
+		}
+		if run != nil && offset > 0 {
+			run.selected[route] = start + offset
+		}
+		resp, err := g.chatWithRetry(ctx, cand, prov, candidateReq, media, callID, len(candidates)-start-offset)
 		if err == nil {
+			if resp.Model == "" {
+				resp.Model = cand.Model
+			}
 			g.recordUsage(ctx, req.ProfileName, cand, resp)
 			return resp, nil
 		}
@@ -327,6 +375,45 @@ func (g *OpenAICompatGateway) Chat(ctx context.Context, req ChatRequest) (*ChatR
 		}
 	}
 	return nil, lastErr
+}
+
+func (g *OpenAICompatGateway) candidates(primary config.ModelProfile, role, scenario string) []config.ModelProfile {
+	candidates := []config.ModelProfile{primary}
+	for _, names := range [][]string{
+		g.cfg.ProjectFallbackProfiles[scenario],
+		g.cfg.ProjectFallbackProfiles[role],
+		g.cfg.RoleFallbackProfiles[scenario],
+		g.cfg.RoleFallbackProfiles[role],
+		g.cfg.DefaultFallbackProfiles,
+		primary.Fallback,
+	} {
+		for _, name := range names {
+			candidate, valid := g.resolveFallbackProfile(name, primary)
+			if valid && candidate.EffectiveKind() == primary.EffectiveKind() &&
+				!slices.ContainsFunc(candidates, func(p config.ModelProfile) bool {
+					return p.Provider == candidate.Provider && p.Model == candidate.Model
+				}) {
+				candidates = append(candidates, candidate)
+			}
+		}
+		if len(candidates) > 1 {
+			break
+		}
+	}
+	return candidates
+}
+
+// HasChatModel reports whether a configured candidate can serve a production call.
+func HasChatModel(cfg config.LLMConfig, primary config.ModelProfile, role, scenario string) bool {
+	g := OpenAICompatGateway{cfg: cfg}
+	for _, candidate := range g.candidates(primary, role, scenario) {
+		provider, ok := cfg.Providers[candidate.Provider]
+		if ok && strings.TrimSpace(provider.BaseURL) != "" &&
+			(strings.TrimSpace(provider.APIKey) != "" || provider.APIKeyEnv == "") {
+			return true
+		}
+	}
+	return false
 }
 
 func (g *OpenAICompatGateway) resolveFallbackProfile(fb string, primary config.ModelProfile) (config.ModelProfile, bool) {
@@ -350,7 +437,7 @@ func (g *OpenAICompatGateway) resolveFallbackProfile(fb string, primary config.M
 	return config.ModelProfile{}, false
 }
 
-func (g *OpenAICompatGateway) chatWithRetry(ctx context.Context, prof config.ModelProfile, prov config.ProviderConfig, req ChatRequest, media []MediaInput, callID string) (*ChatResponse, error) {
+func (g *OpenAICompatGateway) chatWithRetry(ctx context.Context, prof config.ModelProfile, prov config.ProviderConfig, req ChatRequest, media []MediaInput, callID string, remainingModels int) (*ChatResponse, error) {
 	maxAttempts := g.retryAttempts
 	if maxAttempts < 1 {
 		maxAttempts = defaultRetryAttempts
@@ -358,14 +445,23 @@ func (g *OpenAICompatGateway) chatWithRetry(ctx context.Context, prof config.Mod
 	var lastErr error
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		if attempt > 0 {
-			wait := time.Duration(1<<uint(attempt-1)) * 200 * time.Millisecond
+			wait := min(time.Duration(1<<uint(attempt-1))*200*time.Millisecond, 2*time.Second)
+			if deadline, ok := ctx.Deadline(); ok && remainingModels > 1 {
+				wait = min(wait, time.Until(deadline)/4)
+			}
 			select {
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			case <-time.After(wait):
 			}
 		}
-		resp, retryable, err := g.chatSingle(ctx, prof, prov, req, media, callID, attempt+1)
+		idleTimeout := g.idleTimeout
+		if deadline, ok := ctx.Deadline(); ok && remainingModels > 1 {
+			// Leave time for later candidates when the current model sends nothing.
+			slots := maxAttempts - attempt + remainingModels - 1
+			idleTimeout = min(idleTimeout, max(time.Nanosecond, time.Until(deadline)/time.Duration(slots)))
+		}
+		resp, retryable, err := g.chatSingle(ctx, prof, prov, req, media, callID, attempt+1, idleTimeout)
 		if err == nil {
 			return resp, nil
 		}
@@ -377,7 +473,7 @@ func (g *OpenAICompatGateway) chatWithRetry(ctx context.Context, prof config.Mod
 	return nil, lastErr
 }
 
-func (g *OpenAICompatGateway) chatSingle(ctx context.Context, prof config.ModelProfile, prov config.ProviderConfig, req ChatRequest, media []MediaInput, callID string, attempt int) (result *ChatResponse, retryable bool, callErr error) {
+func (g *OpenAICompatGateway) chatSingle(ctx context.Context, prof config.ModelProfile, prov config.ProviderConfig, req ChatRequest, media []MediaInput, callID string, attempt int, idleTimeout time.Duration) (result *ChatResponse, retryable bool, callErr error) {
 	var detail *ChatDetail
 	var captured bytes.Buffer
 	if g.diagnostics != nil {
@@ -447,7 +543,7 @@ func (g *OpenAICompatGateway) chatSingle(ctx context.Context, prof config.ModelP
 	}
 	prof.Params = payload
 	replay := resolveThinkingReplay(prof, prov)
-	messages, sentThinking := replay.messages(req.Messages, payload["tools"] != nil)
+	messages, _ := replay.messages(req.Messages, payload["tools"] != nil)
 	payload["messages"] = messages
 	if len(media) != 0 {
 		payload["messages"] = withMediaInputs(messages, media)
@@ -467,10 +563,6 @@ func (g *OpenAICompatGateway) chatSingle(ctx context.Context, prof config.ModelP
 		detail.Request = string(body)
 	}
 
-	idleTimeout := g.idleTimeout
-	if idleTimeout <= 0 {
-		idleTimeout = 120 * time.Second
-	}
 	reqCtx, cancelReq := context.WithCancel(ctx)
 	defer cancelReq()
 	var timedOut atomic.Bool
@@ -497,7 +589,7 @@ func (g *OpenAICompatGateway) chatSingle(ctx context.Context, prof config.ModelP
 	resp, err := client.Do(httpReq)
 	if err != nil {
 		if timedOut.Load() {
-			return nil, false, fmt.Errorf("%w after %s (provider=%s model=%s)", ErrStreamIdleTimeout, idleTimeout, prof.Provider, prof.Model)
+			return nil, ctx.Err() == nil, fmt.Errorf("%w after %s (provider=%s model=%s)", ErrStreamIdleTimeout, idleTimeout, prof.Provider, prof.Model)
 		}
 		return nil, ctx.Err() == nil, err
 	}
@@ -511,50 +603,52 @@ func (g *OpenAICompatGateway) chatSingle(ctx context.Context, prof config.ModelP
 	}
 
 	if resp.StatusCode >= 300 {
-		retryable := resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500
-		if detail != nil {
-			const maxErrorBody = 64 << 10
-			raw, _ := io.ReadAll(io.LimitReader(responseBody, maxErrorBody+1))
-			if len(raw) > maxErrorBody {
-				detail.ResponseTruncated = true
-				captured.Truncate(maxErrorBody)
-			}
-			responseBody = bytes.NewReader(raw)
+		const maxErrorBody = 64 << 10
+		raw, _ := io.ReadAll(io.LimitReader(responseBody, maxErrorBody+1))
+		if detail != nil && len(raw) > maxErrorBody {
+			detail.ResponseTruncated = true
+			captured.Truncate(maxErrorBody)
 		}
-		// Some providers echo invalid request fields in their error body.
-		if !sentThinking && len(media) == 0 {
-			snippet, _ := io.ReadAll(io.LimitReader(responseBody, 512))
-			if msg := strings.TrimSpace(string(snippet)); msg != "" {
-				return nil, retryable, fmt.Errorf("llm provider %s returned HTTP %d: %s", prof.Provider, resp.StatusCode, msg)
-			}
-		}
-		return nil, retryable, fmt.Errorf("llm provider %s returned HTTP %d", prof.Provider, resp.StatusCode)
+		providerErr := parseProviderError(raw)
+		return nil, providerErr.retryable(resp.StatusCode), fmt.Errorf("llm provider %s returned HTTP %d", prof.Provider, resp.StatusCode)
 	}
 
 	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
 		out, err := parseSSEChatResponse(responseBody, func() { timer.Reset(idleTimeout) })
 		if err != nil {
 			if timedOut.Load() {
-				return nil, false, fmt.Errorf("%w after %s (provider=%s model=%s)", ErrStreamIdleTimeout, idleTimeout, prof.Provider, prof.Model)
+				return nil, ctx.Err() == nil, fmt.Errorf("%w after %s (provider=%s model=%s)", ErrStreamIdleTimeout, idleTimeout, prof.Provider, prof.Model)
+			}
+			var providerErr *providerError
+			if errors.As(err, &providerErr) {
+				return nil, providerErr.retryable(0), err
 			}
 			return nil, ctx.Err() == nil, err
 		}
-		replay.retain(&out.Message)
-		return out, false, nil
+		return finishChat(out, replay)
 	}
 
 	respBytes, err := io.ReadAll(responseBody)
 	if err != nil {
 		if timedOut.Load() {
-			return nil, false, fmt.Errorf("%w after %s (provider=%s model=%s)", ErrStreamIdleTimeout, idleTimeout, prof.Provider, prof.Model)
+			return nil, ctx.Err() == nil, fmt.Errorf("%w after %s (provider=%s model=%s)", ErrStreamIdleTimeout, idleTimeout, prof.Provider, prof.Model)
 		}
 		return nil, ctx.Err() == nil, err
 	}
 	out, retryable, err := parseJSONChatResponse(respBytes)
-	if err == nil {
-		replay.retain(&out.Message)
+	if err != nil {
+		return nil, retryable, err
 	}
-	return out, retryable, err
+	return finishChat(out, replay)
+}
+
+func finishChat(out *ChatResponse, replay thinkingReplay) (*ChatResponse, bool, error) {
+	switch out.FinishReason {
+	case "insufficient_system_resource", "aborted":
+		return nil, true, fmt.Errorf("llm generation interrupted: %s", out.FinishReason)
+	}
+	replay.retain(&out.Message)
+	return out, false, nil
 }
 
 type usagePayload struct {
@@ -583,6 +677,9 @@ func (u usagePayload) cachedInputTokens() int {
 }
 
 func parseJSONChatResponse(respBytes []byte) (*ChatResponse, bool, error) {
+	if providerErr := parseProviderError(respBytes); providerErr != nil {
+		return nil, providerErr.retryable(0), providerErr
+	}
 	var parsed struct {
 		Model   string `json:"model"`
 		Choices []struct {
@@ -592,10 +689,10 @@ func parseJSONChatResponse(respBytes []byte) (*ChatResponse, bool, error) {
 		Usage usagePayload `json:"usage"`
 	}
 	if err := json.Unmarshal(respBytes, &parsed); err != nil {
-		return nil, false, fmt.Errorf("decode llm response: %w", err)
+		return nil, true, fmt.Errorf("decode llm response: %w", err)
 	}
 	if len(parsed.Choices) == 0 {
-		return nil, false, fmt.Errorf("llm returned zero choices")
+		return nil, true, fmt.Errorf("llm returned zero choices")
 	}
 	return &ChatResponse{
 		Message:        parsed.Choices[0].Message.historyMessage(),
@@ -626,6 +723,7 @@ func parseSSEChatResponse(r io.Reader, onActivity func()) (*ChatResponse, error)
 	}
 	toolCalls := map[int]*toolAcc{}
 	sawChunk := false
+	sawDone := false
 
 	for {
 		line, err := reader.ReadString('\n')
@@ -636,9 +734,13 @@ func parseSSEChatResponse(r io.Reader, onActivity func()) (*ChatResponse, error)
 		if strings.HasPrefix(trimmed, "data:") {
 			data := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
 			if data == "[DONE]" {
+				sawDone = true
 				break
 			}
 			if data != "" {
+				if providerErr := parseProviderError([]byte(data)); providerErr != nil {
+					return nil, providerErr
+				}
 				var chunk struct {
 					Model   string `json:"model"`
 					Choices []struct {
@@ -732,6 +834,9 @@ func parseSSEChatResponse(r io.Reader, onActivity func()) (*ChatResponse, error)
 
 	if !sawChunk {
 		return nil, fmt.Errorf("llm stream ended without data")
+	}
+	if !sawDone && finishReason == "" {
+		return nil, io.ErrUnexpectedEOF
 	}
 	if role == "" {
 		role = "assistant"

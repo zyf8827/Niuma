@@ -14,6 +14,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Alert,
+  AutoComplete,
   Button,
   Card,
   Col,
@@ -39,6 +40,7 @@ import {
 } from 'antd';
 import { useEffect, useState } from 'react';
 import { api } from '../api/client';
+import { CHAT_SCENARIOS } from '../modelScenarios';
 import { AccountsPanel } from '../components/AccountsPanel';
 import { ModelUsagePanel } from '../components/ModelUsagePanel';
 import { CodeEditor } from '../components/CodeEditor';
@@ -57,6 +59,7 @@ import type {
 
 interface ProviderRow {
   key: string;
+  preset: string;
   name: string;
   base_url: string;
   api_key_env: string;
@@ -75,6 +78,7 @@ interface ProfileRow {
   thinking_replay?: ThinkingReplay;
   dims?: number;
   params?: Record<string, unknown>;
+  fallback?: string[];
 }
 
 const INPUT_MODALITIES: { value: InputModality; label: string }[] = [
@@ -83,13 +87,25 @@ const INPUT_MODALITIES: { value: InputModality; label: string }[] = [
   { value: 'video', label: '视频' },
 ];
 
-const PROVIDER_PRESETS: Array<{ key: string; name: string; base_url: string; api_key_env: string }> = [
-  { key: 'dashscope', name: '阿里云百炼 (DashScope)', base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1', api_key_env: 'DASHSCOPE_API_KEY' },
-  { key: 'deepseek', name: 'DeepSeek', base_url: 'https://api.deepseek.com/v1', api_key_env: 'DEEPSEEK_API_KEY' },
-  { key: 'glm_coding', name: '智谱 GLM Coding Plan', base_url: 'https://open.bigmodel.cn/api/coding/paas/v4', api_key_env: 'GLM_API_KEY' },
-  { key: 'mimo', name: '小米 MiMo', base_url: 'https://api.xiaomimimo.com/v1', api_key_env: 'MIMO_API_KEY' },
-  { key: 'kimi', name: 'Kimi (Moonshot)', base_url: 'https://api.moonshot.cn/v1', api_key_env: 'MOONSHOT_API_KEY' },
+const PROVIDER_PRESETS = [
+  { key: 'dashscope', name: '阿里云百炼 (DashScope)', base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1', api_key_env: 'DASHSCOPE_API_KEY', models: ['qwen3.7-max', 'qwen3.7-plus', 'qwen-plus', 'qwen-max', 'qwen-flash'] },
+  { key: 'ark', name: '火山方舟 (字节跳动)', base_url: 'https://ark.cn-beijing.volces.com/api/v3', api_key_env: 'ARK_API_KEY', models: ['doubao-seed-2-1-pro-260915', 'doubao-seed-2-1-lite-260915'] },
+  { key: 'deepseek', name: 'DeepSeek', base_url: 'https://api.deepseek.com/v1', api_key_env: 'DEEPSEEK_API_KEY', models: ['deepseek-flash', 'deepseek-v4-pro'] },
+  { key: 'mimo_coding', name: '小米 MiMo Token Plan', base_url: 'https://token-plan-cn.xiaomimimo.com/v1', api_key_env: 'MIMO_CODING_API_KEY', models: ['mimo-v2.6-flash', 'mimo-v2.6-pro', 'mimo-v2.6-pro-ultraspeed'] },
+  { key: 'glm_coding', name: '智谱 GLM Coding Plan', base_url: 'https://open.bigmodel.cn/api/coding/paas/v4', api_key_env: 'GLM_API_KEY', models: ['glm-5.4', 'glm-5.3', 'glm-5.3-flash'] },
+  { key: 'kimi_coding', name: 'Kimi Coding Plan', base_url: 'https://api.kimi.com/coding/v1', api_key_env: 'KIMI_CODING_API_KEY', models: ['kimi-for-coding', 'kimi-for-coding-highspeed', 'k3.1-pro'] },
+  { key: 'mimo', name: '小米 MiMo', base_url: 'https://api.xiaomimimo.com/v1', api_key_env: 'MIMO_API_KEY', models: ['mimo-v2.6-flash', 'mimo-v2.6-pro'] },
+  { key: 'kimi', name: 'Kimi 开放平台', base_url: 'https://api.moonshot.cn/v1', api_key_env: 'MOONSHOT_API_KEY', models: ['kimi-k2.5', 'kimi-k2.6'] },
 ];
+
+function providerPreset(provider: ProviderRow) {
+  return PROVIDER_PRESETS.find((preset) => preset.key === provider.preset);
+}
+
+function inferProviderPreset(key: string, baseURL: string) {
+  if (key === 'mimo' && baseURL.trim().replace(/\/+$/, '') === 'https://token-plan-cn.xiaomimimo.com/v1') return 'mimo_coding';
+  return PROVIDER_PRESETS.some((preset) => preset.key === key) ? key : '';
+}
 
 const MODEL_KIND_META: Array<{ kind: ModelKind; label: string; hint: string }> = [
   { kind: 'llm', label: '对话大模型', hint: '用于调度、工单排查、知识总结与记忆反思，可声明支持的输入模态。' },
@@ -162,6 +178,7 @@ export function SystemSettingsPage() {
   const watchedDwsConfigDir = Form.useWatch(['channel', 'dws_config_dir'], form) as string | undefined;
   const [checkReport, setCheckReport] = useState<SandboxCheckReport | null>(null);
   const [providers, setProviders] = useState<ProviderRow[]>([]);
+  const [providerEditor, setProviderEditor] = useState<{ index: number; row: ProviderRow } | null>(null);
   const [profiles, setProfiles] = useState<ProfileRow[]>([]);
   const [activeKind, setActiveKind] = useState<ModelKind>('llm');
 
@@ -185,12 +202,15 @@ export function SystemSettingsPage() {
     setClearSMTPPassword(false);
     form.setFieldsValue({
       llm_default: data.llm.default_model_profile,
+      default_fallback_profiles: data.llm.default_fallback_profiles ?? [],
+      role_fallback_profiles: Object.fromEntries(CHAT_SCENARIOS.map(({ key }) => [key, data.llm.role_fallback_profiles?.[key] ?? []])),
       role_dispatcher: data.llm.role_default_profiles?.dispatcher ?? '',
       role_duty_chat: data.llm.role_default_profiles?.duty_chat ?? '',
       role_dws_correlation: data.llm.role_default_profiles?.dws_correlation ?? '',
       role_ticket: data.llm.role_default_profiles?.ticket ?? '',
       role_curator: data.llm.role_default_profiles?.curator ?? '',
       role_memory_reflect: data.llm.role_default_profiles?.memory_reflect ?? '',
+      role_kb_migrator: data.llm.role_default_profiles?.kb_migrator ?? '',
       role_vision: data.llm.role_default_profiles?.vision ?? '',
       role_ocr: data.llm.role_default_profiles?.ocr ?? '',
       role_asr: data.llm.role_default_profiles?.asr ?? '',
@@ -206,6 +226,7 @@ export function SystemSettingsPage() {
     setProviders(
       Object.entries(data.llm.providers ?? {}).map(([key, v]) => ({
         key,
+        preset: v.preset ?? inferProviderPreset(key, v.base_url ?? ''),
         name: v.name ?? '',
         base_url: v.base_url ?? '',
         api_key_env: v.api_key_env ?? '',
@@ -225,14 +246,14 @@ export function SystemSettingsPage() {
         thinking_replay: v.thinking_replay,
         dims: v.dims,
         params: v.params,
+        fallback: v.fallback,
       })),
     );
   }, [data, form]);
 
   const toModelProfile = (p: ProfileRow): ModelProfile => {
-    const base = data?.llm.model_profiles[p.key.trim()];
     const next: ModelProfile = {
-      ...(base?.fallback ? { fallback: base.fallback } : {}),
+      ...(p.fallback?.length ? { fallback: p.fallback } : {}),
       kind: p.kind,
       provider: p.provider.trim(),
       model: p.model.trim(),
@@ -258,9 +279,14 @@ export function SystemSettingsPage() {
     const provMap: SystemConfigPayload['llm']['providers'] = {};
     for (const p of providers) {
       const k = p.key.trim();
-      if (!k) continue;
+      if (!k) throw new Error('请填写供应商标识');
+      if (!p.preset && PROVIDER_PRESETS.some((preset) => preset.key === k)) {
+        throw new Error(`供应商标识 ${k} 已保留给内置供应商`);
+      }
+      if (Object.hasOwn(provMap, k)) throw new Error(`供应商标识 ${k} 已存在`);
       provMap[k] = {
         name: p.name.trim(),
+        ...(p.preset ? { preset: p.preset } : {}),
         base_url: p.base_url.trim(),
         api_key_env: p.api_key_env.trim(),
         ...(p.api_key.trim() ? { api_key: p.api_key.trim() } : {}),
@@ -276,6 +302,11 @@ export function SystemSettingsPage() {
       server: { public_base_url: (v.server?.public_base_url ?? '').trim() },
       llm: {
         default_model_profile: v.llm_default ?? '',
+        default_fallback_profiles: v.default_fallback_profiles ?? [],
+        role_fallback_profiles: Object.fromEntries(CHAT_SCENARIOS.flatMap(({ key }) => {
+          const names: string[] | undefined = v.role_fallback_profiles?.[key];
+          return names?.length ? [[key, names]] : [];
+        })),
         role_default_profiles: {
           dispatcher: v.role_dispatcher ?? '',
           duty_chat: v.role_duty_chat ?? '',
@@ -283,6 +314,7 @@ export function SystemSettingsPage() {
           ticket: v.role_ticket ?? '',
           curator: v.role_curator ?? '',
           memory_reflect: v.role_memory_reflect ?? '',
+          kb_migrator: v.role_kb_migrator ?? '',
           vision: v.role_vision ?? '',
           ocr: v.role_ocr ?? '',
           asr: v.role_asr ?? '',
@@ -355,8 +387,8 @@ export function SystemSettingsPage() {
         return;
       }
       saveMut.mutate(payload);
-    } catch {
-      // form validation error already displayed
+    } catch (e) {
+      if (e instanceof Error) message.error(e.message);
     }
   };
 
@@ -499,6 +531,13 @@ export function SystemSettingsPage() {
 
   const llmOpts = optionsForKind('llm');
   const llmOptionalOpts = [{ value: '', label: '继承全局默认对话模型' }, ...llmOpts];
+  const fallbackField = (key: string, label: string) => (
+    <Col xs={24} md={12}>
+      <Form.Item name={['role_fallback_profiles', key]} label={label}>
+        <Select mode="multiple" allowClear options={llmOpts} placeholder="留空时继承备用档位" />
+      </Form.Item>
+    </Col>
+  );
   const visionOpts = [{ value: '', label: '未接入（暂不生效）' }, ...optionsForKind('vision', true)];
   const ocrOpts = [{ value: '', label: '默认使用内置 OCR' }, ...optionsForKind('ocr')];
   const asrOpts = [{ value: '', label: '未配置' }, ...optionsForKind('asr')];
@@ -507,15 +546,52 @@ export function SystemSettingsPage() {
 
   const addPresetProvider = (presetKey: string) => {
     const preset = PROVIDER_PRESETS.find((p) => p.key === presetKey);
-    if (!preset) {
-      setProviders((arr) => [...arr, { key: 'custom_provider', name: '自定义供应商', base_url: 'https://', api_key_env: '', api_key: '', has_api_key: false }]);
+    const baseKey = preset?.key ?? 'custom_provider';
+    let key = baseKey;
+    let number = 1;
+    while (providers.some((p) => p.key === key) || data?.llm.providers[key]) {
+      number += 1;
+      key = `${baseKey}_${number}`;
+    }
+    const existingPreset = providers.some((p) => p.preset === presetKey);
+    const name = preset?.name ?? '自定义供应商';
+    setProviderEditor({
+      index: -1,
+      row: {
+        key,
+        preset: preset?.key ?? '',
+        name: number > 1 ? `${name} ${number}` : name,
+        base_url: preset?.base_url ?? '',
+        api_key_env: existingPreset || number > 1 ? '' : preset?.api_key_env ?? '',
+        api_key: '',
+        has_api_key: false,
+      },
+    });
+  };
+
+  const saveProviderEditor = () => {
+    if (!providerEditor) return;
+    const { index, row } = providerEditor;
+    const key = row.key.trim();
+    if (!key || !row.name.trim()) {
+      message.error('请填写连接名称和标识');
       return;
     }
-    if (providers.some((p) => p.key === preset.key)) {
-      message.info(`供应商 ${preset.name} 已存在`);
+    if (PROVIDER_PRESETS.some((preset) => preset.key === key && preset.key !== row.preset && key !== providers[index]?.key) ||
+      (index < 0 && data?.llm.providers[key]) || providers.some((provider, i) => i !== index && provider.key === key)) {
+      message.error(`供应商标识 ${key} 已被使用或保留`);
       return;
     }
-    setProviders((arr) => [...arr, { ...preset, api_key: '', has_api_key: false }]);
+    try {
+      const { protocol } = new URL(row.base_url.trim());
+      if (protocol !== 'http:' && protocol !== 'https:') throw new Error();
+    } catch {
+      message.error('请填写有效的 HTTP 或 HTTPS Base URL');
+      return;
+    }
+    const saved = { ...row, key };
+    setProviders((current) => index < 0 ? [...current, saved] : current.map((provider, i) => i === index ? saved : provider));
+    setProviderEditor(null);
   };
 
   const indexedProfiles = profiles
@@ -604,6 +680,7 @@ export function SystemSettingsPage() {
             {
               key: 'llm',
               label: '模型配置',
+              forceRender: true,
               className: 'niuma-settings-pane niuma-settings-pane--wide',
               children: (
                 <Space direction="vertical" size={16} style={{ width: '100%' }}>
@@ -638,81 +715,45 @@ export function SystemSettingsPage() {
                       size="small"
                       pagination={false}
                       tableLayout="fixed"
-                      scroll={{ x: 900 }}
-                      rowKey={(_, i) => String(i)}
+                      scroll={{ x: 620 }}
+                      rowKey="key"
                       dataSource={providers}
                       columns={[
                         {
-                          title: '标识',
-                          width: 104,
-                          render: (_, r, i) => (
-                            <Input
-                              value={r.key}
-                              onChange={(e) => setProviders((arr) => arr.map((x, idx) => (idx === i ? { ...x, key: e.target.value } : x)))}
-                            />
-                          ),
-                        },
-                        {
-                          title: '显示名称',
-                          width: 150,
-                          render: (_, r, i) => (
-                            <Input
-                              value={r.name}
-                              placeholder="如 DeepSeek"
-                              onChange={(e) => setProviders((arr) => arr.map((x, idx) => (idx === i ? { ...x, name: e.target.value } : x)))}
-                            />
-                          ),
-                        },
-                        {
-                          title: 'Base URL',
-                          render: (_, r, i) => (
-                            <Input
-                              value={r.base_url}
-                              onChange={(e) => setProviders((arr) => arr.map((x, idx) => (idx === i ? { ...x, base_url: e.target.value } : x)))}
-                            />
-                          ),
-                        },
-                        {
-                          title: '环境变量名',
-                          width: 150,
-                          render: (_, r, i) => (
-                            <Input
-                              value={r.api_key_env}
-                              placeholder="如 DEEPSEEK_API_KEY"
-                              onChange={(e) => setProviders((arr) => arr.map((x, idx) => (idx === i ? { ...x, api_key_env: e.target.value } : x)))}
-                            />
-                          ),
-                        },
-                        {
-                          title: 'API Key（可选直填）',
-                          width: 248,
-                          render: (_, r, i) => (
-                            <Space size={4} style={{ width: '100%' }}>
-                              <Input.Password
-                                autoComplete="new-password"
-                                value={r.api_key}
-                                placeholder={r.has_api_key ? '留空保持不变' : '留空则读取环境变量'}
-                                onChange={(e) => setProviders((arr) => arr.map((x, idx) => (idx === i ? { ...x, api_key: e.target.value } : x)))}
-                              />
-                              {r.has_api_key && (
-                                <Tag color="green" style={{ marginInlineEnd: 0 }}>
-                                  已配置
-                                </Tag>
-                              )}
+                          title: '连接',
+                          width: 240,
+                          render: (_, row) => (
+                            <Space direction="vertical" size={2}>
+                              <Typography.Text strong ellipsis={{ tooltip: row.name }} style={{ maxWidth: 220 }}>{row.name || row.key}</Typography.Text>
+                              <Typography.Text type="secondary">{providerPreset(row)?.name ?? '自定义'} · {row.key}</Typography.Text>
                             </Space>
                           ),
                         },
                         {
+                          title: 'Base URL',
+                          render: (_, row) => (
+                            <Typography.Text ellipsis={{ tooltip: row.base_url }} style={{ maxWidth: '100%' }}>{row.base_url || '未填写'}</Typography.Text>
+                          ),
+                        },
+                        {
+                          title: '凭证',
+                          width: 128,
+                          render: (_, row) => row.api_key.trim()
+                            ? <Tag color="blue">待保存</Tag>
+                            : row.has_api_key ? <Tag color="green">已配置</Tag>
+                              : row.api_key_env ? <Tag>环境变量</Tag> : <Typography.Text type="secondary">未配置</Typography.Text>,
+                        },
+                        {
                           title: '操作',
-                          width: 48,
+                          width: 104,
                           fixed: 'right',
-                          render: (_, __, i) => (
-                            <Button
-                              danger
-                              type="text"
-                              icon={<DeleteOutlined />}
-                              onClick={() => setProviders((arr) => arr.filter((_, idx) => idx !== i))}
-                            />
+                          render: (_, row, index) => (
+                            <Space size={4}>
+                              <Button size="small" type="text" aria-label={`编辑 ${row.name || row.key}`} icon={<EditOutlined />} onClick={() => setProviderEditor({ index, row })} />
+                              <Popconfirm title={`移除连接 ${row.name || row.key}？`} onConfirm={() => setProviders((arr) => arr.filter((_, i) => i !== index))}>
+                                <Button size="small" type="text" danger aria-label={`移除 ${row.name || row.key}`} icon={<DeleteOutlined />} />
+                              </Popconfirm>
+                            </Space>
                           ),
                         },
                       ]}
@@ -764,7 +805,8 @@ export function SystemSettingsPage() {
                             width: 170,
                             render: (_, { row }) => {
                               const pr = providers.find((p) => p.key === row.provider);
-                              const label = pr?.name ? `${pr.name} (${pr.key})` : row.provider;
+                              const name = pr?.name;
+                              const label = name ? `${name} (${row.provider})` : row.provider;
                               return (
                                 <Typography.Text ellipsis={{ tooltip: label }} style={{ maxWidth: '100%' }}>
                                   {label}
@@ -835,45 +877,64 @@ export function SystemSettingsPage() {
                     </Space>
                   </Card>
 
-                  <Card size="small" title="默认模型分配">
+                  <Card size="small" title="Agent 模型">
                     <Row gutter={16}>
-                      <Col xs={24} sm={12} md={8}>
-                        <Form.Item name="llm_default" label="全局默认对话模型">
+                      <Col xs={24} md={12}>
+                        <Form.Item name="llm_default" label="全局默认主模型">
                           <Select options={llmOpts} placeholder="请选择主对话模型" />
                         </Form.Item>
                       </Col>
-                      <Col xs={24} sm={12} md={8}>
-                        <Form.Item name="role_dispatcher" label="调度 Agent">
-                          <Select options={llmOptionalOpts} />
-                        </Form.Item>
-                      </Col>
-                      <Col xs={24} sm={12} md={8}>
-                        <Form.Item name="role_duty_chat" label="机器人对话模型" extra="结合项目档案回应招呼和能力问题。">
-                          <Select options={[{ value: '', label: '沿用调度 Agent 的模型' }, ...llmOpts]} />
-                        </Form.Item>
-                      </Col>
-                      <Col xs={24} sm={12} md={8}>
-                        <Form.Item name="role_dws_correlation" label="DWS 消息关联 Agent">
-                          <Select options={llmOptionalOpts} />
-                        </Form.Item>
-                      </Col>
-                      <Col xs={24} sm={12} md={8}>
-                        <Form.Item name="role_ticket" label="工单排查 Agent">
-                          <Select options={llmOptionalOpts} />
-                        </Form.Item>
-                      </Col>
-                      <Col xs={24} sm={12} md={8}>
-                        <Form.Item name="role_curator" label="知识总结 Agent">
-                          <Select options={llmOptionalOpts} />
-                        </Form.Item>
-                      </Col>
-                      <Col xs={24} sm={12} md={8}>
-                        <Form.Item name="role_memory_reflect" label="记忆反思">
-                          <Select options={llmOptionalOpts} />
+                      <Col xs={24} md={12}>
+                        <Form.Item name="default_fallback_profiles" label="全局通用备用模型">
+                          <Select mode="multiple" allowClear options={llmOpts} placeholder="按尝试顺序选择备用档位" />
                         </Form.Item>
                       </Col>
                     </Row>
+                    <Tabs
+                      size="small"
+                      items={[
+                        { key: 'dispatcher', label: '调度 Agent', scenes: ['duty_chat', 'ticket_symptom', 'ticket_public_finding'] },
+                        { key: 'dws_correlation', label: 'DWS 消息关联' },
+                        { key: 'ticket', label: '工单 Agent' },
+                        { key: 'curator', label: '总结 Agent', scenes: ['recurring_ticket_review'] },
+                        { key: 'memory_reflect', label: '记忆反思' },
+                        { key: 'kb_migrator', label: '知识库迁移' },
+                      ].map(({ key, label, scenes = [] }) => ({
+                        key,
+                        label,
+                        forceRender: true,
+                        children: (
+                          <Row gutter={16}>
+                            <Col xs={24} md={12}>
+                              <Form.Item name={`role_${key}`} label="主模型">
+                                <Select options={key === 'kb_migrator' ? [{ value: '', label: '沿用总结 Agent 的模型' }, ...llmOpts] : llmOptionalOpts} />
+                              </Form.Item>
+                            </Col>
+                            {fallbackField(key, '备用模型')}
+                            {scenes.length > 0 && (
+                              <Col span={24}>
+                                <Typography.Title level={5}>场景模型</Typography.Title>
+                                {scenes.map((scene) => (
+                                  <Row key={scene} gutter={16}>
+                                    {scene === 'duty_chat' && (
+                                      <Col xs={24} md={12}>
+                                        <Form.Item name="role_duty_chat" label="机器人对话主模型">
+                                          <Select options={[{ value: '', label: '沿用调度 Agent 的模型' }, ...llmOpts]} />
+                                        </Form.Item>
+                                      </Col>
+                                    )}
+                                    {fallbackField(scene, `${CHAT_SCENARIOS.find(({ key }) => key === scene)?.label}备用模型`)}
+                                  </Row>
+                                ))}
+                              </Col>
+                            )}
+                          </Row>
+                        ),
+                      }))}
+                    />
+                  </Card>
 
+                  <Card size="small" title="能力模型">
                     <Row gutter={16} style={{ marginTop: 8 }}>
                       <Col xs={24} sm={12} md={8}>
                         <Form.Item name="role_vision" label="视觉理解" extra="独立视觉档位暂未接入。工单 Agent 按对话模型的输入模态处理图片。">
@@ -906,6 +967,7 @@ export function SystemSettingsPage() {
                       </Col>
                     </Row>
                   </Card>
+
                 </Space>
               ),
             },
@@ -1003,6 +1065,14 @@ export function SystemSettingsPage() {
                     />
                   )}
                   <Typography.Title level={5}>运行与上下文</Typography.Title>
+                  <Form.Item
+                    name={['harness', 'simulate_pi']}
+                    label="模拟 PI Agent 调用"
+                    valuePropName="checked"
+                    extra="默认关闭。开启后，新的 Agent 运行使用 PI 风格的系统提示词和工具清单，可能增加输入 Token。"
+                  >
+                    <Switch />
+                  </Form.Item>
                   <Row gutter={16}>
                     <Col xs={24} sm={12} md={8}>
                       <Form.Item name={['harness', 'compaction_trigger_ratio']} label="上下文压缩触发比例">
@@ -1033,7 +1103,7 @@ export function SystemSettingsPage() {
                       </Form.Item>
                     </Col>
                     <Col xs={24} sm={12} md={8}>
-                      <Form.Item name={['harness', 'llm_retry_max']} label="模型重试上限" extra="单次调用失败后的最大尝试次数。">
+                      <Form.Item name={['harness', 'llm_retry_max']} label="每个模型的最大尝试次数" extra="包含首次调用。临时故障按上限重试，确认欠费、额度耗尽或无权限时直接尝试备用档位。">
                         <InputNumber min={1} max={10} style={{ width: '100%' }} />
                       </Form.Item>
                     </Col>
@@ -1177,6 +1247,43 @@ export function SystemSettingsPage() {
         />
       </Form>
 
+      <Modal
+        title={providerEditor && providerEditor.index < 0 ? '添加供应商连接' : '编辑供应商连接'}
+        open={providerEditor !== null}
+        onCancel={() => setProviderEditor(null)}
+        onOk={saveProviderEditor}
+        okText="应用"
+      >
+        {providerEditor && (
+          <Form layout="vertical" component={false}>
+            <Typography.Paragraph type="secondary">
+              {providerPreset(providerEditor.row)?.name ?? '自定义 OpenAI 兼容供应商'}
+            </Typography.Paragraph>
+            <Form.Item label="连接名称" htmlFor="provider-name">
+              <Input id="provider-name" value={providerEditor.row.name} onChange={(e) => setProviderEditor({ ...providerEditor, row: { ...providerEditor.row, name: e.target.value } })} />
+            </Form.Item>
+            <Form.Item label="连接标识" htmlFor="provider-key">
+              <Input id="provider-key" readOnly={providerEditor.index >= 0} value={providerEditor.row.key} onChange={(e) => setProviderEditor({ ...providerEditor, row: { ...providerEditor.row, key: e.target.value } })} />
+            </Form.Item>
+            <Form.Item label="Base URL" htmlFor="provider-url">
+              <Input id="provider-url" value={providerEditor.row.base_url} onChange={(e) => setProviderEditor({ ...providerEditor, row: { ...providerEditor.row, base_url: e.target.value } })} />
+            </Form.Item>
+            <Form.Item label="API Key 环境变量" htmlFor="provider-env">
+              <Input id="provider-env" value={providerEditor.row.api_key_env} onChange={(e) => setProviderEditor({ ...providerEditor, row: { ...providerEditor.row, api_key_env: e.target.value } })} />
+            </Form.Item>
+            <Form.Item label="API Key" htmlFor="provider-key-secret">
+              <Input.Password
+                id="provider-key-secret"
+                autoComplete="new-password"
+                value={providerEditor.row.api_key}
+                placeholder={providerEditor.row.has_api_key ? '留空保留已配置的 Key' : '可留空并使用环境变量'}
+                onChange={(e) => setProviderEditor({ ...providerEditor, row: { ...providerEditor.row, api_key: e.target.value } })}
+              />
+            </Form.Item>
+          </Form>
+        )}
+      </Modal>
+
       <Drawer
         title={editingIdx === null ? '添加模型配置' : `编辑模型配置 · ${draft.key}`}
         open={drawerOpen}
@@ -1235,22 +1342,45 @@ export function SystemSettingsPage() {
               <Select
                 style={{ width: '100%' }}
                 value={draft.provider}
-                options={providers.map((pr) => ({
-                  value: pr.key,
-                  label: pr.name ? `${pr.name} (${pr.key})` : pr.key,
-                }))}
-                onChange={(provider) => setDraft((d) => ({ ...d, provider }))}
+                options={providers.map((pr) => {
+                  const name = pr.name;
+                  return { value: pr.key, label: name ? `${name} (${pr.key})` : pr.key };
+                })}
+                onChange={(provider) => setDraft((d) => ({ ...d, provider, model: '' }))}
               />
             </Col>
             <Col xs={24} md={12}>
               <div style={{ marginBottom: 4 }}>模型 ID</div>
-              <Input
+              <AutoComplete
+                aria-label="模型 ID"
+                style={{ width: '100%' }}
                 value={draft.model}
-                placeholder="例如 qwen3-max / deepseek-chat"
-                onChange={(e) => setDraft((d) => ({ ...d, model: e.target.value }))}
+                placeholder="选择预设或输入自定义模型 ID"
+                options={(draft.kind === 'llm' ? providers.filter((p) => p.key === draft.provider).flatMap((p) => providerPreset(p)?.models ?? []) : []).map((value) => ({ value }))}
+                filterOption={(input, option) => option?.value.toLowerCase().includes(input.toLowerCase()) ?? false}
+                onChange={(model) => setDraft((d) => ({ ...d, model }))}
               />
             </Col>
           </Row>
+
+          {draft.kind === 'llm' && (
+            <div>
+              <div style={{ marginBottom: 4 }}>默认备用档位</div>
+              <Select
+                aria-label="默认备用档位"
+                mode="multiple"
+                allowClear
+                style={{ width: '100%' }}
+                value={draft.fallback ?? []}
+                options={[
+                  ...llmOpts.filter(({ value }) => value !== draft.key && value !== profiles[editingIdx ?? -1]?.key),
+                  ...(draft.fallback ?? []).filter((value) => !llmOpts.some((p) => p.value === value)).map((value) => ({ value, label: value })),
+                ]}
+                placeholder="按尝试顺序选择备用档位"
+                onChange={(fallback) => setDraft((d) => ({ ...d, fallback }))}
+              />
+            </div>
+          )}
 
           {draft.kind === 'llm' && (
             <Row gutter={12} align="middle">

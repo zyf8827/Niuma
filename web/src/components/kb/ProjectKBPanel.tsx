@@ -37,6 +37,7 @@ import type { UploadFile } from 'antd';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
+import { useSearchParams } from 'react-router-dom';
 import type { Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { api } from '../../api/client';
@@ -356,10 +357,7 @@ export function ProjectKBPanel({ projectId }: { projectId: string }) {
   const qc = useQueryClient();
   const [sideMode, setSideMode] = useState<SideMode>('tree');
   const [viewMode, setViewMode] = useState<ViewMode>('preview');
-  const [selection, setSelection] = useState<{ projectId: string; path: string | null }>({
-    projectId,
-    path: null,
-  });
+  const [searchParams, setSearchParams] = useSearchParams();
   const [scopeProject, setScopeProject] = useState(projectId);
   const [treeFilter, setTreeFilter] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
@@ -395,8 +393,13 @@ export function ProjectKBPanel({ projectId }: { projectId: string }) {
     setImportNote('');
   }
 
-  const selectedPath = selection.projectId === projectId ? selection.path : null;
-  const selectPath = (path: string | null) => setSelection({ projectId, path });
+  const selectedPath = searchParams.get('doc');
+  const selectPath = (path: string | null) => {
+    const params = new URLSearchParams(searchParams);
+    if (path) params.set('doc', path);
+    else params.delete('doc');
+    setSearchParams(params, { replace: true });
+  };
 
   if (reasonPath !== selectedPath) {
     setReasonPath(selectedPath);

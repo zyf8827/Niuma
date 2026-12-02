@@ -145,17 +145,18 @@ type ProjectAgentConfig struct {
 
 // ProjectModelConfig supports per-role LLM override or inheritance (empty string = inherit).
 type ProjectModelConfig struct {
-	Default        string `json:"default,omitempty"`
-	Dispatcher     string `json:"dispatcher,omitempty"`
-	DwsCorrelation string `json:"dws_correlation,omitempty"`
-	Ticket         string `json:"ticket,omitempty"`
-	Curator        string `json:"curator,omitempty"`
-	MemoryReflect  string `json:"memory_reflect,omitempty"`
-	KBMigrator     string `json:"kb_migrator,omitempty"`
-	Vision         string `json:"vision,omitempty"`
-	OCR            string `json:"ocr,omitempty"`
-	ASR            string `json:"asr,omitempty"`
-	Rerank         string `json:"rerank,omitempty"`
+	RoleFallbackProfiles map[string][]string `json:"role_fallback_profiles,omitempty"`
+	Default              string              `json:"default,omitempty"`
+	Dispatcher           string              `json:"dispatcher,omitempty"`
+	DwsCorrelation       string              `json:"dws_correlation,omitempty"`
+	Ticket               string              `json:"ticket,omitempty"`
+	Curator              string              `json:"curator,omitempty"`
+	MemoryReflect        string              `json:"memory_reflect,omitempty"`
+	KBMigrator           string              `json:"kb_migrator,omitempty"`
+	Vision               string              `json:"vision,omitempty"`
+	OCR                  string              `json:"ocr,omitempty"`
+	ASR                  string              `json:"asr,omitempty"`
+	Rerank               string              `json:"rerank,omitempty"`
 }
 
 type ProjectSandboxConfig struct {
@@ -167,12 +168,11 @@ type ProjectSandboxConfig struct {
 }
 
 type DispatcherConfig struct {
-	LookbackMinutes     int    `json:"lookback_minutes"`
-	LookbackMaxMessages int    `json:"lookback_max_messages"`
-	MaxStepsPerRun      int    `json:"max_steps_per_run"`
-	MaxTokensPerRun     int    `json:"max_tokens_per_run"`
-	MaxSecondsPerRun    int    `json:"max_seconds_per_run"`
-	ExtraPrompt         string `json:"extra_prompt,omitempty"`
+	LookbackMinutes     int `json:"lookback_minutes"`
+	LookbackMaxMessages int `json:"lookback_max_messages"`
+	MaxStepsPerRun      int `json:"max_steps_per_run"`
+	MaxTokensPerRun     int `json:"max_tokens_per_run"`
+	MaxSecondsPerRun    int `json:"max_seconds_per_run"`
 }
 
 // Resolved fills unspecified dispatcher limits and clamps them to the admin UI range.

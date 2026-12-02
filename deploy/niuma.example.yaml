@@ -8,6 +8,7 @@ server:
   session_secret: "change-me-in-production"
 ldap:
   enabled: false
+  allow_plaintext: false # Only with ldap://. Sends credentials without encryption.
   url: "ldaps://ldap.example.internal:636"
   base_dn: "ou=people,dc=example,dc=internal"
   bind_dn: "cn=niuma,ou=services,dc=example,dc=internal"
@@ -50,6 +51,7 @@ harness:
   # 单次模型调用失败后的最大尝试次数
   llm_retry_max: 3
   log_llm_call_details: false
+  simulate_pi: false
   llm_timeout_sec: 120
 
 notify:
@@ -85,11 +87,28 @@ llm:
     asr: ""
     embedding: ""
     rerank: ""
+  # 未单独指定备用档位的场景按顺序尝试全局通用备用档位。
+  default_fallback_profiles: []
+  # 场景备用档位优先于全局通用配置。
+  role_fallback_profiles: {}
+  #   ticket: ["fast"]
   providers:
     dashscope:
       name: "阿里云百炼 (DashScope)"
       base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1"
       api_key_env: "DASHSCOPE_API_KEY"
+    ark:
+      name: "火山方舟 (字节跳动)"
+      base_url: "https://ark.cn-beijing.volces.com/api/v3"
+      api_key_env: "ARK_API_KEY"
+    mimo_coding:
+      name: "小米 MiMo Token Plan"
+      base_url: "https://token-plan-cn.xiaomimimo.com/v1"
+      api_key_env: "MIMO_CODING_API_KEY"
+    kimi_coding:
+      name: "Kimi Coding Plan"
+      base_url: "https://api.kimi.com/coding/v1"
+      api_key_env: "KIMI_CODING_API_KEY"
     deepseek:
       name: "DeepSeek"
       base_url: "https://api.deepseek.com/v1"
@@ -116,6 +135,6 @@ llm:
     strong:
       kind: "llm"
       provider: "deepseek"
-      model: "deepseek-chat"
+      model: "deepseek-flash"
       max_context: 128000
       fallback: ["dashscope/qwen-max"]

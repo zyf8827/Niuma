@@ -138,7 +138,7 @@ func (s *Server) processTicketAgentEvent(ctx context.Context, runFor time.Durati
 	}
 	defer s.releaseTicketSlot(prj.ID)
 
-	workCtx, stopWork := context.WithCancel(ctx)
+	workCtx, stopWork := context.WithCancel(llm.WithModelRun(ctx))
 	defer stopWork()
 	// Cancel a pending model request when a human takes over or closes the ticket.
 	go func() {
@@ -164,8 +164,9 @@ func (s *Server) processTicketAgentEvent(ctx context.Context, runFor time.Durati
 	harnessCfg := s.cfg.Harness
 	dataDir := s.cfg.Storage.DataDir
 	s.cfgMu.RUnlock()
+	cfg.ProjectFallbackProfiles = prj.AgentConfig.Models.RoleFallbackProfiles
 	resolved, err := llm.ResolveModel(domain.AgentRoleTicket, prj.AgentConfig.Models, cfg)
-	modelAvailable := err == nil && strings.TrimSpace(cfg.Providers[resolved.Profile.Provider].APIKey) != ""
+	modelAvailable := err == nil && llm.HasChatModel(cfg, resolved.Profile, string(domain.AgentRoleTicket), "")
 	if !modelAvailable {
 		if err := s.store.AppendTicketEvent(ctx, newTicketEvent(tk.ID, "agent_run_unavailable", "system",
 			map[string]string{"reason": "请配置工单 Agent 模型档位和供应商凭证"})); err != nil {

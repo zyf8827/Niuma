@@ -70,6 +70,8 @@ export const api = {
   getLDAPSettings: () => request<LDAPSettings>('/api/v1/system/ldap'),
   updateLDAPSettings: (body: Omit<LDAPSettings, 'has_bind_password'> & { bind_password?: string }) =>
     request<LDAPSettings>('/api/v1/system/ldap', { method: 'PUT', body: JSON.stringify(body) }),
+  testLDAPSettings: (body: Omit<LDAPSettings, 'has_bind_password'> & { bind_password?: string }) =>
+    request<void>('/api/v1/system/ldap/test', { method: 'POST', body: JSON.stringify(body) }),
 
   // Projects
   listProjects: () => request<{ items: Project[] }>('/api/v1/projects'),

@@ -152,8 +152,13 @@ func (s *Server) contentChat(ctx context.Context, ticketID string, fromTicketAge
 	s.cfgMu.RLock()
 	cfg := s.cfg.LLM
 	s.cfgMu.RUnlock()
+	scenario := "ticket_symptom"
+	if fromTicketAgent {
+		scenario = "ticket_public_finding"
+	}
+	cfg.ProjectFallbackProfiles = prj.AgentConfig.Models.RoleFallbackProfiles
 	model, err := llm.ResolveModel(domain.AgentRoleDispatcher, prj.AgentConfig.Models, cfg)
-	if err != nil || strings.TrimSpace(cfg.Providers[model.Profile.Provider].APIKey) == "" {
+	if err != nil || !llm.HasChatModel(cfg, model.Profile, string(domain.AgentRoleDispatcher), scenario) {
 		return errors.New("dispatcher model is unavailable")
 	}
 	raw, err := json.Marshal(input)
@@ -167,7 +172,7 @@ func (s *Server) contentChat(ctx context.Context, ticketID string, fromTicketAge
 	if fromTicketAgent {
 		s.publishFlow(prj.ID, ticketID, "dispatcher")
 	}
-	result, err := s.llmGateway(cfg).Chat(run, llm.ChatRequest{ProfileName: model.ProfileName, Messages: []llm.Message{
+	result, err := s.llmGateway(cfg).Chat(run, llm.ChatRequest{ProfileName: model.ProfileName, Scenario: scenario, Messages: []llm.Message{
 		{Role: "system", Content: instruction}, {Role: "user", Content: string(raw)},
 	}})
 	if err != nil {

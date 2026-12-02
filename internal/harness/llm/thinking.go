@@ -54,6 +54,9 @@ func resolveThinkingReplay(prof config.ModelProfile, prov config.ProviderConfig)
 	autoMode := config.ThinkingReplayOff
 	if endpoint, err := url.Parse(prov.BaseURL); err == nil {
 		autoMode, replay.deepSeek = autoThinkingReplay(prof, endpoint)
+		if arkEncryptedThinking(prof, endpoint) {
+			replay.encrypted = true
+		}
 	}
 	if replay.mode == "" || replay.mode == config.ThinkingReplayAuto {
 		replay.mode = autoMode
@@ -63,6 +66,12 @@ func resolveThinkingReplay(prof config.ModelProfile, prov config.ProviderConfig)
 		replay.source = fmt.Sprintf("%x", sha256.Sum256([]byte(source)))
 	}
 	return replay
+}
+
+func arkEncryptedThinking(prof config.ModelProfile, endpoint *url.URL) bool {
+	host, model := strings.ToLower(endpoint.Hostname()), strings.ToLower(prof.Model)
+	return strings.HasPrefix(host, "ark.") && strings.HasSuffix(host, ".volces.com") &&
+		(strings.HasPrefix(model, "doubao-seed-2-1-") || model == "doubao-seed-evolving")
 }
 
 func isMiMoHost(host string) bool {
@@ -113,6 +122,8 @@ func autoThinkingReplay(prof config.ModelProfile, endpoint *url.URL) (config.Thi
 		if model != "deepseek-chat" || thinking["type"] == "enabled" {
 			return config.ThinkingReplayAll, true
 		}
+	case arkEncryptedThinking(prof, endpoint):
+		return config.ThinkingReplayAll, false
 	case isMiMoHost(host):
 		return config.ThinkingReplayToolCalls, false
 	case host == "api.moonshot.cn" || host == "api.moonshot.ai" || host == "api.kimi.com":

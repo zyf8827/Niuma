@@ -15,7 +15,8 @@ export function LoginPage({ onSuccess }: { onSuccess: (u: User) => void }) {
     setLoading(true);
     setError(null);
     try {
-      const res = await api.login(values.username, values.password, values.source);
+      const source = options?.ldap_enabled ? values.source ?? 'ldap' : 'local';
+      const res = await api.login(values.username, values.password, source);
       onSuccess(res.user);
     } catch (e) {
       setError(e instanceof Error ? e.message : '登录失败');
@@ -45,12 +46,12 @@ export function LoginPage({ onSuccess }: { onSuccess: (u: User) => void }) {
           多智能体研发支持与工单排查工作台
         </Typography.Paragraph>
         {error && <Alert type="error" message={error} showIcon style={{ marginBottom: 16 }} />}
-        <Form layout="vertical" onFinish={onFinish} initialValues={{ source: 'local' }}>
+        <Form layout="vertical" onFinish={onFinish}>
           {options?.ldap_enabled && (
-            <Form.Item name="source" label="登录方式">
+            <Form.Item name="source" label="登录方式" initialValue="ldap">
               <Radio.Group options={[
-                { label: '内部账号', value: 'local' },
                 { label: 'LDAP', value: 'ldap' },
+                { label: '内部账号', value: 'local' },
               ]} />
             </Form.Item>
           )}

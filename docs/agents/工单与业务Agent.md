@@ -104,6 +104,8 @@ Web 建单、重开、交回 AI 和补充材料会将工单变化及相应的时
 | `lookback_minutes` / `lookback_max_messages` | 60 分钟 / 200 条 | 回溯窗口，先按时间丢掉更早的消息，再保留最新若干条 |
 | `max_steps_per_run` / `max_tokens_per_run` / `max_seconds_per_run` | 16 步 / 20 万 token / 180 秒 | 单次运行预算 |
 
+项目专属调度规则在「角色记忆 → 调度 Agent」的人工置顶规则（Pinned）中维护。
+
 工具包括 `create_ticket`、`append_to_ticket`、`query_ticket`、`escalate_ticket`、`close_ticket`、`ignore_message` 和 `reply_duty`。每轮执行第一个有效处置动作。系统生成回执和进度，职责说明由独立的受限对话请求生成。调度主循环的自由文本只留在运行记录。没有有效动作时，先在本轮要求模型改用工具，仍未完成则走入站队列的重试。未配置调度模型档位或供应商凭证时，消息保留待处理，配置补齐后重试。
 
 - 建单与显式补单的确认消息和工单变更同事务写入，发送确认后记录回执。人工模式的补充保持静默。群聊无 @ 的精确引用可静默补充到原工单。补充材料进入等待补充的工单后，工单恢复为排查中。

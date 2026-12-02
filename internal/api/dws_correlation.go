@@ -278,8 +278,9 @@ func (s *Server) matchDwsReviews(ctx context.Context, projectID string, reviews 
 	s.cfgMu.RLock()
 	cfg := s.cfg.LLM
 	s.cfgMu.RUnlock()
+	cfg.ProjectFallbackProfiles = prj.AgentConfig.Models.RoleFallbackProfiles
 	resolved, err := llm.ResolveModel(domain.AgentRoleDwsCorrelation, prj.AgentConfig.Models, cfg)
-	if err != nil || strings.TrimSpace(cfg.Providers[resolved.Profile.Provider].APIKey) == "" {
+	if err != nil || !llm.HasChatModel(cfg, resolved.Profile, string(domain.AgentRoleDwsCorrelation), "") {
 		return errDwsModelUnavailable
 	}
 	var inputs []dwscorrelation.Message

@@ -621,7 +621,7 @@ export function TicketDetailPage() {
                       timelineItems.length === 0 ? (
                         <Typography.Text type="secondary">暂无时间线记录</Typography.Text>
                       ) : (
-                        <TicketTimeline events={timelineItems} />
+                        <TicketTimeline events={timelineItems} projectId={ticket.project_id} />
                       ),
                   },
                   {
