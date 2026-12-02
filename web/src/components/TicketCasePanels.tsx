@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button, Card, Input, Select, Space, Tag, Typography, message } from 'antd';
 import { useState } from 'react';
-import type { Ticket, TicketEvent } from '../types/domain';
+import type { Ticket } from '../types/domain';
 import { api } from '../api/client';
 import { TicketSymptom } from './TicketSymptom';
 
@@ -203,30 +203,21 @@ export function TicketPhenomenonPanel({ ticket }: { ticket: Ticket }) {
   );
 }
 
-export function TicketRelationsPanel({ ticket, timeline }: { ticket: Ticket; timeline: TicketEvent[] }) {
+export function TicketRelationsPanel({ ticket }: { ticket: Ticket }) {
   const id = ticket.id;
   const qc = useQueryClient();
   const [dupTarget, setDupTarget] = useState('');
   const [dupEditing, setDupEditing] = useState(false);
-  const [dupReason, setDupReason] = useState('');
-  const [dupEvidenceIds, setDupEvidenceIds] = useState<string[]>([]);
   const [reviewAction, setReviewAction] = useState('recheck');
   const [reviewReasons, setReviewReasons] = useState('');
-
-  const duplicateEvidence = dupEditing ? timeline.flatMap((event) => {
-    const content = event.payload?.content_md;
-    if (event.type !== 'tech_assist_replied' || typeof content !== 'string' || !content.trim()) return [];
-    return [{ type: 'tech_assist', source: event.id, excerpt: Array.from(content.trim()).slice(0, 200).join('') }];
-  }) : [];
-  const selectedDupEvidence = duplicateEvidence.filter((item) => dupEvidenceIds.includes(item.source));
 
   const duplicates = useQuery({
     queryKey: ['ticket-duplicates', id],
     queryFn: () => request<DuplicatesPayload>(`/api/v1/tickets/${id}/duplicates`),
   });
-  const resolvedTickets = useQuery({
+  const relatedTickets = useQuery({
     queryKey: ['tickets', 'duplicate-targets', ticket.project_id],
-    queryFn: () => api.listTickets({ project_id: ticket.project_id, status: 'closed' }),
+    queryFn: () => api.listTickets({ project_id: ticket.project_id }),
     enabled: dupEditing,
   });
   const refresh = () => {
@@ -238,24 +229,17 @@ export function TicketRelationsPanel({ ticket, timeline }: { ticket: Ticket; tim
   };
 
   const dupMut = useMutation({
-    mutationFn: async (target: string | null) => {
-      const original = target ? await request<Ticket>(`/api/v1/tickets/${encodeURIComponent(target)}`) : undefined;
-      return request(`/api/v1/tickets/${id}/duplicate`, {
+    mutationFn: (target: string | null) =>
+      request(`/api/v1/tickets/${id}/duplicate`, {
         method: 'PUT',
         body: JSON.stringify({
           target_id: target,
-          target_revision: original?.revision,
           expected_revision: ticket.revision,
-          reason: dupReason.trim(),
-          evidence: target ? selectedDupEvidence : undefined,
           client_request_id: newRequestId(),
         }),
-      });
-    },
+      }),
     onSuccess: () => {
       setDupTarget('');
-      setDupReason('');
-      setDupEvidenceIds([]);
       setDupEditing(false);
       message.success('已更新工单关联');
       refresh();
@@ -287,14 +271,13 @@ export function TicketRelationsPanel({ ticket, timeline }: { ticket: Ticket; tim
   const dup = duplicates.data;
 
   return (
-    <Card title="工单关联" extra={dup?.active_count ? <Tag>有效重复 {dup.active_count} 单</Tag> : null}>
+    <Card title="工单关联">
       <Space direction="vertical" size={8} style={{ width: '100%' }}>
         {duplicates.isError && duplicates.error instanceof Error && (
           <Typography.Text type="danger">{duplicates.error.message}</Typography.Text>
         )}
         {dup?.duplicate_of && (
           <Typography.Text>
-            重复于{' '}
             <Typography.Link href={`/tickets/${dup.duplicate_of.target_id}`}>{refLabel(dup.duplicate_of)}</Typography.Link>
           </Typography.Text>
         )}
@@ -308,7 +291,10 @@ export function TicketRelationsPanel({ ticket, timeline }: { ticket: Ticket; tim
         )}
         {dup?.last_report_at && <Typography.Text type="secondary">最近报告 {new Date(dup.last_report_at).toLocaleString('zh-CN')}</Typography.Text>}
         {!dupEditing && ticket.revision !== undefined && (
-          <Button onClick={() => setDupEditing(true)}>编辑重复关联</Button>
+          <Button onClick={() => {
+            setDupTarget(dup?.duplicate_of?.target_id ?? '');
+            setDupEditing(true);
+          }}>{dup?.duplicate_of ? '编辑关联' : '关联工单'}</Button>
         )}
         {dupEditing && (
           <>
@@ -317,50 +303,31 @@ export function TicketRelationsPanel({ ticket, timeline }: { ticket: Ticket; tim
               showSearch
               optionFilterProp="label"
               aria-label="关联工单"
-              placeholder="选择同项目已解决工单"
+              placeholder="选择同项目工单"
               value={dupTarget || undefined}
               onChange={(id) => setDupTarget(id ?? '')}
-              options={(resolvedTickets.data?.items ?? [])
-                .filter((item) => item.id !== id && ['resolved', 'reporter_confirmed', 'fixed'].includes(item.resolution ?? ''))
+              options={(relatedTickets.data?.items ?? [])
+                .filter((item) => item.id !== id)
                 .map((item) => ({ value: item.id, label: `${item.number} ${item.title}` }))}
-              notFoundContent="暂无符合条件的已解决工单"
-              loading={resolvedTickets.isFetching}
-              style={{ width: '100%' }}
-            />
-            <Input
-              aria-label="关联原因"
-              placeholder="关联或撤销原因"
-              value={dupReason}
-              onChange={(e) => setDupReason(e.target.value)}
-            />
-            <Select
-              mode="multiple"
-              allowClear
-              aria-label="重复关联依据"
-              placeholder="选择本单技术协助回复"
-              notFoundContent="本单暂无可选的技术协助回复"
-              value={dupEvidenceIds}
-              onChange={setDupEvidenceIds}
-              options={duplicateEvidence.map((item) => ({ value: item.source, label: item.excerpt }))}
+              notFoundContent="暂无其他工单"
+              loading={relatedTickets.isFetching}
               style={{ width: '100%' }}
             />
             <Space wrap>
               <Button disabled={dupMut.isPending} onClick={() => {
                 setDupEditing(false);
                 setDupTarget('');
-                setDupReason('');
-                setDupEvidenceIds([]);
               }}>取消</Button>
               <Button
                 type="primary"
-                disabled={!dupTarget.trim() || !dupReason.trim() || selectedDupEvidence.length === 0}
+                disabled={!dupTarget || dupMut.isPending}
                 loading={dupMut.isPending}
                 onClick={() => dupMut.mutate(dupTarget.trim())}
               >
-                标记重复
+                保存关联
               </Button>
               <Button
-                disabled={!dup?.duplicate_of || !dupReason.trim()}
+                disabled={!dup?.duplicate_of || dupMut.isPending}
                 loading={dupMut.isPending}
                 onClick={() => dupMut.mutate(null)}
               >

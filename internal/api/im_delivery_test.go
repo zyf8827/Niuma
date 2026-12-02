@@ -123,7 +123,8 @@ func TestIMAccounts_DurableCallbacksAndGuard(t *testing.T) {
 	for _, item := range items {
 		if item.ConversationID == "both" {
 			events, err := st.ListTicketEvents(ctx, item.ID)
-			if err != nil || s.ticketSource(ctx, item, events).ConversationName != "现场支持群" {
+			if err != nil || s.ticketSource(ctx, item, events).ConversationName != "现场支持群" ||
+				s.ticketListItems(ctx, []*domain.Ticket{item})[0].Source != s.ticketSource(ctx, item, events) {
 				t.Fatalf("group title not preserved: %v", err)
 			}
 			if item.SourceAccountID != a.ID {
@@ -181,8 +182,9 @@ func TestIMAccounts_DurableCallbacksAndGuard(t *testing.T) {
 	public := httptest.NewRecorder()
 	s.Router().ServeHTTP(public, req)
 	var view publicTicket
+	listSource := s.ticketListItems(ctx, []*domain.Ticket{direct})[0].Source
 	if public.Code != http.StatusOK || json.Unmarshal(public.Body.Bytes(), &view) != nil ||
-		view.Source.ConversationName != "测试提问人" || view.ProblemPhenomenon != direct.AIConclusion.ProblemPhenomenon || view.UserAdvice != direct.AIConclusion.UserAdvice ||
+		view.Source != listSource || view.Source.ConversationName != "测试提问人" || view.ProblemPhenomenon != direct.AIConclusion.ProblemPhenomenon || view.UserAdvice != direct.AIConclusion.UserAdvice ||
 		strings.Contains(public.Body.String(), "INTERNAL_") {
 		t.Fatalf("unexpected public conclusion: %d %s", public.Code, public.Body)
 	}

@@ -123,12 +123,14 @@ func (m *MemoryStore) changeTicketDuplicate(t *domain.Ticket, r *domain.TicketDu
 		}
 		return nil, nil
 	}
+	var targetResolved bool
 	if r.TargetID != "" {
 		target := m.tickets[r.TargetID]
 		if target == nil || target.ProjectID != current.ProjectID {
 			return nil, ErrNotFound
 		}
-		if !ResolvedOriginal(target) || target.Revision != r.TargetRevision || m.duplicates[target.ID] != nil || target.ID == t.ID {
+		targetResolved = ResolvedOriginal(target)
+		if (r.Actor == "agent:ticket" && !targetResolved) || target.Revision != r.TargetRevision || m.duplicates[target.ID] != nil || target.ID == t.ID {
 			return nil, ErrConflict
 		}
 		if review := m.kbReviews[target.ID]; review != nil && (review.State == "needs_review" || review.State == "rechecking") && r.Actor == "agent:ticket" {
@@ -144,14 +146,16 @@ func (m *MemoryStore) changeTicketDuplicate(t *domain.Ticket, r *domain.TicketDu
 		m.duplicates = make(map[string]*domain.TicketDuplicate)
 	}
 	if old != nil {
-		if old.TargetID != r.TargetID {
+		if old.TargetID != r.TargetID && m.kbReviews[old.TargetID] != nil {
 			m.enqueueKBReview(old.TargetID, true)
 		}
 		delete(m.duplicates, t.ID)
 	}
 	if r.TargetID != "" {
 		m.duplicates[t.ID] = copyDuplicate(r)
-		m.enqueueKBReview(r.TargetID, false)
+		if targetResolved {
+			m.enqueueKBReview(r.TargetID, false)
+		}
 	}
 	t.Revision++
 	m.tickets[t.ID] = cloneTicket(t)
@@ -239,22 +243,23 @@ func (p *PostgresStore) ChangeTicketDuplicate(ctx context.Context, t *domain.Tic
 		}
 		return nil
 	}
+	var targetResolved bool
 	if r.TargetID != "" {
 		if r.TargetID == t.ID {
 			return ErrConflict
 		}
 		var valid bool
-		err := tx.QueryRow(ctx, `SELECT revision=$2 AND status='closed' AND (
+		err := tx.QueryRow(ctx, `SELECT status='closed' AND (
 			(resolution='fixed' AND btrim(fixed_version)<>'') OR
 			(resolution IN ('resolved','reporter_confirmed') AND
-			 (btrim(human_conclusion_md)<>'' OR CASE WHEN jsonb_typeof(ai_conclusion->'evidence')='array' THEN jsonb_array_length(ai_conclusion->'evidence')>0 ELSE false END)))
-			AND NOT EXISTS(SELECT 1 FROM ticket_duplicates WHERE ticket_id=$1 OR original_id=$3)
+			 (btrim(human_conclusion_md)<>'' OR CASE WHEN jsonb_typeof(ai_conclusion->'evidence')='array' THEN jsonb_array_length(ai_conclusion->'evidence')>0 ELSE false END))),
+			revision=$2 AND NOT EXISTS(SELECT 1 FROM ticket_duplicates WHERE ticket_id=$1 OR original_id=$3)
 			AND NOT ($4='agent:ticket' AND EXISTS(SELECT 1 FROM ticket_kb_reviews WHERE original_id=$1 AND state IN ('needs_review','rechecking')))
-			FROM tickets WHERE id=$1`, r.TargetID, r.TargetRevision, t.ID, r.Actor).Scan(&valid)
+			FROM tickets WHERE id=$1`, r.TargetID, r.TargetRevision, t.ID, r.Actor).Scan(&targetResolved, &valid)
 		if err != nil {
 			return err
 		}
-		if !valid {
+		if !valid || (r.Actor == "agent:ticket" && !targetResolved) {
 			return ErrConflict
 		}
 		data, err := json.Marshal(&r)
@@ -270,11 +275,11 @@ func (p *PostgresStore) ChangeTicketDuplicate(ctx context.Context, t *domain.Tic
 		return err
 	}
 	if old != nil && old.TargetID != r.TargetID {
-		if err := queueKBReview(ctx, tx, old.TargetID, true, false); err != nil {
+		if err := queueKBReview(ctx, tx, old.TargetID, true, true); err != nil {
 			return err
 		}
 	}
-	if r.TargetID != "" {
+	if targetResolved {
 		if err := queueKBReview(ctx, tx, r.TargetID, false, false); err != nil {
 			return err
 		}

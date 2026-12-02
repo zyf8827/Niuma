@@ -772,7 +772,7 @@ func (s *Server) handleListTickets(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": s.ticketListItems(r.Context(), items, q.Get("project_id"))})
+	writeJSON(w, http.StatusOK, map[string]any{"items": s.ticketListItems(r.Context(), items)})
 }
 
 func (s *Server) handleListProjectTickets(w http.ResponseWriter, r *http.Request) {
@@ -788,7 +788,7 @@ func (s *Server) handleListProjectTickets(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": s.ticketListItems(r.Context(), items, chi.URLParam(r, "id"))})
+	writeJSON(w, http.StatusOK, map[string]any{"items": s.ticketListItems(r.Context(), items)})
 }
 
 func (s *Server) handleCreateTicket(w http.ResponseWriter, r *http.Request) {

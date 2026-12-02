@@ -650,7 +650,7 @@ export function TicketDetailPage() {
 
         <Col xs={24} xl={8}>
           <Space direction="vertical" size={16} style={{ width: '100%' }}>
-            <TicketRelationsPanel key={ticket.id} ticket={ticket} timeline={timelineItems} />
+            <TicketRelationsPanel key={ticket.id} ticket={ticket} />
             <Card title="工单属性">
             <Descriptions column={1} size="small">
               <Descriptions.Item label="来源渠道">{sourceTag}</Descriptions.Item>

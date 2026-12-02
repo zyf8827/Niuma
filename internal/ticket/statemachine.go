@@ -353,9 +353,9 @@ func milestoneText(ev *domain.TicketEvent) (string, bool) {
 			return "", false
 		}
 		if ev.Type == "duplicate_unlinked" {
-			return "已更正已知问题关联", true
+			return "已撤销工单关联", true
 		}
-		return "已关联已知问题", true
+		return "已关联工单", true
 	default:
 		return "", false
 	}

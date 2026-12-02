@@ -15,17 +15,18 @@ type ticketSource struct {
 	ConversationName string `json:"conversation_name,omitempty"`
 }
 
-func describeTicketSource(tk *domain.Ticket) ticketSource {
+func describeTicketSource(tk *domain.Ticket, events []*domain.TicketEvent) ticketSource {
 	source := ticketSource{Platform: tk.SourcePlatform(), ConversationType: tk.ConversationType}
 	if source.Platform == "web" {
 		source.ConversationType = ""
+	} else {
+		source.ConversationName = ticketConversationName(tk, events)
 	}
 	return source
 }
 
 func (s *Server) ticketSource(ctx context.Context, tk *domain.Ticket, events []*domain.TicketEvent) ticketSource {
-	source := describeTicketSource(tk)
-	source.ConversationName = ticketConversationName(tk, events)
+	source := describeTicketSource(tk, events)
 	if tk.SourceAccountID != "" {
 		if a, err := s.imAccount(ctx, tk.ProjectID, tk.SourceAccountID); err == nil && a.Platform == source.Platform {
 			source.BotName = a.Name
@@ -64,21 +65,24 @@ type ticketListItem struct {
 	Source ticketSource `json:"source"`
 }
 
-func (s *Server) ticketListItems(ctx context.Context, tickets []*domain.Ticket, projectID string) []ticketListItem {
+func (s *Server) ticketListItems(ctx context.Context, tickets []*domain.Ticket) []ticketListItem {
 	result := make([]ticketListItem, 0, len(tickets))
 	byID := map[string]domain.IMAccount{}
+	loadedProjects := map[string]bool{}
 	for _, tk := range tickets {
-		if tk.SourceAccountID != "" {
-			if accounts, err := s.store.ListIMAccounts(ctx, projectID); err == nil {
+		if tk.SourceAccountID != "" && !loadedProjects[tk.ProjectID] {
+			loadedProjects[tk.ProjectID] = true
+			if accounts, err := s.store.ListIMAccounts(ctx, tk.ProjectID); err == nil {
 				for _, a := range accounts {
 					byID[a.ID] = a
 				}
 			}
-			break
 		}
-	}
-	for _, tk := range tickets {
-		source := describeTicketSource(tk)
+		var events []*domain.TicketEvent
+		if tk.ConversationType == "group" {
+			events, _ = s.store.ListTicketEvents(ctx, tk.ID)
+		}
+		source := describeTicketSource(tk, events)
 		if a, ok := byID[tk.SourceAccountID]; ok && a.ProjectID == tk.ProjectID && a.Platform == source.Platform {
 			source.BotName = a.Name
 		}

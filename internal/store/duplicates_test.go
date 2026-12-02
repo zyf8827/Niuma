@@ -94,6 +94,26 @@ func checkDuplicatePersistence(t *testing.T, st Store) {
 		t.Fatalf("stale knowledge is usable: %v %v", blocked, err)
 	}
 
+	openTarget := &domain.Ticket{ID: domain.NewID("tkt"), ProjectID: p.ID, Number: p.Key + "-3", Status: domain.TicketStatusAnswered, CreatedAt: now}
+	if err := st.CreateTicket(ctx, openTarget); err != nil {
+		t.Fatal(err)
+	}
+	rel.TargetID, rel.TargetRevision = openTarget.ID, openTarget.Revision
+	if err := st.ChangeTicketDuplicate(ctx, child, rel); !errors.Is(err, ErrConflict) {
+		t.Fatalf("agent linked an unresolved target: %v", err)
+	}
+	rel.Actor = "human:engineer"
+	if err := st.ChangeTicketDuplicate(ctx, child, rel); err != nil {
+		t.Fatalf("manual association to answered ticket failed: %v", err)
+	}
+	edge, _, err := st.TicketDuplicates(ctx, child.ID)
+	if err != nil || edge == nil || edge.TargetID != openTarget.ID || len(edge.Evidence) != 0 {
+		t.Fatalf("manual association=%+v err=%v", edge, err)
+	}
+	if _, err := st.GetTicketKBReview(ctx, openTarget.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unresolved target scheduled for knowledge review: %v", err)
+	}
+
 }
 
 func TestAssistDeliveries_ExpiredSendIsUnknown(t *testing.T) {
