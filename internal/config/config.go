@@ -147,6 +147,8 @@ type RetentionConfig struct {
 
 const EmbeddingRole = "embedding"
 
+const DutyChatRole = "duty_chat"
+
 type ModelKind string
 
 const (

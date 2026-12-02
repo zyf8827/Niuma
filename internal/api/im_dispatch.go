@@ -11,6 +11,7 @@ import (
 
 	"niuma/internal/agents/dispatcher"
 	"niuma/internal/channel"
+	"niuma/internal/config"
 	"niuma/internal/conversation"
 	"niuma/internal/domain"
 	"niuma/internal/harness/llm"
@@ -234,15 +235,20 @@ func (s *Server) runChannelDispatcher(ctx context.Context, prj *domain.Project, 
 	if decision.Action == "attach" && decision.Best != nil {
 		linkedTicketID = decision.Best.TicketID
 	}
+	dutyProfile := strings.TrimSpace(llmCfg.RoleDefaultProfiles[config.DutyChatRole])
+	if dutyProfile == "" {
+		dutyProfile = resolved.ProfileName
+	}
 	var action, affectedID string
 	s.publishFlow(prj.ID, imFlowNode(merged.AccountID, merged.Channel), "dispatcher")
 	_, _, runErr := orch.RunOnce(ctx, prj, merged.ConvPlatformID, resolved.ProfileName, triggerReason,
 		openTickets, windowCopy, merged, dispatcher.RunOptions{
-			MaxContext:     resolved.Profile.MaxContext,
-			Compaction:     s.harnessCompaction(resolved.Profile.MaxContext),
-			Publish:        s.sse.Publish,
-			SilentFollowUp: silentFollowUp,
-			LinkedTicketID: linkedTicketID,
+			MaxContext:      resolved.Profile.MaxContext,
+			Compaction:      s.harnessCompaction(resolved.Profile.MaxContext),
+			Publish:         s.sse.Publish,
+			SilentFollowUp:  silentFollowUp,
+			LinkedTicketID:  linkedTicketID,
+			DutyChatProfile: dutyProfile,
 			OnAction: func(a, id string) {
 				if a == "replied" && action != "" {
 					return

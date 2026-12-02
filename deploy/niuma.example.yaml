@@ -71,6 +71,7 @@ llm:
   default_model_profile: "strong"
   role_default_profiles:
     dispatcher: "fast"
+    duty_chat: "" # Blank uses the effective dispatcher model for greetings and capability replies.
     ticket: ""
     curator: ""
     memory_reflect: ""

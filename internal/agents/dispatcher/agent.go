@@ -31,7 +31,7 @@ func BuildSystemPrompt(prj *domain.Project, mem *memory.Manager) string {
 	b.WriteString("\n## 硬约束（绝不可违反）\n")
 	b.WriteString("1. 非技术口径：对外回复严禁出现代码路径、文件名、表名、SQL、堆栈、异常类名等技术术语，只用清晰易懂的业务语言说明状态或操作建议。\n")
 	b.WriteString("2. 转人工彻底静默：凡 handling_mode=human 的工单（已转人工/人工接管），严禁发送任何消息；有补充时调用 append_to_ticket 静默归档，否则调用 ignore_message 并传入人工工单 ID。\n")
-	b.WriteString("3. 非业务消息绝不建单：询问机器人职责（如“你能做什么”）、测试消息、调试台连通性消息（如“测试”“你好，这是一条来自钉钉调试台的消息”）、纯打招呼/寒暄、内部闲聊、纯礼貌致谢（非确认关单），以及未提供新线索的纯催问进展，一律不得调用 create_ticket。\n")
+	b.WriteString("3. 非业务消息绝不建单：询问机器人职责（如“你能做什么”“你擅长什么”“这个项目你支持哪些事项”）、测试消息、调试台连通性消息（如“测试”“你好，这是一条来自钉钉调试台的消息”）、纯打招呼/寒暄、内部闲聊、纯礼貌致谢（非确认关单），以及未提供新线索的纯催问进展，一律不得调用 create_ticket。\n")
 	b.WriteString("4. 主动触发必回应、闲聊不接话茬：凡私聊或群聊主动 @ 机器人（除关联已转人工 handling_mode=human 工单外），严禁静默忽略；收到闲聊、寒暄、打招呼、测试或询问机器人职责（如“你能做什么”）时，必须调用 reply_duty 说明本职工作，但绝不能接话茬或顺着闲聊话题展开讨论（不要附和天气、吃饭、玩笑等日常话题），只需简要说明自己的本职工作（负责受理系统技术支持问题、建单排查、同步工单进展）并引导对方如有问题可直接描述现象或提供工单号。\n")
 	b.WriteString("5. 工单链接规范：回复关联工单时传入 ticket_id，系统会附上工单链接；回复正文不要写工单网址。\n")
 	b.WriteString("6. 合并去重：回溯窗口里紧挨着的连续消息属于同一次来访，同一件事只建一张工单；建单标题须提炼核心现象（去掉 @人名 与口水词），摘要须整合回溯窗口里的前序图片/视频与多人上下文。\n")
@@ -224,12 +224,13 @@ func formatTicketParticipants(t *domain.Ticket) string {
 }
 
 type RunOptions struct {
-	MaxContext     int
-	Compaction     runtime.CompactionConfig
-	Publish        runtime.EventSink
-	OnAction       func(action, ticketID string)
-	SilentFollowUp bool
-	LinkedTicketID string
+	MaxContext      int
+	Compaction      runtime.CompactionConfig
+	Publish         runtime.EventSink
+	OnAction        func(action, ticketID string)
+	SilentFollowUp  bool
+	LinkedTicketID  string
+	DutyChatProfile string
 }
 
 type Orchestrator struct {
@@ -238,6 +239,7 @@ type Orchestrator struct {
 	sender                channel.Sender
 	guard                 *channel.OutboundGuard
 	runner                *runtime.Runner
+	provider              llm.Provider
 	OnSnapshotRepos       func(ctx context.Context, prj *domain.Project) []domain.RepoSnapshot
 	OnHandoff             func(from, to string)
 	OnTicketClosed        func(ticketID string)
@@ -253,11 +255,12 @@ func NewOrchestrator(st store.Store, mem *memory.Manager, sender channel.Sender,
 		guard = channel.NewOutboundGuard()
 	}
 	return &Orchestrator{
-		store:  st,
-		mem:    mem,
-		sender: sender,
-		guard:  guard,
-		runner: runtime.NewRunner(provider),
+		store:    st,
+		mem:      mem,
+		sender:   sender,
+		guard:    guard,
+		runner:   runtime.NewRunner(provider),
+		provider: provider,
 	}
 }
 
@@ -432,7 +435,12 @@ func (o *Orchestrator) RunOnce(
 		if action == "" {
 			err = errMissingDispatchAction
 		} else if o.sender != nil && !opts.SilentFollowUp {
-			sent, replyErr := o.replyToAction(ctx, convID, inbound, action, ticketID, explicitTrigger, acceptsTicket)
+			replyCtx := llm.WithCallAttr(ctx, llm.CallAttr{ProjectID: prj.ID, RunID: run.ID, Role: string(domain.AgentRoleDispatcher)})
+			var dutyText string
+			if action == "duty" {
+				dutyText = o.dutyReply(replyCtx, opts.DutyChatProfile, prj, inbound.Text)
+			}
+			sent, replyErr := o.replyToAction(ctx, convID, inbound, action, ticketID, explicitTrigger, acceptsTicket, dutyText)
 			err = replyErr
 			if sent && opts.OnAction != nil {
 				opts.OnAction("replied", ticketID)
@@ -790,8 +798,6 @@ func lookupSenderName(window []channel.InboundMessage, senderID string) string {
 	return ""
 }
 
-const defaultDispatcherDutyReply = "您好，我是 NiuMa 技术支持调度助手，主要负责受理系统问题、建单排查及同步处理进展。如有需要处理的问题，请直接描述具体现象或提供工单号。"
-
 func isExplicitTrigger(convType channel.ConvType, mentionsBot bool, trigger string) bool {
 	return convType == channel.ConvDirect || mentionsBot || (trigger != "" && trigger != "im.context")
 }
@@ -1120,9 +1126,9 @@ func (t *replyDutyTool) Run(_ context.Context, args json.RawMessage, _ *tool.Env
 	return tool.Result{Output: "duty reply selected"}, nil
 }
 
-func (o *Orchestrator) replyToAction(ctx context.Context, convID string, inbound channel.InboundMessage, action, ticketID string, explicitTrigger bool, acceptsTicket func(*domain.Ticket) bool) (bool, error) {
+func (o *Orchestrator) replyToAction(ctx context.Context, convID string, inbound channel.InboundMessage, action, ticketID string, explicitTrigger bool, acceptsTicket func(*domain.Ticket) bool, dutyText string) (bool, error) {
 	if action == "duty" {
-		err := o.sendReply(ctx, convID, inbound, nil, defaultDispatcherDutyReply)
+		err := o.sendReply(ctx, convID, inbound, nil, dutyText)
 		return err == nil, err
 	}
 	if action != "created" && !(explicitTrigger && (action == "appended" || action == "queried" || action == "closed")) {

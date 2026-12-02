@@ -186,6 +186,7 @@ export function SystemSettingsPage() {
     form.setFieldsValue({
       llm_default: data.llm.default_model_profile,
       role_dispatcher: data.llm.role_default_profiles?.dispatcher ?? '',
+      role_duty_chat: data.llm.role_default_profiles?.duty_chat ?? '',
       role_dws_correlation: data.llm.role_default_profiles?.dws_correlation ?? '',
       role_ticket: data.llm.role_default_profiles?.ticket ?? '',
       role_curator: data.llm.role_default_profiles?.curator ?? '',
@@ -277,6 +278,7 @@ export function SystemSettingsPage() {
         default_model_profile: v.llm_default ?? '',
         role_default_profiles: {
           dispatcher: v.role_dispatcher ?? '',
+          duty_chat: v.role_duty_chat ?? '',
           dws_correlation: v.role_dws_correlation ?? '',
           ticket: v.role_ticket ?? '',
           curator: v.role_curator ?? '',
@@ -843,6 +845,11 @@ export function SystemSettingsPage() {
                       <Col xs={24} sm={12} md={8}>
                         <Form.Item name="role_dispatcher" label="调度 Agent">
                           <Select options={llmOptionalOpts} />
+                        </Form.Item>
+                      </Col>
+                      <Col xs={24} sm={12} md={8}>
+                        <Form.Item name="role_duty_chat" label="机器人对话模型" extra="结合项目档案回应招呼和能力问题。">
+                          <Select options={[{ value: '', label: '沿用调度 Agent 的模型' }, ...llmOpts]} />
                         </Form.Item>
                       </Col>
                       <Col xs={24} sm={12} md={8}>

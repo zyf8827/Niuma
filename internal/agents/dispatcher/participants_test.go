@@ -344,7 +344,7 @@ func TestOrchestrator_ExplicitMentionOrDirectGreetingRejectsIgnoreAndRepliesDuty
 	if !sawIgnoreErr {
 		t.Fatal("expected ignore_message on explicit @BOT without human ticket to return error")
 	}
-	if !strings.Contains(sender.text, "技术支持调度助手") {
+	if !strings.Contains(sender.text, "Greet技术支持助手") {
 		t.Fatalf("expected duty reply, got %q", sender.text)
 	}
 	if !reflect.DeepEqual(sender.mentions, []string{"u_chat"}) {
@@ -354,25 +354,50 @@ func TestOrchestrator_ExplicitMentionOrDirectGreetingRejectsIgnoreAndRepliesDuty
 		t.Fatalf("expected 0 tickets for greeting, got %d", len(tks))
 	}
 
-	// 2. Direct chat role inquiry uses the same fixed reply without mentions.
+	// 2. Direct chat capability inquiries use the separate, tool-free model.
+	prj.Name = "听鉴"
+	prj.ProfileMD = "听鉴项目支持询问工作台和笔录录制。"
 	dmSender := &captureMentionsSender{}
+	const reply = "我擅长受理询问工作台和笔录录制的问题，您可以直接描述遇到的现象。"
+	answer := reply
+	var chatCalls int
 	dmOrch := NewOrchestrator(st, nil, dmSender, channel.NewOutboundGuard(), &funcProvider{
-		fn: func(_ context.Context, _ llm.ChatRequest) (*llm.ChatResponse, error) {
+		fn: func(_ context.Context, req llm.ChatRequest) (*llm.ChatResponse, error) {
+			if req.ProfileName == "fast-chat" {
+				chatCalls++
+				if len(req.Tools) != 0 || len(req.Messages) != 2 || req.Messages[1].Content != "你擅长什么？" ||
+					!strings.Contains(req.Messages[0].Content, prj.ProfileMD) ||
+					!strings.Contains(req.Messages[0].Content, "听鉴技术支持助手") {
+					t.Fatalf("unexpected duty model request: %+v", req)
+				}
+				return &llm.ChatResponse{FinishReason: "stop", Message: llm.Message{Role: "assistant", Content: answer}}, nil
+			}
 			return toolCallResponse("reply_duty", `{}`), nil
 		},
 	})
 	dmInbound := channel.InboundMessage{
 		Channel: "dingtalk", ConvPlatformID: "cid_dm_grt", ConvType: channel.ConvDirect,
-		PlatformMsgID: "m_dm_grt", SenderID: "u_dm", SenderName: "小红", Text: "你能做什么？",
+		PlatformMsgID: "m_dm_grt", SenderID: "u_dm", SenderName: "小红", Text: "你擅长什么？",
 	}
-	if _, _, err := dmOrch.RunOnce(ctx, prj, "cid_dm_grt", "strong", "im.direct", nil, []channel.InboundMessage{dmInbound}, dmInbound, RunOptions{}); err != nil {
-		t.Fatalf("DM RunOnce failed: %v", err)
+	runDuty := func() {
+		t.Helper()
+		if _, _, err := dmOrch.RunOnce(ctx, prj, "cid_dm_grt", "strong", "im.direct", nil, []channel.InboundMessage{dmInbound}, dmInbound, RunOptions{DutyChatProfile: "fast-chat"}); err != nil {
+			t.Fatalf("DM RunOnce failed: %v", err)
+		}
 	}
-	if dmSender.text != defaultDispatcherDutyReply {
-		t.Fatalf("expected default duty reply for direct greeting, got %q", dmSender.text)
+	runDuty()
+	if dmSender.text != reply || len(dmSender.mentions) != 0 || chatCalls != 1 {
+		t.Fatalf("unexpected direct reply %q mentions=%v chatCalls=%d", dmSender.text, dmSender.mentions, chatCalls)
 	}
-	if len(dmSender.mentions) != 0 {
-		t.Fatalf("expected no mentions in direct chat, got %v", dmSender.mentions)
+	answer = "请打开 https://example.invalid/ 查看。"
+	runDuty()
+	if !strings.Contains(dmSender.text, "听鉴技术支持助手") || strings.Contains(dmSender.text, "https://") || chatCalls != 2 {
+		t.Fatalf("unsafe output should use fallback, got %q chatCalls=%d", dmSender.text, chatCalls)
+	}
+	answer = "我是 NiuMa 技术支持助手。"
+	runDuty()
+	if !strings.Contains(dmSender.text, "听鉴技术支持助手") || strings.Contains(dmSender.text, "NiuMa") || chatCalls != 3 {
+		t.Fatalf("platform identity should use project fallback, got %q chatCalls=%d", dmSender.text, chatCalls)
 	}
 }
 
