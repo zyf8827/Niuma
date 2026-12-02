@@ -85,6 +85,42 @@ func HasConclusion(t *domain.Ticket) bool {
 	return c != nil && len(c.Evidence) > 0 && (strings.TrimSpace(c.Summary) != "" || strings.TrimSpace(c.UserAdvice) != "")
 }
 
+// CanMarkResolved allows confirmation of an active ticket or correction of a non-resolved archive.
+func CanMarkResolved(t *domain.Ticket) bool {
+	switch t.Status {
+	case domain.TicketStatusConfirmedIssue:
+		return false
+	case domain.TicketStatusClosed:
+		switch t.Resolution {
+		case "", "manual", "auto_closed", "unresolved", "waiting_info_timeout":
+			return true
+		default:
+			return false
+		}
+	default:
+		return CanTransition(t.Status, domain.TicketStatusClosed)
+	}
+}
+
+// MarkResolved records a resolution while preserving the original closure time on archived tickets.
+func MarkResolved(t *domain.Ticket, now time.Time) error {
+	if !CanMarkResolved(t) {
+		return fmt.Errorf("%w: %s cannot be marked resolved", ErrInvalidTransition, t.Status)
+	}
+	if !HasConclusion(t) {
+		return ErrMissingOutcome
+	}
+	if t.Status != domain.TicketStatusClosed {
+		if err := Transition(t, domain.TicketStatusClosed, now); err != nil {
+			return err
+		}
+	} else {
+		t.LastActivityAt, t.UpdatedAt = now, now
+	}
+	t.Resolution = "resolved"
+	return nil
+}
+
 // Transition validates and applies a ticket state change, enforcing hard rules:
 // 1. Entering escalated or human_handling immediately locks handling_mode = human (AI silenced).
 // 2. waiting_tech_assist keeps handling_mode = ai (HITL, not escalated).
@@ -281,6 +317,8 @@ func milestoneText(ev *domain.TicketEvent) (string, bool) {
 	switch ev.Type {
 	case "status_changed":
 		return statusMilestone(ev.Payload)
+	case "conclusion_set":
+		return "已形成排查结论", true
 	case "im_message":
 		return "已收到补充", true
 	case "supplement_received", "web_question":
@@ -338,6 +376,8 @@ func statusMilestone(raw []byte) (string, bool) {
 		return "已由技术人员接手", true
 	case "return_to_ai":
 		return "已交回智能体继续排查", true
+	case "mark_resolved", "reporter_confirmed":
+		return "已确认解决", true
 	case "close":
 		return "已结案", true
 	case "reopen":

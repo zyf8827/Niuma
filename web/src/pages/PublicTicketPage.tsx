@@ -1,7 +1,9 @@
+import { ClockCircleOutlined, MessageOutlined } from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
 import { useParams } from 'react-router-dom';
 import { PriorityTag, TicketStatusTag, ticketSourceLabel } from '../components/TicketBadges';
 import type { PublicTicket, TicketFinding, TicketMilestone } from '../types/domain';
+import { TicketSymptom } from '../components/TicketSymptom';
 import './public-ticket.css';
 
 const dateTime = new Intl.DateTimeFormat('zh-CN', {
@@ -58,10 +60,13 @@ export function PublicTicketPage() {
     },
   });
 
-  const result = ticket?.human_conclusion_md || ticket?.user_advice;
+  const result = visibleText(ticket?.human_conclusion_md) || visibleText(ticket?.user_advice);
+  const phenomenon = visibleText(ticket?.problem_phenomenon);
   const symptom = visibleText(ticket?.symptom_text);
   const finding = findingOf(ticket?.latest_finding);
-  const milestones = visibleMilestones(ticket?.milestones);
+  const milestones = visibleMilestones(ticket?.milestones).filter(
+    (item) => item.kind !== 'finding_published' || (!result && item.text !== finding?.text && !item.superseded),
+  );
   const findingWhen = formatWhen(finding?.created_at);
 
   return (
@@ -69,30 +74,22 @@ export function PublicTicketPage() {
       <article className="public-ticket__card" aria-labelledby="public-ticket-title">
         {valid && ticket && !error ? (
           <>
-            <p className="public-ticket__number">{ticket.number}</p>
-            <h1 id="public-ticket-title">{ticket.title}</h1>
-            {symptom ? (
-              <section className="public-ticket__section">
-                <h2>问题描述</h2>
-                <p>{symptom}</p>
-              </section>
-            ) : null}
+            <header className="public-ticket__header">
+              <div className="public-ticket__number">
+                <span>{ticket.number}</span>
+                <TicketStatusTag status={ticket.status} resolution={ticket.resolution} />
+              </div>
+              <h1 id="public-ticket-title">{ticket.title}</h1>
+            </header>
             {result || ticket.fixed_version ? (
-              <section className="public-ticket__section">
-                <h2>处理结果</h2>
+              <section className="public-ticket__section public-ticket__answer">
+                <h2><span className="public-ticket__answer-icon" aria-hidden="true"><MessageOutlined /></span>答复</h2>
                 {result && <p>{result}</p>}
-                {ticket.fixed_version && <p>修复版本：{ticket.fixed_version}</p>}
-              </section>
-            ) : null}
-            {finding ? (
-              <section className="public-ticket__section">
-                <h2>问题研判</h2>
-                <p>{finding.text}</p>
-                {findingWhen ? <time dateTime={finding.created_at}>{findingWhen}</time> : null}
+                {ticket.fixed_version && <p className="public-ticket__version">修复版本 {ticket.fixed_version}</p>}
               </section>
             ) : null}
             {ticket.pending_questions && ticket.pending_questions.length > 0 && (
-              <section className="public-ticket__section">
+              <section className="public-ticket__section public-ticket__questions">
                 <h2>请补充以下信息</h2>
                 <ul>
                   {ticket.pending_questions.map((question, index) => <li key={index}>{question}</li>)}
@@ -106,15 +103,33 @@ export function PublicTicketPage() {
                 <time dateTime={ticket.latest_reply.created_at}>{dateTime.format(new Date(ticket.latest_reply.created_at))}</time>
               </section>
             )}
+            {!result && finding ? (
+              <section className="public-ticket__section">
+                <h2>排查进展</h2>
+                <p>{finding.text}</p>
+                {findingWhen ? <time dateTime={finding.created_at}>{findingWhen}</time> : null}
+              </section>
+            ) : null}
+            {phenomenon || symptom || ticket.symptom_images?.length ? (
+              <section className="public-ticket__section">
+                <h2>问题现象</h2>
+                {phenomenon && <p>{phenomenon}</p>}
+                {phenomenon && symptom && phenomenon !== symptom ? (
+                  <details className="public-ticket__original">
+                    <summary>查看原始描述与截图</summary>
+                    <TicketSymptom text={symptom} images={ticket.symptom_images} />
+                  </details>
+                ) : <TicketSymptom text={phenomenon ? '' : symptom} images={ticket.symptom_images} />}
+              </section>
+            ) : null}
             {milestones.length > 0 && (
               <section className="public-ticket__section">
-                <h2>排查经过</h2>
+                <h2><ClockCircleOutlined aria-hidden="true" /> 处理记录</h2>
                 <ul className="public-ticket__milestones">
                   {milestones.map((item, index) => {
                     const when = formatWhen(item.created_at);
                     return (
                       <li key={visibleText(item.id) || `${index}-${item.created_at ?? ''}`}>
-                        {item.superseded ? <span className="public-ticket__kind">此条研判已更正</span> : null}
                         <p>{visibleText(item.text)}</p>
                         {when ? <time dateTime={item.created_at}>{when}</time> : null}
                       </li>
@@ -125,7 +140,6 @@ export function PublicTicketPage() {
             )}
             <dl className="public-ticket__details">
               <div><dt>工单来源</dt><dd>{ticketSourceLabel(ticket.source)}</dd></div>
-              <div><dt>当前状态</dt><dd><TicketStatusTag status={ticket.status} /></dd></div>
               <div><dt>优先级</dt><dd><PriorityTag priority={ticket.priority} /></dd></div>
               <div><dt>受理时间</dt><dd><time dateTime={ticket.created_at}>{dateTime.format(new Date(ticket.created_at))}</time></dd></div>
               <div><dt>最近更新</dt><dd><time dateTime={ticket.updated_at}>{dateTime.format(new Date(ticket.updated_at))}</time></dd></div>

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -26,20 +27,24 @@ import (
 type ticketDetail struct {
 	Source ticketSource `json:"source"`
 	*domain.Ticket
-	SymptomText    string            `json:"symptom_text,omitempty"`
-	SymptomVersion int64             `json:"symptom_version,omitempty"`
-	ActiveAssistID string            `json:"active_assist_id,omitempty"`
-	LatestFinding  *ticket.Milestone `json:"latest_finding,omitempty"`
-	Revision       int64             `json:"revision"`
+	SymptomText     string            `json:"symptom_text,omitempty"`
+	SymptomImages   []string          `json:"symptom_images,omitempty"`
+	SymptomVersion  int64             `json:"symptom_version,omitempty"`
+	ActiveAssistID  string            `json:"active_assist_id,omitempty"`
+	LatestFinding   *ticket.Milestone `json:"latest_finding,omitempty"`
+	CanMarkResolved bool              `json:"can_mark_resolved"`
+	Revision        int64             `json:"revision"`
 }
 
 func (s *Server) presentTicket(ctx context.Context, tk *domain.Ticket) ticketDetail {
-	view := ticketDetail{Ticket: tk, Source: s.ticketSource(ctx, tk), ActiveAssistID: tk.ActiveAssistID, Revision: tk.Revision}
+	events, eventsErr := s.store.ListTicketEvents(ctx, tk.ID)
+	view := ticketDetail{Ticket: tk, Source: s.ticketSource(ctx, tk, events), ActiveAssistID: tk.ActiveAssistID, Revision: tk.Revision, CanMarkResolved: ticket.CanMarkResolved(tk)}
+	view.SymptomImages = s.ticketSymptomImageURLs(tk.ID, "/api/v1/tickets/"+url.PathEscape(tk.ID)+"/symptom-images/")
 	if item, err := s.store.GetSymptom(ctx, tk.ID); err == nil && item != nil {
 		view.SymptomText = item.Text
 		view.SymptomVersion = item.Version
 	}
-	if events, err := s.store.ListTicketEvents(ctx, tk.ID); err == nil {
+	if eventsErr == nil {
 		view.LatestFinding = ticket.LatestFindingMilestone(ticket.ProjectMilestones(events))
 	}
 	return view

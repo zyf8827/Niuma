@@ -50,6 +50,8 @@ type MountSpec struct {
 	AttachDir     string          // -> /readonly/attachments:ro (includes tech_assist/)
 	KBDir         string          // -> /readonly/kb:ro
 	ExtraReadOnly []ReadOnlyMount // -> /readonly/external/<Name>:ro
+	GitViewDir    string
+	GitRepos      []GitRepo
 }
 
 type ContainerSpec struct {
@@ -138,6 +140,25 @@ func BuildRunArgs(s ContainerSpec) ([]string, error) {
 
 	if s.Mounts.ReposDir != "" {
 		args = append(args, "-v", absMountPath(s.Mounts.ReposDir)+":"+ContainerReadOnlyRoot+"/repos:ro")
+	}
+	if s.Mounts.GitViewDir != "" {
+		root := ContainerReadOnlyRoot + "/git"
+		args = append(args, "-e", "GIT_CONFIG_GLOBAL="+root+"/safe.config",
+			"-v", absMountPath(s.Mounts.GitViewDir)+":"+root+":ro")
+		for _, repo := range s.Mounts.GitRepos {
+			if !validGitRepoName(repo.Name) {
+				return nil, fmt.Errorf("%w: %q", ErrInvalidMountName, repo.Name)
+			}
+			args = append(args,
+				"-v", filepath.Join(absMountPath(s.Mounts.GitViewDir), repo.Name, "gitfile")+":"+ContainerReadOnlyRoot+"/repos/"+repo.Name+"/.git:ro",
+				"-v", filepath.Join(absMountPath(repo.MirrorDir), "objects")+":"+root+"/"+repo.Name+"/objects:ro")
+			for _, entry := range []string{"refs", "packed-refs"} {
+				source := filepath.Join(repo.MirrorDir, entry)
+				if _, err := os.Stat(source); err == nil {
+					args = append(args, "-v", absMountPath(source)+":"+root+"/"+repo.Name+"/"+entry+":ro")
+				}
+			}
+		}
 	}
 	if s.Mounts.AttachDir != "" {
 		args = append(args, "-v", absMountPath(s.Mounts.AttachDir)+":"+ContainerReadOnlyRoot+"/attachments:ro")

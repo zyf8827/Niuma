@@ -654,7 +654,10 @@ func TestOrchestrator_UsageConsultationCreatesTicketWithoutAnswering(t *testing.
 		},
 	})
 	var linked []channel.InboundMessage
-	orch.OnTicketMessageLinked = func(_ context.Context, _ *domain.Project, _ string, msgs []channel.InboundMessage) {
+	orch.OnTicketMessageLinked = func(_ context.Context, _ *domain.Project, _ string, initial bool, msgs []channel.InboundMessage) {
+		if !initial {
+			t.Fatal("creation should link initial material")
+		}
 		linked = append(linked, msgs...)
 	}
 	now := time.Now().UTC()
@@ -893,5 +896,53 @@ func TestOrchestrator_StableSystemAndToolsAcrossTriggersAndSilentFollowUp(t *tes
 	}
 	if strings.Index(out1, "CCH-1") > strings.Index(out1, "CCH-2") {
 		t.Fatalf("expected older ticket CCH-1 before newer CCH-2: %s", out1)
+	}
+}
+
+func TestOrchestrator_ReporterConfirmationClosesAnsweredTicket(t *testing.T) {
+	ctx := t.Context()
+	st := store.NewMemoryStore()
+	prj := &domain.Project{ID: "confirm-project", Key: "TJ", AgentConfig: domain.DefaultProjectAgentConfig()}
+	if err := st.CreateProject(ctx, prj); err != nil {
+		t.Fatal(err)
+	}
+	msg := channel.InboundMessage{
+		ProjectID: prj.ID, AccountID: "bot", Channel: domain.IMDingTalk,
+		ConvPlatformID: "direct-conversation", ConvType: channel.ConvDirect,
+		SenderID: "reporter", Text: "TJ-3 问题已解决",
+	}
+	makeTicket := func(id, number string) *domain.Ticket {
+		t.Helper()
+		tk := &domain.Ticket{
+			ID: id, ProjectID: prj.ID, Number: number, Status: domain.TicketStatusAnswered, HandlingMode: domain.HandlingModeAI,
+			SourceAccountID: msg.AccountID, SourceChannel: msg.Channel,
+			ReporterID: msg.SenderID, ConversationType: string(msg.ConvType), ConversationID: msg.ConvPlatformID,
+			AIConclusion: &domain.Conclusion{Summary: "已核对", Evidence: []domain.Evidence{{Type: "kb", Path: "guide.md"}}},
+		}
+		if err := st.CreateTicket(ctx, tk); err != nil {
+			t.Fatal(err)
+		}
+		return tk
+	}
+	tk, other := makeTicket("resolve-ticket", "TJ-3"), makeTicket("other-ticket", "TJ-30")
+	sender := &captureMentionsSender{}
+	orch := NewOrchestrator(st, nil, sender, channel.NewOutboundGuard(), &funcProvider{
+		fn: func(_ context.Context, _ llm.ChatRequest) (*llm.ChatResponse, error) {
+			return &llm.ChatResponse{FinishReason: "tool_calls", Message: llm.Message{
+				Role: "assistant", ToolCalls: []llm.ToolCall{{ID: "confirm", Type: "function",
+					Function: llm.ToolCallFunction{Name: "close_ticket", Arguments: `{"ticket_id":"resolve-ticket","reason":"提问人确认恢复"}`}}},
+			}}, nil
+		},
+	})
+	if _, _, err := orch.RunOnce(ctx, prj, msg.ConvPlatformID, "test", "im.direct", []*domain.Ticket{tk, other}, nil, msg, RunOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.GetTicket(ctx, tk.ID)
+	if err != nil || got.Status != domain.TicketStatusClosed || got.Resolution != "reporter_confirmed" {
+		t.Fatalf("explicit confirmation did not resolve ticket: %+v %v", got, err)
+	}
+	gotOther, err := st.GetTicket(ctx, other.ID)
+	if err != nil || gotOther.Status != domain.TicketStatusAnswered {
+		t.Fatalf("unrelated ticket was changed: %+v %v", gotOther, err)
 	}
 }

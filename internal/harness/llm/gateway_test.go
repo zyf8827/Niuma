@@ -218,6 +218,10 @@ func TestGateway_RetriesAndFallsBack(t *testing.T) {
 		},
 	}
 	gw := NewGateway(cfg, nil)
+	var attempts []ChatDetail
+	gw.SetChatDiagnostics(func() func(ChatDetail) {
+		return func(detail ChatDetail) { attempts = append(attempts, detail) }
+	})
 	resp, err := gw.Chat(context.Background(), ChatRequest{
 		ProfileName: "strong",
 		Messages:    []Message{{Role: "user", Content: "hi"}},
@@ -230,6 +234,14 @@ func TestGateway_RetriesAndFallsBack(t *testing.T) {
 	}
 	if fallbackCalls != 1 || resp.Message.Content != "ok-from-fallback" {
 		t.Fatalf("expected fallback response, got calls=%d resp=%+v", fallbackCalls, resp)
+	}
+	if len(attempts) != 4 || attempts[0].CallID == "" {
+		t.Fatalf("expected four attributed attempts, got %d", len(attempts))
+	}
+	for _, attempt := range attempts {
+		if attempt.CallID != attempts[0].CallID {
+			t.Fatal("retry or fallback changed the logical call ID")
+		}
 	}
 }
 

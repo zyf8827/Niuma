@@ -219,19 +219,20 @@ func ParseBotCallbackFull(raw []byte) (ParsedCallback, error) {
 		expiresAt = time.UnixMilli(cb.SessionWebhookExpiredTime).UTC()
 	}
 	msg := channel.InboundMessage{
-		Channel:        "dingtalk",
-		ConvPlatformID: cb.ConversationID,
-		ConvType:       convType,
-		PlatformMsgID:  cb.MsgID,
-		SenderID:       senderID,
-		SenderName:     cb.SenderNick,
-		SentAt:         sentAt,
-		Kind:           cb.MsgType,
-		Text:           strings.Join(textParts, "\n"),
-		MentionsBot:    cb.IsInAtList || convType == channel.ConvDirect || chatbotInAtUsers(cb.ChatbotUserID, cb.AtUsers),
-		ReplyToMsgID:   replyTo,
-		Source:         channel.SourcePush,
-		Attachments:    attachments,
+		Channel:           "dingtalk",
+		ConvPlatformID:    cb.ConversationID,
+		ConversationTitle: strings.TrimSpace(cb.ConversationTitle),
+		ConvType:          convType,
+		PlatformMsgID:     cb.MsgID,
+		SenderID:          senderID,
+		SenderName:        cb.SenderNick,
+		SentAt:            sentAt,
+		Kind:              cb.MsgType,
+		Text:              strings.Join(textParts, "\n"),
+		MentionsBot:       cb.IsInAtList || convType == channel.ConvDirect || chatbotInAtUsers(cb.ChatbotUserID, cb.AtUsers),
+		ReplyToMsgID:      replyTo,
+		Source:            channel.SourcePush,
+		Attachments:       attachments,
 	}
 	return ParsedCallback{
 		Message:                 msg,

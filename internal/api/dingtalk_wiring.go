@@ -238,6 +238,9 @@ func (s *Server) attachIMMessageToTicket(ctx context.Context, ticketID string, m
 		"sender_name":     msg.SenderName,
 		"text":            msg.Text,
 	}
+	if msg.ConvType == channel.ConvGroup && msg.ConversationTitle != "" {
+		material["conversation_title"] = msg.ConversationTitle
+	}
 	if dws && len(msg.Attachments) > 0 {
 		var files []string
 		for _, attachment := range msg.Attachments {
@@ -266,7 +269,7 @@ func (s *Server) attachIMMessageToTicket(ctx context.Context, ticketID string, m
 		tk.UpdatedAt = now
 	}
 	if msg.Channel == domain.IMDingTalk {
-		s.downloadDingTalkAttachmentsForTicket(ctx, nil, tk.ID, msg)
+		s.downloadDingTalkAttachmentsForTicket(ctx, nil, tk.ID, false, msg)
 	}
 	if !keepAssist {
 		ev.AgentTrigger = "ticket.message_appended"
@@ -283,7 +286,7 @@ func (s *Server) attachIMMessageToTicket(ctx context.Context, ticketID string, m
 	return tk.ID, nil
 }
 
-func (s *Server) downloadDingTalkAttachmentsForTicket(ctx context.Context, _ *domain.Project, ticketID string, msgs ...channel.InboundMessage) {
+func (s *Server) downloadDingTalkAttachmentsForTicket(ctx context.Context, _ *domain.Project, ticketID string, initial bool, msgs ...channel.InboundMessage) {
 	if !validSinglePathName(ticketID) || len(msgs) == 0 {
 		return
 	}
@@ -296,6 +299,14 @@ func (s *Server) downloadDingTalkAttachmentsForTicket(ctx context.Context, _ *do
 	destDir := filepath.Join(dataDir, "attachments", ticketID, "tech_assist")
 	seen := map[string]bool{}
 	var dwsCli *dingtalk.DwsClient
+	recordDownload := func(msg channel.InboundMessage, att channel.InboundAttachment, name string) {
+		s.logger.Info("downloaded dingtalk attachment", "ticket_id", ticketID, "file", name)
+		if initial && msg.SenderID == msgs[0].SenderID && att.Kind == "picture" {
+			if err := saveTicketSymptomImage(dataDir, ticketID, name); err != nil {
+				s.logger.Warn("save ticket symptom image failed", "ticket_id", ticketID, "error", err)
+			}
+		}
+	}
 
 	for _, msg := range msgs {
 		for _, att := range msg.Attachments {
@@ -314,7 +325,7 @@ func (s *Server) downloadDingTalkAttachmentsForTicket(ctx context.Context, _ *do
 				if name, err := dwsCli.DownloadMessageResource(ctx, msg.ConvPlatformID, msg.PlatformMsgID, att.ResourceID, att.ResourceType, destDir); err != nil {
 					s.logger.Warn("download dingtalk dws attachment failed", "ticket_id", ticketID, "msg_id", msg.PlatformMsgID, "error", err)
 				} else if name != "" {
-					s.logger.Info("downloaded dingtalk attachment", "ticket_id", ticketID, "file", name)
+					recordDownload(msg, att, name)
 				}
 				continue
 			}
@@ -333,7 +344,7 @@ func (s *Server) downloadDingTalkAttachmentsForTicket(ctx context.Context, _ *do
 				if name, err := openAPI.DownloadRobotMessageFile(ctx, att.DownloadCode, destDir, att.FileName); err != nil {
 					s.logger.Warn("download dingtalk openapi attachment failed", "ticket_id", ticketID, "msg_id", msg.PlatformMsgID, "error", err)
 				} else if name != "" {
-					s.logger.Info("downloaded dingtalk attachment", "ticket_id", ticketID, "file", name)
+					recordDownload(msg, att, name)
 				}
 			}
 		}

@@ -2,69 +2,67 @@
   box-sizing: border-box;
   min-height: 100vh;
   min-height: 100dvh;
-  padding: clamp(16px, 7vw, 72px) clamp(12px, 4vw, 32px);
-  background: var(--niuma-bg);
+  padding: clamp(16px, 5vw, 64px) clamp(12px, 4vw, 32px);
+  background: radial-gradient(ellipse at 50% 0, var(--niuma-primary-soft), transparent 36rem), var(--niuma-bg);
   color: var(--niuma-text);
   overflow-wrap: anywhere;
 }
 
 .public-ticket__card {
-  max-width: 640px;
+  --ticket-gutter: clamp(16px, 5vw, 42px);
+  box-sizing: border-box;
+  max-width: 760px;
   margin-inline: auto;
-  padding: clamp(20px, 5vw, 40px);
+  padding: var(--ticket-gutter);
   border: 1px solid var(--niuma-border);
-  border-radius: 16px;
+  border-radius: clamp(16px, 4vw, 26px);
   background: var(--niuma-surface);
+  box-shadow: 0 18px 56px rgb(30 41 59 / 8%);
+}
+
+.public-ticket__header {
+  margin: calc(-1 * var(--ticket-gutter)) calc(-1 * var(--ticket-gutter)) 0;
+  padding: var(--ticket-gutter);
+  border-bottom: 1px solid var(--niuma-border);
+  border-radius: inherit;
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+  background: linear-gradient(125deg, var(--niuma-primary-soft), var(--niuma-surface));
 }
 
 .public-ticket__number {
-  margin: 0 0 8px;
-  color: var(--niuma-muted);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+  color: var(--niuma-primary);
+  font-weight: 650;
 }
 
 .public-ticket h1 {
   margin: 0;
-  font-size: clamp(22px, 5vw, 32px);
-  line-height: 1.35;
-}
-
-.public-ticket__details {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 20px 16px;
-  margin: 24px 0 0;
-  padding-top: 24px;
-  border-top: 1px solid var(--niuma-border);
-}
-
-.public-ticket__details dt {
-  margin-bottom: 6px;
-  color: var(--niuma-muted);
-}
-
-.public-ticket__details dd {
-  margin: 0;
-}
-
-@media (max-width: 360px) {
-  .public-ticket__details {
-    grid-template-columns: minmax(0, 1fr);
-  }
+  font-size: clamp(23px, 4.5vw, 34px);
+  line-height: 1.3;
 }
 
 .public-ticket__section {
-  margin-top: 24px;
+  margin-top: clamp(22px, 4vw, 32px);
 }
 
 .public-ticket__section h2 {
-  margin: 0 0 8px;
-  font-size: 17px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 10px;
+  font-size: clamp(16px, 3vw, 19px);
 }
 
 .public-ticket__section p,
 .public-ticket__section ul {
-  margin: 0 0 6px;
-  line-height: 1.6;
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.75;
   white-space: pre-wrap;
 }
 
@@ -72,22 +70,126 @@
   padding-inline-start: 1.25em;
 }
 
-.public-ticket__section time,
-.public-ticket__kind {
+.public-ticket__questions {
+  padding: clamp(14px, 3.4vw, 24px);
+  border: 1px solid var(--niuma-border);
+  border-inline-start: 3px solid var(--niuma-primary);
+  border-radius: 14px;
+  background: var(--niuma-surface-subtle);
+}
+
+.public-ticket__answer {
+  padding: clamp(16px, 4vw, 28px);
+  border-radius: 18px;
+  border: 1px solid #d7e7e4;
+  background: linear-gradient(145deg, #eff8f6, #fff 68%);
+}
+
+.public-ticket__answer h2 {
+  gap: 10px;
+  margin-bottom: 14px;
+  color: #195a50;
+  font-size: 15px;
+}
+
+.public-ticket__answer-icon {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  border-radius: 10px;
+  background: #d8eee8;
+  color: #176354;
+}
+
+.public-ticket__answer p {
+  font-size: clamp(15px, 2.5vw, 16px);
+  line-height: 1.85;
+}
+
+.public-ticket__answer .public-ticket__version {
+  margin-top: 10px;
+  font-weight: 600;
+}
+
+.public-ticket__original summary {
+  display: list-item;
+  width: fit-content;
+  max-width: 100%;
+  padding-block: 8px;
+  color: var(--niuma-primary);
+  cursor: pointer;
+}
+
+.public-ticket__original summary:focus-visible {
+  outline: 2px solid var(--niuma-primary);
+  outline-offset: 3px;
+  border-radius: 4px;
+}
+
+.public-ticket__section time {
   color: var(--niuma-muted);
   font-size: 13px;
 }
 
 .public-ticket__section ul.public-ticket__milestones {
+  margin-inline-start: 4px;
+  padding-inline-start: 16px;
+  border-inline-start: 1px solid var(--niuma-border);
   list-style: none;
-  padding-inline-start: 0;
+}
+
+.public-ticket__milestones li {
+  position: relative;
+}
+
+.public-ticket__milestones li::before {
+  position: absolute;
+  inset-block-start: 10px;
+  inset-inline-start: -20px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--niuma-primary);
+  content: '';
 }
 
 .public-ticket__milestones li + li {
-  margin-top: 14px;
+  margin-top: 12px;
 }
 
-.public-ticket__kind {
-  display: block;
-  margin-bottom: 2px;
+.public-ticket__details {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 20px;
+  margin: 26px 0 0;
+  padding-top: 20px;
+  border-top: 1px solid var(--niuma-border);
+  font-size: 14px;
+}
+
+.public-ticket__details dt {
+  margin-bottom: 4px;
+  color: var(--niuma-muted);
+}
+
+.public-ticket__details dd {
+  margin: 0;
+}
+
+@media (max-width: 560px) {
+  .public-ticket .ticket-symptom__images .ant-image {
+    width: calc((100% - 12px) / 2);
+  }
+
+  .public-ticket .ticket-symptom__images img {
+    height: auto;
+    aspect-ratio: 4 / 3;
+  }
+}
+
+@media (max-width: 360px) {
+  .public-ticket__details {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }

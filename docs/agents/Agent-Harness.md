@@ -41,7 +41,7 @@ type Tool interface {
 6. `finish_reason == "length"`：**不执行**任何工具调用，逐个回"参数可能被截断，请重发"。
 7. 执行工具批次，结果写回消息；任一结果让出就以 `yield` 结束。
 
-默认预算（调用方传 0 时）：60 步、150 万 token、20 分钟。Project 默认配置是 40 步、80 万 token、15 分钟（`domain.DefaultProjectAgentConfig`）。
+默认预算（调用方传 0 时）：60 步、150 万 token、20 分钟。步数或 token 传负值时只计用量，不作为停止条件。工单 Agent 使用 20 分钟硬截止，正常让出、取消或异常仍可提前结束。
 
 停止原因：`yield`、`end_turn`、`budget_steps`、`budget_tokens`、`budget_time`、`cancelled`、`error`。
 
@@ -104,6 +104,8 @@ type Tool interface {
 /readonly/external/<name>  只读   ← 其它外部只读目录
 ```
 
+工单沙箱用无凭证的只读 Git 元数据覆盖共享工作树的宿主机 `.git` 指针，仅挂载相关仓库的对象、引用及本轮检出的提交。沙箱内 `git log` 和 `git show` 可读取历史，镜像远程配置不挂载。
+
 - `BuildRunArgs` 生成的 `docker run` 参数是**唯一**的容器创建入口：`--network=none --read-only --tmpfs /tmp --user <run_as> --cpus --memory --pids-limit 512 -w /workspace`。安全参数不接受来自模型或调用方的输入，新增参数时保持这个原则。
 - 容器名是 `niuma-<PROJECT_KEY>-<AgentID>`。`StartContainer` 发现同名容器已存在就直接 `docker start`，不会应用新的挂载或资源配置。
 - `ValidateWorkspaceWritePath` 是写路径的唯一校验：绝对路径必须在 `/workspace` 下，相对路径按 `/workspace` 解析。
@@ -144,7 +146,21 @@ type Tool interface {
 | `OCRImage` | `POST /chat/completions` | 带 `image_url` 的视觉识别 |
 
 - `Chat` 默认开启 `stream: true`（含 `stream_options.include_usage`），兼容非流式 JSON 响应。超时采用**流式空闲超时**（默认 120 秒，可通过系统配置调整）：只要持续收到字节就重置计时，避免长输出被误杀；一旦空闲超时返回 `ErrStreamIdleTimeout` 且不在同档位盲目重试（直接尝试 `Fallback` 或报错）。对 429 / 5xx 及连接错误指数退避最多重试 2 次，主档位失败后按 `ModelProfile.Fallback` 顺序降级。调用方用 `WithCallAttr` 带上项目、运行和角色后，成功的那一次写入 `llm_calls`（含降级后的实际模型）。没有限流，也不算金额。向量、语音转写和 OCR 不记用量。连通性测试不带归属，因此不记。
-- `Chat` 按档位的 `thinking_replay` 从 SSE 或 JSON 保留 `reasoning_content`，与正文分开保存。历史消息只向原供应商、端点和模型回传，工单检查点也保存这些字段。上下文压缩保留尾部消息中的思考内容，摘要只使用正文和工具记录。百炼摘要模式下保存并原样回传 `encrypted_content`。带思考内容的请求若收到 HTTP 错误，只记录状态码，避免错误响应回显历史思考。配置与自动策略见[本地运行与配置](本地运行与配置.md#模型思考内容回传)。
+- `Chat` 按档位的 `thinking_replay` 从 SSE 或 JSON 保留 `reasoning_content`，也接收 vLLM 的 `reasoning`，与正文分开保存。历史消息只向原供应商、端点和模型回传，工单检查点也保存这些字段。工具消息始终发送 `content`，包括空输出。上下文压缩保留尾部消息中的思考内容，摘要只使用正文和工具记录。百炼摘要模式下保存并原样回传 `encrypted_content`。带思考内容的请求若收到 HTTP 错误，只记录状态码，避免错误响应回显历史思考。配置与自动策略见[本地运行与配置](本地运行与配置.md#模型思考内容回传)。
+- 带工具的工单对话按主档位和每个降级档位的输入模态独立组装请求。图片使用 `image_url`（JPEG、PNG、WebP、GIF），音频使用 `input_audio`（WAV、MP3），视频使用 `video_url`（MP4、MOV、WebM）。从当前工单的普通附件和技术协助附件中优先选最近更新的文件，每次最多 8 个、合计 16 MiB 原始数据。附件字节仅进入对话请求，工单检查点保存文本和工具记录。
+- 支持图片、音频或视频的档位分别省去 `ocr_parse`、`audio_transcribe` 或 `video_extract_frames`。语音转写工具需要配置 ASR 档位，单个音频上限为 24 MiB。扫描件 PDF 由提供 `ocr_parse` 的档位处理。`visual_similar_search` 始终提供。
 - `Redactor` 是预留的出站脱敏钩子，目前只有空实现。
 - 模型档位解析 `ResolveModel(role, projectModels, systemLLM)` 是四级继承：**Project 角色 > Project 默认 > 系统角色默认 > 系统全局默认**。档位名不存在或一路为空都返回错误。支持 `dispatcher / ticket / curator / memory_reflect / dws_correlation / kb_migrator`；其中 `kb_migrator` 没有自己的项目默认和系统角色默认，项目槽位留空时直接返回 `curator` 的解析结果。
 - 档位与 provider 只在系统配置里定义；Project 的 `models` 只能填已有档位名或留空。
+
+系统设置「执行与运行」的 `harness.log_llm_call_details` 默认关闭。开启后，对话模型的每次 HTTP 请求尝试（含重试和降级）会向 `<data_dir>/llm_history/YYYY-MM-DD.jsonl` 追加一行，按 UTC 日期分文件。记录请求体、响应体（流式响应保留 SSE 格式）、耗时、HTTP 状态和关联工单与运行 ID。HTTP 错误响应最多保留 64 KiB。目录及新文件权限分别为 0700 和 0600，落盘前脱敏，HTTP 认证头不入文件。关闭后停止新增记录，已有文件由运维管理。
+
+请求脱敏后，将请求结构、消息和多模态内容块按 SHA-256 存入 `llm_history/blocks/`。每条新记录保留一份独立的有序引用，可单独还原。旧记录以及无法拆分的请求保留内联格式。移动或归档历史时同时保留所引用的块文件。
+
+从仓库根目录运行 `python3 scripts/llm-history.py` 可在服务器上筛选历史。默认仅输出元数据，`--full` 还原完整脱敏请求并输出响应原文。同一逻辑调用的重试与降级共享 `call_id`。工单记录有编号和内部 ID，旧记录需按内部 ID 筛选。调度 Agent 在工单归属确认前的调用通常只有角色或运行 ID。
+
+```bash
+python3 scripts/llm-history.py --ticket TJ-3 --role ticket
+python3 scripts/llm-history.py --ticket TJ-3 --run arun_... --full
+python3 scripts/llm-history.py --call lchat_... --full
+```

@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"mime"
 	"os"
 	"os/exec"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"niuma/internal/config"
 	"niuma/internal/harness/llm"
 	"niuma/internal/harness/tool"
 )
@@ -42,11 +44,15 @@ type ToolDeps struct {
 
 // MultimodalToolset exposes on-demand Agent deep-dive tools for phone photos, long audio, videos, and visual similarity search.
 func MultimodalToolset(deps ToolDeps) []tool.Tool {
-	return []tool.Tool{
+	tools := []tool.Tool{
 		&ocrParseTool{deps: deps},
 		&videoRangeFramesTool{deps: deps},
 		&visualSimilarSearchTool{deps: deps},
 	}
+	if deps.Gateway != nil && deps.ASRProfile != "" {
+		tools = append(tools, &audioTranscribeTool{deps: deps})
+	}
+	return tools
 }
 
 type ocrParseTool struct{ deps ToolDeps }
@@ -54,10 +60,12 @@ type ocrParseTool struct{ deps ToolDeps }
 const offlineOCRNote = "[离线 OCR] 未配置远端 OCR 模型，以下文字由沙箱内的离线 RapidOCR 识别：按阅读顺序排列，同一行相距较远的文本用 | 分隔，低置信片段单独列出。" +
 	"它不按 prompt 描述界面或表格结构，数字、字母和形近字可能识别有误，引用前请结合上下文复核。\n"
 
-func (t *ocrParseTool) Name() string { return "ocr_parse" }
+func (t *ocrParseTool) Name() string                      { return "ocr_parse" }
+func (t *ocrParseTool) FallbackFor() config.InputModality { return config.InputImage }
 func (t *ocrParseTool) Description() string {
 	return "识别图片（模糊拍屏、报错弹窗、复杂表格）和扫描件 PDF 中的文字。配置了远端视觉 OCR 模型时由它按 prompt 识别；" +
-		"未配置时自动改用沙箱内的离线 RapidOCR，只返回按阅读顺序排列的文字并标出低置信片段，不能按 prompt 描述界面。"
+		"未配置时自动改用沙箱内的离线 RapidOCR，只返回按阅读顺序排列的文字并标出低置信片段，不能按 prompt 描述界面。" +
+		"必须手动处理裁剪图片时，沙箱安装的是 rapidocr 3.x，可用 from rapidocr import RapidOCR。"
 }
 
 // Permission is write_workspace whenever the tool will execute the offline OCR script in the
@@ -139,9 +147,59 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
+type audioTranscribeTool struct{ deps ToolDeps }
+
+func (t *audioTranscribeTool) Name() string                      { return "audio_transcribe" }
+func (t *audioTranscribeTool) FallbackFor() config.InputModality { return config.InputAudio }
+func (t *audioTranscribeTool) Permission() tool.Permission       { return tool.PermReadOnly }
+func (t *audioTranscribeTool) Yields() bool                      { return false }
+func (t *audioTranscribeTool) Description() string {
+	return "使用配置的语音转写模型识别工单音频附件中的讲话内容，单个文件最多 24 MiB。"
+}
+func (t *audioTranscribeTool) Schema() json.RawMessage {
+	return json.RawMessage(`{"type":"object","properties":{"file_id":{"type":"string"}},"required":["file_id"]}`)
+}
+func (t *audioTranscribeTool) Run(ctx context.Context, args json.RawMessage, _ *tool.Env) (tool.Result, error) {
+	var in struct {
+		FileID string `json:"file_id"`
+	}
+	if err := json.Unmarshal(args, &in); err != nil {
+		return tool.Result{Output: err.Error(), IsError: true}, nil
+	}
+	path, err := t.deps.ResolveFile(in.FileID)
+	if err != nil {
+		return tool.Result{Output: err.Error(), IsError: true}, nil
+	}
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".wav", ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".amr", ".webm":
+	default:
+		return tool.Result{Output: "附件格式不支持语音转写", IsError: true}, nil
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return tool.Result{}, err
+	}
+	defer file.Close()
+	// shortcut: submit one file within the upload limit; use the audio slicing pipeline for longer recordings.
+	const maxBytes = 24 << 20
+	data, err := io.ReadAll(io.LimitReader(file, maxBytes+1))
+	if err != nil {
+		return tool.Result{}, err
+	}
+	if len(data) == 0 || len(data) > maxBytes {
+		return tool.Result{Output: "音频为空或超过 24 MiB，请提供较短的音频", IsError: true}, nil
+	}
+	tr, err := t.deps.Gateway.TranscribeAudio(ctx, t.deps.ASRProfile, "attachment"+strings.ToLower(filepath.Ext(path)), data, "")
+	if err != nil {
+		return tool.Result{}, err
+	}
+	return tool.Result{Output: tr.Text}, nil
+}
+
 type videoRangeFramesTool struct{ deps ToolDeps }
 
-func (t *videoRangeFramesTool) Name() string { return "video_extract_frames" }
+func (t *videoRangeFramesTool) Name() string                      { return "video_extract_frames" }
+func (t *videoRangeFramesTool) FallbackFor() config.InputModality { return config.InputVideo }
 func (t *videoRangeFramesTool) Description() string {
 	return "对现场录屏视频的指定时间段 [start_sec, end_sec] 按高帧率（最高 5fps）加密抽帧至 /workspace/frames/，用于捕捉一闪而过的报错弹窗。"
 }

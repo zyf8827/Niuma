@@ -69,10 +69,6 @@ export interface ProjectAgentConfig {
     extra_prompt?: string;
   };
   ticket_agent: {
-    max_steps_per_run: number;
-    max_tokens_per_run: number;
-    max_minutes_per_run: number;
-    max_tokens_per_ticket: number;
     max_concurrent: number;
     extra_prompt?: string;
   };
@@ -175,12 +171,15 @@ export interface ProviderConfig {
   has_api_key?: boolean;
 }
 
+export type InputModality = 'image' | 'audio' | 'video';
+
 export interface ModelProfile {
   kind: ModelKind;
   provider: string;
   model: string;
   max_context?: number;
   supports_vision?: boolean;
+  input_modalities?: InputModality[];
   thinking_replay?: ThinkingReplay;
   dims?: number;
   params?: Record<string, unknown>;
@@ -238,6 +237,7 @@ export interface SystemConfigPayload {
     max_inline_output_kb: number;
     max_inline_output_lines: number;
     llm_retry_max: number;
+    log_llm_call_details: boolean;
     llm_timeout_sec: number;
   };
   notify: {
@@ -323,6 +323,7 @@ export interface Evidence {
 }
 
 export interface Conclusion {
+  problem_phenomenon?: string;
   summary: string;
   category: string;
   issue_kind: IssueKind;
@@ -364,9 +365,11 @@ export interface TicketMilestone {
 }
 
 export interface Ticket {
+  can_mark_resolved?: boolean;
   revision?: number;
   active_assist_id?: string;
   symptom_text?: string;
+  symptom_images?: string[];
   symptom_version?: number;
   latest_finding?: TicketFinding | string;
   id: string;
@@ -413,11 +416,14 @@ export type IMPlatform = 'dingtalk' | 'feishu' | 'wecom';
 export interface TicketSource {
   platform: string;
   conversation_type?: string;
+  conversation_name?: string;
   bot_name?: string;
 }
 
-export type PublicTicket = Pick<Ticket, 'number' | 'title' | 'status' | 'priority' | 'created_at' | 'updated_at' | 'fixed_version' | 'human_conclusion_md'> & {
+export type PublicTicket = Pick<Ticket, 'number' | 'title' | 'status' | 'priority' | 'created_at' | 'updated_at' | 'fixed_version' | 'human_conclusion_md' | 'resolution'> & {
+  problem_phenomenon?: string;
   symptom_text?: string;
+  symptom_images?: string[];
   latest_finding?: TicketFinding | string;
   milestones?: TicketMilestone[];
   user_advice?: string;

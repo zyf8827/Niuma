@@ -46,6 +46,10 @@ func (s *Service) mirrorPath(projectKey, repoName string) string {
 	return filepath.Join(s.dataDir, "repos", strings.ToUpper(projectKey), repoName+".git")
 }
 
+func (s *Service) MirrorDir(projectKey, repoName string) string {
+	return s.mirrorPath(projectKey, repoName)
+}
+
 // WorktreeRoot returns the host directory holding the shared worktrees of a project's repositories.
 func (s *Service) WorktreeRoot(projectKey string) string {
 	return filepath.Join(s.dataDir, "worktrees", strings.ToUpper(projectKey))

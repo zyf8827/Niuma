@@ -8,12 +8,8 @@ func TestTicketAgentConfig_ResolvedClamps(t *testing.T) {
 	if got != def {
 		t.Fatalf("zero config = %+v, want defaults %+v", got, def)
 	}
-	got = TicketAgentConfig{
-		MaxStepsPerRun: 1000, MaxTokensPerRun: 9_000_000, MaxMinutesPerRun: 90,
-		MaxTokensPerTicket: 99_000_000, MaxConcurrent: 40,
-	}.Resolved()
-	if got.MaxStepsPerRun != 120 || got.MaxTokensPerRun != 5_000_000 || got.MaxMinutesPerRun != 60 ||
-		got.MaxTokensPerTicket != 20_000_000 || got.MaxConcurrent != 20 {
+	got = (TicketAgentConfig{MaxConcurrent: 40}).Resolved()
+	if got.MaxConcurrent != 20 {
 		t.Fatalf("clamp = %+v", got)
 	}
 }

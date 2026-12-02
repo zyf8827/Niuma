@@ -82,7 +82,7 @@ func TestNotifyWiring_TicketTransitionsTimeoutsAndMarkFixed(t *testing.T) {
 		args := `{"questions":["请提供现场日志"]}`
 		if strings.Contains(req.Messages[1].Content, "确认缺陷") {
 			name = "submit_conclusion"
-			args = `{"summary":"空数据导出异常","issue_kind":"bug","user_advice":"请先过滤空数据后再导出","confidence":"high","evidence":[{"type":"kb","path":"` + kbPath + `","excerpt":"` + kbExcerpt + `"}]}`
+			args = `{"problem_phenomenon":"操作时出现异常","summary":"空数据导出异常","issue_kind":"bug","user_advice":"请先过滤空数据后再导出","confidence":"high","evidence":[{"type":"kb","path":"` + kbPath + `","excerpt":"` + kbExcerpt + `"}]}`
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"choices": []any{map[string]any{

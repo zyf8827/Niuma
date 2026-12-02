@@ -87,17 +87,21 @@ func (t *ticketSearchTool) Run(ctx context.Context, args json.RawMessage, _ *too
 		summary := strings.TrimSpace(tk.Summary)
 		fixed := strings.TrimSpace(tk.FixedVersion)
 		human := strings.TrimSpace(tk.HumanConclusionMD)
-		aiSummary := ""
+		aiSummary, phenomenon := "", ""
 		if tk.AIConclusion != nil {
 			aiSummary = strings.TrimSpace(tk.AIConclusion.Summary)
+			phenomenon = strings.TrimSpace(tk.AIConclusion.ProblemPhenomenon)
 		}
 		// Show the human conclusion when it exists. The AI summary remains searchable, but root cause and other private notes do not.
 		conclusion := human
 		if conclusion == "" {
 			conclusion = aiSummary
 		}
-		if !historyFieldMatch(query, number, title, summary, human, aiSummary, fixed) {
+		if !historyFieldMatch(query, number, title, summary, phenomenon, human, aiSummary, fixed) {
 			continue
+		}
+		if phenomenon != "" {
+			summary = phenomenon
 		}
 		hits = append(hits, hit{
 			Number:       historyExcerpt(number, 80),

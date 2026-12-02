@@ -114,7 +114,7 @@ export function CommandPalette({ open, onClose, user }: { open: boolean; onClose
         hint: (
           <span className="niuma-palette-hint">
             {projectKey.get(t.project_id) && <Tag style={{ marginInlineEnd: 0 }}>{projectKey.get(t.project_id)}</Tag>}
-            <TicketStatusTag status={t.status} />
+            <TicketStatusTag status={t.status} resolution={t.resolution} />
           </span>
         ),
         onSelect: () => navigate(`/tickets/${t.id}`),

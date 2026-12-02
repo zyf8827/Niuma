@@ -39,22 +39,23 @@ type InboundAttachment struct {
 }
 
 type InboundMessage struct {
-	ProjectID      string
-	AccountID      string
-	Channel        string
-	ConvPlatformID string
-	ConvType       ConvType
-	PlatformMsgID  string
-	SenderID       string
-	SenderName     string
-	SentAt         time.Time
-	Kind           string
-	Text           string
-	MentionsBot    bool
-	IsBot          bool
-	ReplyToMsgID   string
-	Source         IngestSource
-	Attachments    []InboundAttachment
+	ProjectID         string
+	AccountID         string
+	Channel           string
+	ConvPlatformID    string
+	ConversationTitle string `json:",omitempty"`
+	ConvType          ConvType
+	PlatformMsgID     string
+	SenderID          string
+	SenderName        string
+	SentAt            time.Time
+	Kind              string
+	Text              string
+	MentionsBot       bool
+	IsBot             bool
+	ReplyToMsgID      string
+	Source            IngestSource
+	Attachments       []InboundAttachment
 }
 
 type Capabilities struct {

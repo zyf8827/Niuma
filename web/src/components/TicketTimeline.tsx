@@ -72,6 +72,8 @@ const statusReasonLabels: Record<string, string> = {
 };
 
 const humanActionLabels: Record<string, string> = {
+  mark_resolved: '标记已解决',
+  reporter_confirmed: '提问人确认解决',
   takeover: '转为人工处理',
   claim: '人工认领',
   reopen: '重开工单',
@@ -126,6 +128,14 @@ const stopReasonLabels: Record<string, string> = {
   budget_steps: '达到步数上限',
   budget_tokens: '达到 Token 上限',
   budget_time: '达到时长上限',
+};
+
+const handoffStatusLabels: Record<string, string> = {
+  partial_response: '模型只返回了部分交接内容，已补入可用执行记录',
+  invalid_response: '模型未返回可用交接内容，已保留可用执行记录',
+  timeout: '交接模型调用超时，已保留可用执行记录',
+  model_error: '交接模型调用失败，已保留可用执行记录',
+  model_unavailable: '交接模型不可用，已保留可用执行记录',
 };
 
 export function formatTimelineTime(value?: string): string {
@@ -255,6 +265,7 @@ function EvidenceList({ items }: { items: Payload[] }) {
         const lines = textOf(item.lines);
         const commit = textOf(item.commit);
         const fileId = textOf(item.file_id);
+        const source = textOf(item.source);
         const type = textOf(item.type);
         const excerpt = textOf(item.excerpt);
         return (
@@ -273,6 +284,9 @@ function EvidenceList({ items }: { items: Payload[] }) {
                   file:{fileId}
                   {lines ? ` (${lines})` : ''}
                 </Tag>
+              ) : null}
+              {!repo && !fileId && (path || source) ? (
+                <Tag className="niuma-tag-wrap" style={{ marginInlineEnd: 0 }}>{path || source}</Tag>
               ) : null}
             </Space>
             {excerpt ? (
@@ -671,15 +685,38 @@ function describeEvent(ev: TicketEvent): Description {
       const used = numberOf(p.used_tokens);
       const max = numberOf(p.max_tokens);
       const stopReason = textOf(p.stop_reason);
+      const scope = textOf(p.scope);
+      const phenomenon = textOf(p.phenomenon);
+      const checks = textOf(p.checks);
+      const result = textOf(p.result);
+      const gaps = textOf(p.gaps);
+      const nextStep = textOf(p.next_step);
+      const handoffStatus = handoffStatusLabels[textOf(p.handoff_status)];
+      const evidence = Array.isArray(p.evidence) ? p.evidence.filter(isRecord) : [];
       return {
         ...base,
-        summary: <Headline tone="danger">{textOf(p.message) || '本轮排查达到预算上限，尚无可核验结论'}</Headline>,
+        label: nextStep ? '排查阶段结论与交接' : base.label,
+        summary: (
+          <>
+            <Headline tone="danger">{textOf(p.message) || '本轮排查达到预算上限，尚无可核验结论'}</Headline>
+            {scope && !phenomenon ? <Quote>{scope}</Quote> : null}
+          </>
+        ),
         details: (
           <>
             {used !== null && max !== null ? (
               <Field label="Token 用量">{`已用 ${used.toLocaleString('zh-CN')} / 上限 ${max.toLocaleString('zh-CN')}`}</Field>
             ) : null}
             {stopReason ? <Field label="停止原因">{stopReasonLabels[stopReason] ?? stopReason}</Field> : null}
+            {handoffStatus ? <Field label="交接生成状态">{handoffStatus}</Field> : null}
+            {p.handoff_history_incomplete === true ? <Field label="记录范围">部分执行记录未能读取</Field> : null}
+            {phenomenon ? <Field label="现象">{phenomenon}</Field> : null}
+            {checks ? <Field label="已尝试的排查步骤">{checks}</Field> : null}
+            {evidence.length > 0 ? <Field label="关键证据"><EvidenceList items={evidence} /></Field> : null}
+            {phenomenon && evidence.length === 0 ? <Field label="关键证据">暂无可核验摘录</Field> : null}
+            {result ? <Field label="阶段性结论或结果">{result}</Field> : null}
+            {gaps ? <Field label={result ? '待核对事项' : '阶段判断与待核对事项'}>{gaps}</Field> : null}
+            {nextStep ? <Field label="接手后优先处理">{nextStep}</Field> : null}
           </>
         ),
       };

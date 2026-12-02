@@ -90,6 +90,7 @@ func (s *Server) handleTestModel(w http.ResponseWriter, r *http.Request) {
 	}
 
 	gw := llm.NewGateway(tempCfg, nil)
+	gw.SetChatDiagnostics(s.llmDetailRecorder)
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
 

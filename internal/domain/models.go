@@ -221,59 +221,24 @@ func defaultDispatcherConfig() DispatcherConfig {
 	}
 }
 
+// TicketAgentRunTimeout is the investigation time available before handoff.
+const TicketAgentRunTimeout = 20 * time.Minute
+
 type TicketAgentConfig struct {
-	MaxStepsPerRun     int    `json:"max_steps_per_run"`
-	MaxTokensPerRun    int    `json:"max_tokens_per_run"`
-	MaxMinutesPerRun   int    `json:"max_minutes_per_run"`
-	MaxTokensPerTicket int    `json:"max_tokens_per_ticket"`
-	MaxConcurrent      int    `json:"max_concurrent"`
-	ExtraPrompt        string `json:"extra_prompt,omitempty"`
+	MaxConcurrent int    `json:"max_concurrent"`
+	ExtraPrompt   string `json:"extra_prompt,omitempty"`
 }
 
-// Resolved fills unspecified ticket-agent limits and clamps them to the admin UI range.
 func (c TicketAgentConfig) Resolved() TicketAgentConfig {
-	def := defaultTicketAgentConfig()
-	if c.MaxStepsPerRun <= 0 {
-		c.MaxStepsPerRun = def.MaxStepsPerRun
-	}
-	if c.MaxStepsPerRun > 120 {
-		c.MaxStepsPerRun = 120
-	}
-	if c.MaxTokensPerRun <= 0 {
-		c.MaxTokensPerRun = def.MaxTokensPerRun
-	}
-	if c.MaxTokensPerRun > 5_000_000 {
-		c.MaxTokensPerRun = 5_000_000
-	}
-	if c.MaxMinutesPerRun <= 0 {
-		c.MaxMinutesPerRun = def.MaxMinutesPerRun
-	}
-	if c.MaxMinutesPerRun > 60 {
-		c.MaxMinutesPerRun = 60
-	}
-	if c.MaxTokensPerTicket <= 0 {
-		c.MaxTokensPerTicket = def.MaxTokensPerTicket
-	}
-	if c.MaxTokensPerTicket > 20_000_000 {
-		c.MaxTokensPerTicket = 20_000_000
-	}
 	if c.MaxConcurrent <= 0 {
-		c.MaxConcurrent = def.MaxConcurrent
+		c.MaxConcurrent = defaultTicketAgentConfig().MaxConcurrent
 	}
-	if c.MaxConcurrent > 20 {
-		c.MaxConcurrent = 20
-	}
+	c.MaxConcurrent = min(c.MaxConcurrent, 20)
 	return c
 }
 
 func defaultTicketAgentConfig() TicketAgentConfig {
-	return TicketAgentConfig{
-		MaxStepsPerRun:     40,
-		MaxTokensPerRun:    800000,
-		MaxMinutesPerRun:   15,
-		MaxTokensPerTicket: 3000000,
-		MaxConcurrent:      3,
-	}
+	return TicketAgentConfig{MaxConcurrent: 3}
 }
 
 type CorrelationConfig struct {
@@ -449,19 +414,20 @@ type Evidence struct {
 	Excerpt      string `json:"excerpt,omitempty"`
 }
 
-// Conclusion enforces dual-view output: technical root cause/evidence vs non-technical user advice.
+// Conclusion is a single investigation record with fields eligible for public display.
 type Conclusion struct {
-	Summary        string     `json:"summary"`
-	Category       string     `json:"category"` // bug|enhancement|config|usage|data|env|unknown
-	IssueKind      IssueKind  `json:"issue_kind"`
-	VerifiedFacts  []string   `json:"verified_facts"`
-	Evidence       []Evidence `json:"evidence"`
-	UnverifiedGaps []string   `json:"unverified_gaps"`
-	RootCause      string     `json:"root_cause"`    // Technical view (Web & Dev notifications only)
-	SolutionTech   string     `json:"solution_tech"` // Technical fix steps (Web & Dev only)
-	UserAdvice     string     `json:"user_advice"`   // Non-technical advice for IM reporter
-	Confidence     string     `json:"confidence"`    // high | medium | low
-	AffectedScope  string     `json:"affected_scope"`
+	ProblemPhenomenon string     `json:"problem_phenomenon,omitempty"`
+	Summary           string     `json:"summary"`
+	Category          string     `json:"category"` // bug|enhancement|config|usage|data|env|unknown
+	IssueKind         IssueKind  `json:"issue_kind"`
+	VerifiedFacts     []string   `json:"verified_facts"`
+	Evidence          []Evidence `json:"evidence"`
+	UnverifiedGaps    []string   `json:"unverified_gaps"`
+	RootCause         string     `json:"root_cause"`    // Technical view (Web & Dev notifications only)
+	SolutionTech      string     `json:"solution_tech"` // Technical fix steps (Web & Dev only)
+	UserAdvice        string     `json:"user_advice"`   // Non-technical advice for IM reporter
+	Confidence        string     `json:"confidence"`    // high | medium | low
+	AffectedScope     string     `json:"affected_scope"`
 }
 
 type RepoSnapshot struct {

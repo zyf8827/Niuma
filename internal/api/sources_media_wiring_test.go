@@ -115,7 +115,7 @@ func TestSourcesMediaAndUpdateSummaryWiring(t *testing.T) {
 			args = `{"summary":"订单 ORD-9 状态异常卡滞"}`
 		default:
 			name = "submit_conclusion"
-			args = `{"summary":"订单卡滞","user_advice":"请联系管理员刷新订单状态","confidence":"high","evidence":[{"type":"kb","path":"` + kbPath + `","excerpt":"` + kbExcerpt + `"}]}`
+			args = `{"problem_phenomenon":"操作时出现异常","summary":"订单卡滞","user_advice":"请联系管理员刷新订单状态","confidence":"high","evidence":[{"type":"kb","path":"` + kbPath + `","excerpt":"` + kbExcerpt + `"}]}`
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"choices": []any{map[string]any{

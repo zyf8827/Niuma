@@ -119,6 +119,10 @@ func openTechAssistFile(dataDir, ticketID, name string) (*os.File, fs.FileInfo, 
 		return nil, nil, err
 	}
 	defer root.Close()
+	return openRegularAttachmentFile(root, name)
+}
+
+func openRegularAttachmentFile(root *os.Root, name string) (*os.File, fs.FileInfo, error) {
 	info, err := root.Lstat(name)
 	if err != nil {
 		return nil, nil, err
@@ -144,6 +148,15 @@ func openTechAssistFile(dataDir, ticketID, name string) (*os.File, fs.FileInfo, 
 // openTechAssistRoot confines later names to <dataDir>/attachments/<ticketID>/tech_assist.
 // Symlinked path components are rejected so the root cannot be swung outside that directory.
 func openTechAssistRoot(dataDir, ticketID string) (*os.Root, error) {
+	ticketDir, err := openTicketAttachmentRoot(dataDir, ticketID)
+	if err != nil {
+		return nil, err
+	}
+	defer ticketDir.Close()
+	return openRealDir(ticketDir, "tech_assist")
+}
+
+func openTicketAttachmentRoot(dataDir, ticketID string) (*os.Root, error) {
 	if !validSinglePathName(ticketID) {
 		return nil, errTechAssistBadName
 	}
@@ -157,12 +170,7 @@ func openTechAssistRoot(dataDir, ticketID string) (*os.Root, error) {
 		return nil, err
 	}
 	defer attachments.Close()
-	ticketDir, err := openRealDir(attachments, ticketID)
-	if err != nil {
-		return nil, err
-	}
-	defer ticketDir.Close()
-	return openRealDir(ticketDir, "tech_assist")
+	return openRealDir(attachments, ticketID)
 }
 
 func openRealDir(parent *os.Root, name string) (*os.Root, error) {

@@ -92,34 +92,44 @@ type publicTicket struct {
 	UpdatedAt         time.Time           `json:"updated_at"`
 	HumanConclusionMD string              `json:"human_conclusion_md,omitempty"`
 	UserAdvice        string              `json:"user_advice,omitempty"`
+	Resolution        string              `json:"resolution,omitempty"`
 	FixedVersion      string              `json:"fixed_version,omitempty"`
 	PendingQuestions  []string            `json:"pending_questions,omitempty"`
 	LatestReply       *publicTicketReply  `json:"latest_reply,omitempty"`
+	ProblemPhenomenon string              `json:"problem_phenomenon,omitempty"`
 	SymptomText       string              `json:"symptom_text,omitempty"`
+	SymptomImages     []string            `json:"symptom_images,omitempty"`
 	LatestFinding     *ticket.Milestone   `json:"latest_finding,omitempty"`
 	Milestones        []ticket.Milestone  `json:"milestones"`
 }
 
-func (s *Server) handlePublicTicket(w http.ResponseWriter, r *http.Request) {
+func (s *Server) publicTicketLinkID(w http.ResponseWriter, r *http.Request) string {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Robots-Tag", "noindex")
 	id := chi.URLParam(r, "id")
 	signature := chi.URLParam(r, "signature")
 	if len(signature) != base64.RawURLEncoding.EncodedLen(sha256.Size) {
 		writeErr(w, http.StatusNotFound, "工单链接无效")
-		return
+		return ""
 	}
 	key, err := s.ticketLinkKey()
 	if err != nil {
 		s.logger.Error("public ticket link key unavailable", "error", err)
 		writeErr(w, http.StatusServiceUnavailable, "暂时无法读取工单")
-		return
+		return ""
 	}
 	if !hmac.Equal([]byte(signature), []byte(ticketLinkSignature(key, id))) {
 		writeErr(w, http.StatusNotFound, "工单链接无效")
+		return ""
+	}
+	return id
+}
+
+func (s *Server) handlePublicTicket(w http.ResponseWriter, r *http.Request) {
+	id := s.publicTicketLinkID(w, r)
+	if id == "" {
 		return
 	}
-
 	tk, err := s.store.GetTicket(r.Context(), id)
 	if errors.Is(err, store.ErrNotFound) {
 		writeErr(w, http.StatusNotFound, "工单链接无效")
@@ -135,19 +145,26 @@ func (s *Server) handlePublicTicket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	view := publicTicket{
-		Source: s.ticketSource(r.Context(), tk), Number: tk.Number, Title: tk.Title, Status: tk.Status, Priority: tk.Priority,
-		CreatedAt: tk.CreatedAt, UpdatedAt: tk.UpdatedAt, FixedVersion: tk.FixedVersion,
+		Source: s.ticketSource(r.Context(), tk, events), Number: tk.Number, Title: tk.Title, Status: tk.Status, Priority: tk.Priority,
+		CreatedAt: tk.CreatedAt, UpdatedAt: tk.UpdatedAt, FixedVersion: tk.FixedVersion, Resolution: tk.Resolution,
 		HumanConclusionMD: strings.TrimSpace(tk.HumanConclusionMD),
 		Milestones:        []ticket.Milestone{},
 	}
 	if symptom, err := s.store.GetSymptom(r.Context(), id); err == nil && symptom != nil {
 		view.SymptomText = symptom.Text
 	}
+	view.SymptomImages = s.ticketSymptomImageURLs(id, "/api/v1/public/tickets/"+url.PathEscape(id)+"/"+chi.URLParam(r, "signature")+"/symptom-images/")
 	view.Milestones = ticket.ProjectMilestones(events)
 	view.LatestFinding = ticket.LatestFindingMilestone(view.Milestones)
 	guard := channel.NewOutboundGuard()
 	switch tk.Status {
 	case domain.TicketStatusAnswered, domain.TicketStatusConfirmedIssue, domain.TicketStatusClosed:
+		if tk.AIConclusion != nil {
+			view.ProblemPhenomenon, _ = domain.CleanPublicText(tk.AIConclusion.ProblemPhenomenon)
+			if guard.Check(nil, view.ProblemPhenomenon, false) != nil {
+				view.ProblemPhenomenon = ""
+			}
+		}
 		if view.HumanConclusionMD == "" && tk.AIConclusion != nil && guard.Check(nil, tk.AIConclusion.UserAdvice, false) == nil {
 			view.UserAdvice = strings.TrimSpace(tk.AIConclusion.UserAdvice)
 		}

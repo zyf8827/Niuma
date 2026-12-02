@@ -14,7 +14,7 @@ import (
 func TestGateway_ReplaysThinkingAcrossToolCallsAndCheckpoint(t *testing.T) {
 	type wireMessage struct {
 		Role             string  `json:"role"`
-		Content          string  `json:"content"`
+		Content          *string `json:"content"`
 		ToolCallID       string  `json:"tool_call_id"`
 		ReasoningContent *string `json:"reasoning_content"`
 		Thinking         any     `json:"thinking"`
@@ -37,7 +37,7 @@ func TestGateway_ReplaysThinkingAcrossToolCallsAndCheckpoint(t *testing.T) {
 		received <- body.Messages
 		if len(body.Messages) == 1 {
 			w.Header().Set("Content-Type", "text/event-stream")
-			_, _ = io.WriteString(w, `data: {"choices":[{"delta":{"role":"assistant","reasoning_content":"开始 "}}]}
+			_, _ = io.WriteString(w, `data: {"choices":[{"delta":{"role":"assistant","reasoning":"开始 "}}]}
 
 data: {"choices":[{"delta":{"reasoning_content":"检查\n","tool_calls":[{"index":0,"id":"call_1","function":{"name":"read","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}
 
@@ -46,7 +46,7 @@ data: [DONE]
 `)
 			return
 		}
-		_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"done","reasoning_content":"第二轮"},"finish_reason":"stop"}]}`)
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"done","reasoning":"第二轮"},"finish_reason":"stop"}]}`)
 	}))
 	defer srv.Close()
 	g := NewGateway(config.LLMConfig{
@@ -70,7 +70,7 @@ data: [DONE]
 	if first.Message.Content != "" || len(first.Message.ToolCalls) != 1 {
 		t.Fatalf("unexpected assistant message: %+v", first.Message)
 	}
-	req.Messages = append(req.Messages, first.Message, Message{Role: "tool", ToolCallID: "call_1", Content: "result"})
+	req.Messages = append(req.Messages, first.Message, Message{Role: "tool", ToolCallID: "call_1"})
 	saved, err := json.Marshal(req.Messages)
 	if err != nil {
 		t.Fatal(err)
@@ -84,7 +84,8 @@ data: [DONE]
 		t.Fatal(err)
 	}
 	messages := <-received
-	if got := messages[1]; got.ReasoningContent == nil || *got.ReasoningContent != "开始 检查\n" || got.Content != "" || got.Thinking != nil || messages[2].ToolCallID != "call_1" {
+	if got := messages[1]; got.ReasoningContent == nil || *got.ReasoningContent != "开始 检查\n" || got.Content != nil || got.Thinking != nil ||
+		messages[2].ToolCallID != "call_1" || messages[2].Content == nil || *messages[2].Content != "" {
 		t.Fatalf("unexpected tool continuation: %+v", messages)
 	}
 	req.Messages = append(req.Messages, second.Message, Message{Role: "user", Content: "follow up"})
@@ -92,7 +93,7 @@ data: [DONE]
 		t.Fatal(err)
 	}
 	messages = <-received
-	if got := messages[3]; got.ReasoningContent == nil || *got.ReasoningContent != "第二轮" || got.Content != "done" {
+	if got := messages[3]; got.ReasoningContent == nil || *got.ReasoningContent != "第二轮" || got.Content == nil || *got.Content != "done" {
 		t.Fatalf("unexpected follow-up: %+v", got)
 	}
 	req.ProfileName = "unavailable"
@@ -100,7 +101,7 @@ data: [DONE]
 		t.Fatal(err)
 	}
 	messages = <-received
-	if messages[1].ReasoningContent != nil || messages[3].ReasoningContent != nil || messages[2].ToolCallID != "call_1" || messages[3].Content != "done" {
+	if messages[1].ReasoningContent != nil || messages[3].ReasoningContent != nil || messages[2].ToolCallID != "call_1" || messages[3].Content == nil || *messages[3].Content != "done" {
 		t.Fatalf("fallback should receive ordinary history without the source model's reasoning: %+v", messages)
 	}
 }
@@ -120,7 +121,7 @@ func TestThinkingReplay_OfficialPoliciesAndOrigin(t *testing.T) {
 	}
 	prof.ThinkingReplay = config.ThinkingReplayAll
 	prof.Model = "other-model"
-	if got, sent := resolveThinkingReplay(prof, deepSeek).messages(history, true); sent || got[1].ReasoningContent != nil || got[1].Content != "answer" {
+	if got, sent := resolveThinkingReplay(prof, deepSeek).messages(history, true); sent || got[1].ReasoningContent != nil || got[1].historyMessage().Content != "answer" {
 		t.Fatalf("changed model should receive only ordinary history: %+v", got)
 	}
 	prof.Model = "deepseek-reasoner"
@@ -155,7 +156,19 @@ data: [DONE]
 	replay := resolveThinkingReplay(prof, prov)
 	replay.retain(&resp.Message)
 	got, sent := replay.messages([]Message{resp.Message}, false)
-	if !sent || got[0].EncryptedContent != "ciphertext+/==" || got[0].ReasoningContent != nil || got[0].Content != "answer" {
+	if !sent || got[0].EncryptedContent != "ciphertext+/==" || got[0].ReasoningContent != nil || got[0].historyMessage().Content != "answer" {
 		t.Fatalf("expected only encrypted reasoning with the answer: %+v", got)
+	}
+}
+
+func TestDefaultThinkingParamsMatchProviderAndModel(t *testing.T) {
+	deepseek := defaultThinkingParams(config.ModelProfile{Model: "deepseek-flash"}, config.ProviderConfig{BaseURL: "https://api.deepseek.com/v1"})
+	thinking, _ := deepseek["thinking"].(map[string]any)
+	if thinking["type"] != "enabled" || deepseek["reasoning_effort"] != "high" {
+		t.Fatalf("DeepSeek defaults: %+v", deepseek)
+	}
+	proxy := defaultThinkingParams(config.ModelProfile{Model: "deepseek-flash"}, config.ProviderConfig{BaseURL: "https://proxy.example/v1"})
+	if proxy != nil {
+		t.Fatalf("unexpected defaults for unknown endpoint: %+v", proxy)
 	}
 }

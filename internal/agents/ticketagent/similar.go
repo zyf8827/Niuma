@@ -71,7 +71,14 @@ func (t *ticketSearchTool) similarResolved(ctx context.Context, query string, li
 	n := len(tickets)
 	for _, item := range tickets {
 		tk, text := item.Ticket, item.Symptom
-		byTitle, byText := historyTerms(tk.Title), historyTerms(text)
+		phenomenon := ""
+		if tk.AIConclusion != nil {
+			phenomenon = strings.TrimSpace(tk.AIConclusion.ProblemPhenomenon)
+		}
+		byTitle, byText := historyTerms(tk.Title), historyTerms(text+" "+phenomenon)
+		if phenomenon != "" {
+			text = phenomenon
+		}
 		features := make(map[string]int)
 		for term := range terms {
 			if byText[term] {

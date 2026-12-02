@@ -30,7 +30,7 @@ func (p *scriptedProvider) Chat(_ context.Context, _ llm.ChatRequest) (*llm.Chat
 					Type: "function",
 					Function: llm.ToolCallFunction{
 						Name:      "submit_conclusion",
-						Arguments: `{"summary":"猜测是网络问题","user_advice":"重试一下","confidence":"high","evidence":[]}`,
+						Arguments: `{"problem_phenomenon":"操作时出现异常","summary":"猜测是网络问题","user_advice":"重试一下","confidence":"high","evidence":[]}`,
 					},
 				}},
 			},
@@ -46,7 +46,7 @@ func (p *scriptedProvider) Chat(_ context.Context, _ llm.ChatRequest) (*llm.Chat
 					Type: "function",
 					Function: llm.ToolCallFunction{
 						Name:      "submit_conclusion",
-						Arguments: `{"summary":"导出OOM缺陷","category":"bug","issue_kind":"bug","root_cause":"内存溢出","user_advice":"请分批导出，每次不超过5000条","confidence":"high","evidence":[{"type":"kb","path":"known-issues/export.md"}]}`,
+						Arguments: `{"problem_phenomenon":"操作时出现异常","summary":"导出OOM缺陷","category":"bug","issue_kind":"bug","root_cause":"内存溢出","user_advice":"请分批导出，每次不超过5000条","confidence":"high","evidence":[{"type":"kb","path":"known-issues/export.md"}]}`,
 					},
 				}},
 			},
@@ -81,5 +81,23 @@ func TestTicketAgent_BlocksGuessingThenConfirmsBug(t *testing.T) {
 	updated, _ := st.GetTicket(ctx, "t1")
 	if updated.Status != domain.TicketStatusConfirmedIssue || updated.IssueKind != domain.IssueKindBug {
 		t.Fatalf("expected ticket confirmed_issue/bug, got status=%s issue_kind=%s", updated.Status, updated.IssueKind)
+	}
+}
+
+func TestRequestInfo_RejectsBlankQuestion(t *testing.T) {
+	ctx := t.Context()
+	st := store.NewMemoryStore()
+	tk := &domain.Ticket{ID: "ticket", Status: domain.TicketStatusInvestigating, HandlingMode: domain.HandlingModeAI}
+	if err := st.CreateTicket(ctx, tk); err != nil {
+		t.Fatal(err)
+	}
+	request := requestInfoTool{store: st, ticketID: tk.ID}
+	result, err := request.Run(ctx, []byte(`{"questions":[" "],"why":"入口不清楚"}`), nil)
+	if err != nil || !result.IsError || result.Yields {
+		t.Fatalf("blank request result = %+v, %v", result, err)
+	}
+	current, err := st.GetTicket(ctx, tk.ID)
+	if err != nil || current.Status != domain.TicketStatusInvestigating {
+		t.Fatalf("ticket after blank question = %+v, %v", current, err)
 	}
 }

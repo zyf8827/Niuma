@@ -1,0 +1,25 @@
+.ticket-symptom__text {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ticket-symptom__images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.ticket-symptom__images img {
+  display: block;
+  width: 100%;
+  height: 120px;
+  object-fit: contain;
+  border-radius: 6px;
+}
+
+.ticket-symptom__images .ant-image {
+  min-width: 0;
+  width: min(100%, 220px);
+}

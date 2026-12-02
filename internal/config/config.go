@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -126,6 +127,7 @@ type HarnessConfig struct {
 	MaxInlineOutputLines       int     `yaml:"max_inline_output_lines" json:"max_inline_output_lines"`
 	LLMRetryMax                int     `yaml:"llm_retry_max" json:"llm_retry_max"`
 	LLMTimeoutSec              int     `yaml:"llm_timeout_sec" json:"llm_timeout_sec"`
+	LogLLMCallDetails          bool    `yaml:"log_llm_call_details" json:"log_llm_call_details"`
 }
 
 type NotifyConfig struct {
@@ -216,16 +218,29 @@ func (r ThinkingReplay) Valid() bool {
 	}
 }
 
+type InputModality string
+
+const (
+	InputImage InputModality = "image"
+	InputAudio InputModality = "audio"
+	InputVideo InputModality = "video"
+)
+
+func (m InputModality) Valid() bool {
+	return m == InputImage || m == InputAudio || m == InputVideo
+}
+
 type ModelProfile struct {
-	Kind           ModelKind      `yaml:"kind,omitempty" json:"kind"`
-	Provider       string         `yaml:"provider" json:"provider"`
-	Model          string         `yaml:"model" json:"model"`
-	MaxContext     int            `yaml:"max_context,omitempty" json:"max_context,omitempty"`
-	SupportsVision *bool          `yaml:"supports_vision,omitempty" json:"supports_vision,omitempty"`
-	ThinkingReplay ThinkingReplay `yaml:"thinking_replay,omitempty" json:"thinking_replay,omitempty"`
-	Dims           int            `yaml:"dims,omitempty" json:"dims,omitempty"`
-	Params         map[string]any `yaml:"params,omitempty" json:"params,omitempty"`
-	Fallback       []string       `yaml:"fallback,omitempty" json:"fallback,omitempty"`
+	Kind            ModelKind       `yaml:"kind,omitempty" json:"kind"`
+	Provider        string          `yaml:"provider" json:"provider"`
+	Model           string          `yaml:"model" json:"model"`
+	MaxContext      int             `yaml:"max_context,omitempty" json:"max_context,omitempty"`
+	SupportsVision  *bool           `yaml:"supports_vision,omitempty" json:"supports_vision,omitempty"`
+	InputModalities []InputModality `yaml:"input_modalities,omitempty" json:"input_modalities,omitempty"`
+	ThinkingReplay  ThinkingReplay  `yaml:"thinking_replay,omitempty" json:"thinking_replay,omitempty"`
+	Dims            int             `yaml:"dims,omitempty" json:"dims,omitempty"`
+	Params          map[string]any  `yaml:"params,omitempty" json:"params,omitempty"`
+	Fallback        []string        `yaml:"fallback,omitempty" json:"fallback,omitempty"`
 }
 
 func (p ModelProfile) EffectiveKind() ModelKind {
@@ -236,11 +251,18 @@ func (p ModelProfile) EffectiveKind() ModelKind {
 }
 
 func (p ModelProfile) VisionCapable() bool {
+	if len(p.InputModalities) != 0 {
+		return p.SupportsInput(InputImage)
+	}
 	if p.SupportsVision != nil {
 		return *p.SupportsVision
 	}
 	k := p.EffectiveKind()
 	return k == ModelKindLLM || k == ModelKindVision
+}
+
+func (p ModelProfile) SupportsInput(modality InputModality) bool {
+	return modality.Valid() && p.EffectiveKind() == ModelKindLLM && slices.Contains(p.InputModalities, modality)
 }
 
 // inferKind fills missing Kind on legacy profiles based on role bindings, dims, or profile/model name.

@@ -69,7 +69,10 @@ const statusMeta: Record<TicketStatus, { label: string; color: string }> = {
   closed: { label: '已关闭', color: 'default' },
 };
 
-export function TicketStatusTag({ status }: { status: TicketStatus }) {
+export function TicketStatusTag({ status, resolution }: { status: TicketStatus; resolution?: string }) {
+  if (status === 'closed' && (resolution === 'resolved' || resolution === 'reporter_confirmed' || resolution === 'fixed')) {
+    return <Tag color="green">{resolution === 'fixed' ? '已修复' : '已解决'}</Tag>;
+  }
   const m = statusMeta[status] ?? { label: status, color: 'default' };
   return <Tag color={m.color}>{m.label}</Tag>;
 }
@@ -92,7 +95,7 @@ export function ticketSourceLabel(source?: TicketSource): string {
   if (!source) return '来源未知';
   const platforms: Record<string, string> = { web: 'Web', dingtalk: '钉钉', feishu: '飞书', wecom: '企业微信' };
   const conversation = source.conversation_type === 'direct' ? '单聊' : source.conversation_type === 'group' ? '群聊' : '';
-  return [platforms[source.platform] ?? 'IM', conversation, source.bot_name].filter(Boolean).join(' · ');
+  return [platforms[source.platform] ?? 'IM', conversation, source.conversation_name, source.bot_name].filter(Boolean).join(' · ');
 }
 
 export function TicketSourceTag({ source }: { source?: TicketSource }) {

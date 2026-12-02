@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"niuma/internal/channel"
+	"niuma/internal/conversation"
 	"niuma/internal/domain"
 	"niuma/internal/harness/llm"
 	"niuma/internal/harness/memory"
@@ -42,7 +43,7 @@ func BuildSystemPrompt(prj *domain.Project, mem *memory.Manager) string {
 	b.WriteString("     * 若工单处于 handling_mode=human（已转人工）：调用 ignore_message 并传入工单 ID，保持彻底静默。\n")
 	b.WriteString("     * 若工单处于 handling_mode=ai：不要建新单，且在未提供新线索时不要调用 append_to_ticket（避免打断正在进行的排查）；调用 query_ticket，系统会读取工单并回复当前进度。\n")
 	b.WriteString("   - 属于已有工单的新线索或补充材料 → 按下面第 3、4 步的归并规则调用 append_to_ticket。\n")
-	b.WriteString("   - 确认问题已解决 → close_ticket，由系统确认关闭；明确要求转人工 → escalate_ticket。\n")
+	b.WriteString("   - 提问人明确说“问题已解决”“已经恢复正常”等，且能唯一对应一张已答复工单 → close_ticket。纯致谢、询问是否已好、仍有问题或工单指代不清时，不得结案；若有多张可能的工单，使用 reply_duty 引导对方提供工单号。明确要求转人工 → escalate_ticket。\n")
 	b.WriteString("2. 不涉及已有工单时，判断是否为业务诉求：\n")
 	b.WriteString("   - 非业务消息（闲聊 / 寒暄 / 测试 / 纯致谢 / 询问机器人职责）：\n")
 	b.WriteString("     * 群聊未 @ 机器人（上下文智能监听）：直接调用 ignore_message 静默结束。\n")
@@ -242,7 +243,7 @@ type Orchestrator struct {
 	OnTicketClosed        func(ticketID string)
 	OnTicketCreated       func(prj *domain.Project, tk *domain.Ticket)
 	OnTicketEscalated     func(ctx context.Context, prj *domain.Project, tk *domain.Ticket, reason string)
-	OnTicketMessageLinked func(ctx context.Context, prj *domain.Project, ticketID string, msgs []channel.InboundMessage)
+	OnTicketMessageLinked func(ctx context.Context, prj *domain.Project, ticketID string, initial bool, msgs []channel.InboundMessage)
 	// TicketURL supplies the public ticket link for outbound replies.
 	TicketURL func(*domain.Ticket) string
 }
@@ -302,12 +303,29 @@ func (o *Orchestrator) RunOnce(
 		inConversation := acceptsTicket
 		acceptsTicket = func(tk *domain.Ticket) bool { return inConversation(tk) && tk.ID == opts.LinkedTicketID }
 	}
+	closeCandidateCount := 0
+	for _, tk := range activeTickets {
+		if acceptsTicket(tk) && tk.ReporterID == inbound.SenderID && tk.Status == domain.TicketStatusAnswered &&
+			tk.HandlingMode == domain.HandlingModeAI {
+			closeCandidateCount++
+		}
+	}
+	mentioned := conversation.MentionedTicketNumbers(inbound.Text)
+	acceptsResolution := func(tk *domain.Ticket) bool {
+		if !acceptsTicket(tk) {
+			return false
+		}
+		if len(mentioned) != 0 {
+			return len(mentioned) == 1 && mentioned[0] == strings.ToUpper(tk.Number)
+		}
+		return closeCandidateCount <= 1
+	}
 	reg := tool.NewRegistry(
 		&createTicketTool{orch: o, prj: prj, convID: convID, inbound: inbound, window: windowMessages, record: record, onWriteError: onWriteError},
 		&appendToTicketTool{orch: o, prj: prj, convID: convID, inbound: inbound, window: windowMessages, explicitTrigger: explicitTrigger, silentFollowUp: opts.SilentFollowUp, linkedTicketID: opts.LinkedTicketID, record: record, onWriteError: onWriteError},
 		&queryTicketTool{store: o.store, projectID: prj.ID, record: record, acceptsTicket: acceptsTicket},
 		&escalateTicketTool{orch: o, prj: prj, record: record, acceptsTicket: acceptsTicket},
-		&closeTicketTool{orch: o, record: record, acceptsTicket: acceptsTicket},
+		&closeTicketTool{orch: o, record: record, acceptsTicket: acceptsResolution, senderID: inbound.SenderID, explicit: explicitTrigger},
 		&ignoreMessageTool{record: record, explicitTrigger: explicitTrigger, silentFollowUp: opts.SilentFollowUp, canIgnoreForHuman: func(ctx context.Context, id string) bool {
 			if opts.LinkedTicketID != "" {
 				id = opts.LinkedTicketID
@@ -566,7 +584,7 @@ func (t *createTicketTool) Run(ctx context.Context, args json.RawMessage, _ *too
 		t.orch.OnHandoff("dispatcher", tk.ID)
 	}
 	if t.orch.OnTicketMessageLinked != nil {
-		t.orch.OnTicketMessageLinked(ctx, t.prj, tk.ID, linked)
+		t.orch.OnTicketMessageLinked(ctx, t.prj, tk.ID, true, linked)
 	}
 	t.record("created", tk.ID)
 
@@ -678,7 +696,7 @@ func (t *appendToTicketTool) Run(ctx context.Context, args json.RawMessage, _ *t
 		tk.UpdatedAt = now
 	}
 	if t.orch.OnTicketMessageLinked != nil {
-		t.orch.OnTicketMessageLinked(ctx, t.prj, tk.ID, []channel.InboundMessage{t.inbound})
+		t.orch.OnTicketMessageLinked(ctx, t.prj, tk.ID, false, []channel.InboundMessage{t.inbound})
 	}
 	if !keepAssist {
 		ev.AgentTrigger = "ticket.message_appended"
@@ -744,6 +762,9 @@ func imMaterialEvent(ticketID, convID string, msg channel.InboundMessage, summar
 		"sender_id":       msg.SenderID,
 		"sender_name":     msg.SenderName,
 		"text":            text,
+	}
+	if msg.ConvType == channel.ConvGroup && msg.ConversationTitle != "" {
+		payload["conversation_title"] = msg.ConversationTitle
 	}
 	if summary != "" && summary != text {
 		payload["dispatcher_summary"] = summary
@@ -850,7 +871,14 @@ func buildTicketProgress(ctx context.Context, st store.Store, tk *domain.Ticket)
 			p.UserAdvice = strings.TrimSpace(tk.AIConclusion.UserAdvice)
 		}
 	case domain.TicketStatusClosed:
-		p.Summary = "工单已关闭"
+		switch tk.Resolution {
+		case "reporter_confirmed", "resolved":
+			p.Summary = "问题已确认解决"
+		case "fixed":
+			p.Summary = "问题已修复"
+		default:
+			p.Summary = "工单已关闭"
+		}
 	default:
 		p.Summary = "工单处理中"
 	}
@@ -979,6 +1007,8 @@ func (t *escalateTicketTool) Run(ctx context.Context, args json.RawMessage, _ *t
 }
 
 type closeTicketTool struct {
+	senderID      string
+	explicit      bool
 	acceptsTicket func(*domain.Ticket) bool
 	orch          *Orchestrator
 	record        func(action, ticketID string)
@@ -1006,14 +1036,18 @@ func (t *closeTicketTool) Run(ctx context.Context, args json.RawMessage, _ *tool
 		return tool.Result{Output: err.Error(), IsError: true}, nil
 	}
 	if t.acceptsTicket != nil && !t.acceptsTicket(tk) {
-		return tool.Result{Output: "工单不属于当前会话", IsError: true}, nil
+		return tool.Result{Output: "无法唯一确认本次要解决的工单，请提问人提供工单号", IsError: true}, nil
+	}
+	if !t.explicit || t.senderID == "" || tk.ReporterID != t.senderID ||
+		tk.Status != domain.TicketStatusAnswered || tk.HandlingMode == domain.HandlingModeHuman {
+		return tool.Result{Output: "仅提问人可确认原会话中由 AI 处理的已答复工单", IsError: true}, nil
 	}
 	now := time.Now().UTC()
 	if err := ticket.Transition(tk, domain.TicketStatusClosed, now); err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
 	}
 	tk.Resolution = "reporter_confirmed"
-	payload, _ := json.Marshal(map[string]any{"to": tk.Status, "reason": in.Reason})
+	payload, _ := json.Marshal(map[string]any{"action": "reporter_confirmed", "from": domain.TicketStatusAnswered, "to": tk.Status, "resolution": tk.Resolution, "reason": in.Reason})
 	ev := &domain.TicketEvent{
 		ID: domain.NewID("tevt"), TicketID: tk.ID, Type: "status_changed", Actor: "agent:dispatcher",
 		Payload: payload, CreatedAt: now,

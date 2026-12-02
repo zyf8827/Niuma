@@ -112,7 +112,7 @@ func (s *Server) processIMMessage(ctx context.Context, msg channel.InboundMessag
 		})
 	}
 	sender := &queuedIMSender{srv: s, ref: ref}
-	var attachments func(context.Context, *domain.Project, string, ...channel.InboundMessage)
+	var attachments func(context.Context, *domain.Project, string, bool, ...channel.InboundMessage)
 	if ref.Platform == domain.IMDingTalk {
 		attachments = s.downloadDingTalkAttachmentsForTicket
 	}
@@ -197,7 +197,7 @@ func (s *Server) buildConversationCandidates(ctx context.Context, ref channel.Co
 	return openTickets, candidates, nil
 }
 
-func (s *Server) runChannelDispatcher(ctx context.Context, prj *domain.Project, merged channel.InboundMessage, triggerReason string, openTickets []*domain.Ticket, windowCopy []channel.InboundMessage, decision conversation.Decision, silentFollowUp bool, sender channel.Sender, attachments func(context.Context, *domain.Project, string, ...channel.InboundMessage)) (string, string, error) {
+func (s *Server) runChannelDispatcher(ctx context.Context, prj *domain.Project, merged channel.InboundMessage, triggerReason string, openTickets []*domain.Ticket, windowCopy []channel.InboundMessage, decision conversation.Decision, silentFollowUp bool, sender channel.Sender, attachments func(context.Context, *domain.Project, string, bool, ...channel.InboundMessage)) (string, string, error) {
 	s.cfgMu.RLock()
 	llmCfg := s.cfg.LLM
 	s.cfgMu.RUnlock()
@@ -225,9 +225,9 @@ func (s *Server) runChannelDispatcher(ctx context.Context, prj *domain.Project, 
 	orch.OnTicketEscalated = func(cbCtx context.Context, cbPrj *domain.Project, cbTk *domain.Ticket, reason string) {
 		s.NotifyTicket(cbCtx, cbPrj, cbTk, notify.KindEscalation, "initial", reason)
 	}
-	orch.OnTicketMessageLinked = func(cbCtx context.Context, cbPrj *domain.Project, tkID string, msgs []channel.InboundMessage) {
+	orch.OnTicketMessageLinked = func(cbCtx context.Context, cbPrj *domain.Project, tkID string, initial bool, msgs []channel.InboundMessage) {
 		if attachments != nil {
-			attachments(cbCtx, cbPrj, tkID, msgs...)
+			attachments(cbCtx, cbPrj, tkID, initial, msgs...)
 		}
 	}
 	var linkedTicketID string

@@ -49,6 +49,7 @@ harness:
   max_inline_output_lines: 400
   # 单次模型调用失败后的最大尝试次数
   llm_retry_max: 3
+  log_llm_call_details: false
   llm_timeout_sec: 120
 
 notify:
@@ -105,6 +106,7 @@ llm:
       base_url: "https://api.moonshot.cn/v1"
       api_key_env: "MOONSHOT_API_KEY"
   model_profiles:
+    # Set input_modalities: [image, audio, video] on chat profiles that support those inputs.
     fast:
       kind: "llm"
       provider: "dashscope"

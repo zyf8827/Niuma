@@ -46,6 +46,7 @@ import { DwsAuthPanel } from '../components/DwsAuthPanel';
 import { LDAPSettingsButton } from '../components/LDAPSettingsButton';
 import { PageHead } from '../components/PageHead';
 import type {
+  InputModality,
   ModelKind,
   ModelProfile,
   ModelTestResponse,
@@ -70,10 +71,17 @@ interface ProfileRow {
   model: string;
   max_context?: number;
   supports_vision?: boolean;
+  input_modalities?: InputModality[];
   thinking_replay?: ThinkingReplay;
   dims?: number;
   params?: Record<string, unknown>;
 }
+
+const INPUT_MODALITIES: { value: InputModality; label: string }[] = [
+  { value: 'image', label: '图片' },
+  { value: 'audio', label: '音频' },
+  { value: 'video', label: '视频' },
+];
 
 const PROVIDER_PRESETS: Array<{ key: string; name: string; base_url: string; api_key_env: string }> = [
   { key: 'dashscope', name: '阿里云百炼 (DashScope)', base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1', api_key_env: 'DASHSCOPE_API_KEY' },
@@ -84,10 +92,10 @@ const PROVIDER_PRESETS: Array<{ key: string; name: string; base_url: string; api
 ];
 
 const MODEL_KIND_META: Array<{ kind: ModelKind; label: string; hint: string }> = [
-  { kind: 'llm', label: '对话大模型', hint: '用于调度、工单排查、知识总结与记忆反思，默认支持多模态视觉理解。' },
+  { kind: 'llm', label: '对话大模型', hint: '用于调度、工单排查、知识总结与记忆反思，可声明支持的输入模态。' },
   { kind: 'vision', label: '视觉理解', hint: '当前版本未接入，图片理解由主对话模型的多模态能力完成。' },
   { kind: 'ocr', label: 'OCR 识别', hint: '可选。未配置时默认使用内置离线 OCR。' },
-  { kind: 'asr', label: '语音转写', hint: '当前版本未接入，配置后暂不生效。' },
+  { kind: 'asr', label: '语音转写', hint: '为不支持音频输入的工单模型提供语音转写工具。' },
   { kind: 'embedding', label: '向量嵌入', hint: '知识库检索始终使用词法检索；当前仅用于附图相似检索，且向量索引尚未写入。' },
   { kind: 'rerank', label: '检索重排', hint: '当前版本未接入，配置后暂不生效。' },
 ];
@@ -96,22 +104,27 @@ const PARAM_PRESETS: Array<{ key: string; label: string; value: Record<string, u
   {
     key: 'qwen_thinking',
     label: '阿里云百炼 · Qwen 思考模式',
-    value: { enable_thinking: true, thinking_budget: 8192, temperature: 0.6 },
+    value: { enable_thinking: true },
   },
   {
-    key: 'deepseek_glm_thinking',
-    label: 'DeepSeek / 智谱 GLM · 思考模式',
+    key: 'deepseek_thinking',
+    label: 'DeepSeek · 思考模式（high）',
     value: { thinking: { type: 'enabled' }, reasoning_effort: 'high' },
   },
   {
+    key: 'mimo_glm_kimi_thinking',
+    label: 'MiMo V2 / GLM / Kimi K2.5–K2.6 · 思考模式',
+    value: { thinking: { type: 'enabled' } },
+  },
+  {
     key: 'openai_reasoning',
-    label: 'OpenAI / 通用 · 推理深度',
+    label: 'OpenAI GPT-5 · 推理深度（medium）',
     value: { reasoning_effort: 'medium' },
   },
   {
     key: 'vllm_thinking',
     label: 'vLLM / SGLang · 思考开关',
-    value: { chat_template_kwargs: { enable_thinking: true }, temperature: 0.6, top_p: 0.95 },
+    value: { chat_template_kwargs: { enable_thinking: true } },
   },
   {
     key: 'low_temp',
@@ -161,7 +174,6 @@ export function SystemSettingsPage() {
     provider: 'dashscope',
     model: '',
     max_context: 128000,
-    supports_vision: true,
   });
   const [draftParamsText, setDraftParamsText] = useState('{}');
   const [draftParamsErr, setDraftParamsErr] = useState<string | null>(null);
@@ -207,7 +219,8 @@ export function SystemSettingsPage() {
         provider: v.provider,
         model: v.model,
         max_context: v.max_context ?? (v.kind === 'llm' || !v.kind ? 128000 : undefined),
-        supports_vision: v.supports_vision ?? true,
+        supports_vision: v.supports_vision,
+        input_modalities: v.input_modalities,
         thinking_replay: v.thinking_replay,
         dims: v.dims,
         params: v.params,
@@ -225,7 +238,8 @@ export function SystemSettingsPage() {
     };
     if (p.kind === 'llm') {
       next.max_context = Number(p.max_context) || 128000;
-      next.supports_vision = p.supports_vision ?? true;
+      next.supports_vision = p.supports_vision;
+      next.input_modalities = p.input_modalities;
       next.thinking_replay = p.thinking_replay;
     } else if (p.kind === 'embedding') {
       if (p.dims && p.dims > 0) next.dims = Number(p.dims);
@@ -414,7 +428,7 @@ export function SystemSettingsPage() {
       kind,
       provider: defaultProvider,
       model: '',
-      ...(kind === 'llm' ? { max_context: 128000, supports_vision: true } : {}),
+      ...(kind === 'llm' ? { max_context: 128000 } : {}),
       ...(kind === 'embedding' ? { dims: 1024 } : {}),
     };
     setEditingIdx(null);
@@ -478,14 +492,14 @@ export function SystemSettingsPage() {
 
   const optionsForKind = (kind: ModelKind, includeVisionLLM = false) =>
     profiles
-      .filter((p) => p.key.trim() && (p.kind === kind || (includeVisionLLM && p.kind === 'llm' && (p.supports_vision ?? true))))
+      .filter((p) => p.key.trim() && (p.kind === kind || (includeVisionLLM && p.kind === 'llm' && (p.input_modalities?.length ? p.input_modalities.includes('image') : p.supports_vision ?? true))))
       .map((p) => ({ value: p.key, label: `${p.key} (${p.provider} / ${p.model || '未填模型'})` }));
 
   const llmOpts = optionsForKind('llm');
   const llmOptionalOpts = [{ value: '', label: '继承全局默认对话模型' }, ...llmOpts];
   const visionOpts = [{ value: '', label: '未接入（暂不生效）' }, ...optionsForKind('vision', true)];
   const ocrOpts = [{ value: '', label: '默认使用内置 OCR' }, ...optionsForKind('ocr')];
-  const asrOpts = [{ value: '', label: '未接入（暂不生效）' }, ...optionsForKind('asr')];
+  const asrOpts = [{ value: '', label: '未配置' }, ...optionsForKind('asr')];
   const embeddingOpts = [{ value: '', label: '未配置（仅词法检索）' }, ...optionsForKind('embedding')];
   const rerankOpts = [{ value: '', label: '未接入（暂不生效）' }, ...optionsForKind('rerank')];
 
@@ -775,7 +789,8 @@ export function SystemSettingsPage() {
                               return (
                                 <Space wrap size={4}>
                                   {row.kind === 'llm' && row.max_context ? <Tag>{Math.round(row.max_context / 1000)}k 上下文</Tag> : null}
-                                  {row.kind === 'llm' && (row.supports_vision ?? true) ? <Tag color="blue">支持视觉</Tag> : null}
+                                  {row.kind === 'llm' && INPUT_MODALITIES.filter(({ value }) => row.input_modalities?.includes(value))
+                                    .map(({ value, label }) => <Tag key={value} color="blue">{label}</Tag>)}
                                   {row.kind === 'embedding' && row.dims ? <Tag>{row.dims} 维</Tag> : null}
                                   {paramCount > 0 ? (
                                     <Tag color="geekblue">自定义参数 {paramCount} 项</Tag>
@@ -854,17 +869,17 @@ export function SystemSettingsPage() {
 
                     <Row gutter={16} style={{ marginTop: 8 }}>
                       <Col xs={24} sm={12} md={8}>
-                        <Form.Item name="role_vision" label="视觉理解" extra="当前版本未接入，图片理解由主对话模型完成">
+                        <Form.Item name="role_vision" label="视觉理解" extra="独立视觉档位暂未接入。工单 Agent 按对话模型的输入模态处理图片。">
                           <Select options={visionOpts} />
                         </Form.Item>
                       </Col>
                       <Col xs={24} sm={12} md={8}>
-                        <Form.Item name="role_ocr" label="OCR 识别" extra="留空时默认使用内置离线 OCR">
+                        <Form.Item name="role_ocr" label="OCR 识别" extra="对话模型未声明支持图片时使用。留空时使用内置离线 OCR。">
                           <Select options={ocrOpts} />
                         </Form.Item>
                       </Col>
                       <Col xs={24} sm={12} md={8}>
-                        <Form.Item name="role_asr" label="语音转写" extra="当前版本未接入">
+                        <Form.Item name="role_asr" label="语音转写" extra="对话模型未声明支持音频时使用。">
                           <Select options={asrOpts} />
                         </Form.Item>
                       </Col>
@@ -1018,6 +1033,16 @@ export function SystemSettingsPage() {
                     <Col xs={24} sm={12} md={8}>
                       <Form.Item name={['harness', 'llm_timeout_sec']} label="单次模型调用超时 (秒)">
                         <InputNumber min={15} max={600} style={{ width: '100%' }} />
+                      </Form.Item>
+                    </Col>
+                    <Col xs={24} sm={12} md={8}>
+                      <Form.Item
+                        name={['harness', 'log_llm_call_details']}
+                        label="记录模型调用详情"
+                        valuePropName="checked"
+                        extra="将对话模型每次调用的脱敏请求和响应写入服务器 JSONL 文件。"
+                      >
+                        <Switch />
                       </Form.Item>
                     </Col>
                   </Row>
@@ -1189,7 +1214,7 @@ export function SystemSettingsPage() {
                     ...d,
                     kind,
                     max_context: kind === 'llm' ? d.max_context || 128000 : undefined,
-                    supports_vision: kind === 'llm' ? d.supports_vision ?? true : undefined,
+                    input_modalities: kind === 'llm' ? d.input_modalities : undefined,
                     dims: kind === 'embedding' ? d.dims || 1024 : undefined,
                   }))
                 }
@@ -1233,13 +1258,17 @@ export function SystemSettingsPage() {
                 />
               </Col>
               <Col xs={24} md={12}>
-                <div style={{ marginBottom: 4 }}>支持多模态视觉</div>
-                <Switch
-                  checked={draft.supports_vision ?? true}
-                  checkedChildren="支持"
-                  unCheckedChildren="不支持"
-                  onChange={(checked) => setDraft((d) => ({ ...d, supports_vision: checked }))}
+                <div style={{ marginBottom: 4 }}>输入模态</div>
+                <Select
+                  aria-label="输入模态"
+                  mode="multiple"
+                  style={{ width: '100%' }}
+                  placeholder="仅文本"
+                  value={draft.input_modalities ?? []}
+                  options={INPUT_MODALITIES}
+                  onChange={(input_modalities) => setDraft((d) => ({ ...d, input_modalities }))}
                 />
+                <Typography.Text type="secondary">工单 Agent 会把所选模态的附件直接发给模型供应商。</Typography.Text>
               </Col>
             </Row>
           )}
@@ -1315,7 +1344,7 @@ export function SystemSettingsPage() {
               </Col>
             </Row>
             <Typography.Paragraph type="secondary" style={{ fontSize: 12, marginBottom: 8 }}>
-              填写任意 OpenAI 兼容请求体附加字段（如 temperature、top_p、enable_thinking、thinking、reasoning_effort、chat_template_kwargs 等），调用时自动合并到请求体顶层。
+              已识别的 DeepSeek、MiMo、GLM、Kimi、百炼 Qwen 和 OpenAI GPT-5 官方端点默认使用推荐思考参数。此处的显式参数优先。自建端点可插入对应模板。
             </Typography.Paragraph>
             <CodeEditor
               language="json"

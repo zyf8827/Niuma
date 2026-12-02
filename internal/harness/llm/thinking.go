@@ -21,14 +21,21 @@ type chatThinking struct {
 
 type chatMessage struct {
 	Role       string     `json:"role"`
-	Content    string     `json:"content,omitempty"`
+	Content    *string    `json:"content,omitempty"`
 	ToolCallID string     `json:"tool_call_id,omitempty"`
 	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
+	Reasoning  *string    `json:"reasoning,omitempty"`
 	chatThinking
 }
 
 func (m chatMessage) historyMessage() Message {
-	out := Message{Role: m.Role, Content: m.Content, ToolCallID: m.ToolCallID, ToolCalls: m.ToolCalls}
+	out := Message{Role: m.Role, ToolCallID: m.ToolCallID, ToolCalls: m.ToolCalls}
+	if m.Content != nil {
+		out.Content = *m.Content
+	}
+	if m.ReasoningContent == nil {
+		m.ReasoningContent = m.Reasoning
+	}
 	if m.ReasoningContent != nil || m.EncryptedContent != "" {
 		out.Thinking = &Thinking{chatThinking: m.chatThinking}
 	}
@@ -44,17 +51,54 @@ type thinkingReplay struct {
 
 func resolveThinkingReplay(prof config.ModelProfile, prov config.ProviderConfig) thinkingReplay {
 	replay := thinkingReplay{mode: prof.ThinkingReplay, encrypted: prof.Params["thinking_display"] == "summarized"}
+	autoMode := config.ThinkingReplayOff
+	if endpoint, err := url.Parse(prov.BaseURL); err == nil {
+		autoMode, replay.deepSeek = autoThinkingReplay(prof, endpoint)
+	}
 	if replay.mode == "" || replay.mode == config.ThinkingReplayAuto {
-		replay.mode = config.ThinkingReplayOff
-		if endpoint, err := url.Parse(prov.BaseURL); err == nil {
-			replay.mode, replay.deepSeek = autoThinkingReplay(prof, endpoint)
-		}
+		replay.mode = autoMode
 	}
 	if replay.mode != config.ThinkingReplayOff {
 		source := prof.Provider + "\x00" + strings.TrimRight(prov.BaseURL, "/") + "\x00" + prof.Model
 		replay.source = fmt.Sprintf("%x", sha256.Sum256([]byte(source)))
 	}
 	return replay
+}
+
+func isMiMoHost(host string) bool {
+	return strings.HasSuffix(strings.ToLower(host), ".xiaomimimo.com")
+}
+
+// defaultThinkingParams fills only documented controls for known provider/model combinations.
+func defaultThinkingParams(prof config.ModelProfile, prov config.ProviderConfig) map[string]any {
+	endpoint, err := url.Parse(prov.BaseURL)
+	if err != nil || (prof.EffectiveKind() != config.ModelKindLLM && prof.EffectiveKind() != config.ModelKindVision) {
+		return nil
+	}
+	host, model := strings.ToLower(endpoint.Hostname()), strings.ToLower(prof.Model)
+	enabled := map[string]any{"type": "enabled"}
+	switch {
+	case host == "api.deepseek.com" && strings.HasPrefix(model, "deepseek-"):
+		return map[string]any{"thinking": enabled, "reasoning_effort": "high"}
+	case isMiMoHost(host) && strings.HasPrefix(model, "mimo-v2"):
+		return map[string]any{"thinking": enabled}
+	case (host == "api.moonshot.cn" || host == "api.moonshot.ai" || host == "api.kimi.com") &&
+		(strings.HasPrefix(model, "kimi-k2.5") || strings.HasPrefix(model, "kimi-k2.6")):
+		return map[string]any{"thinking": enabled}
+	case (host == "open.bigmodel.cn" || host == "api.z.ai") &&
+		(strings.HasPrefix(model, "glm-4.5") || strings.HasPrefix(model, "glm-4.6") || strings.HasPrefix(model, "glm-4.7") || strings.HasPrefix(model, "glm-5")):
+		return map[string]any{"thinking": enabled}
+	case ((strings.HasPrefix(host, "dashscope") && strings.HasSuffix(host, ".aliyuncs.com")) || strings.HasSuffix(host, ".maas.aliyuncs.com")) &&
+		(strings.HasPrefix(model, "qwen3.5-") || strings.HasPrefix(model, "qwen3.6-") || strings.HasPrefix(model, "qwen3.8-") || strings.HasPrefix(model, "qwen4-")):
+		return map[string]any{"enable_thinking": true}
+	case host == "api.openai.com" && strings.HasPrefix(model, "gpt-5") &&
+		!strings.Contains(model, "-chat") && !strings.Contains(model, "-audio") && !strings.Contains(model, "-image"):
+		if strings.Contains(model, "-pro") {
+			return map[string]any{"reasoning_effort": "high"}
+		}
+		return map[string]any{"reasoning_effort": "medium"}
+	}
+	return nil
 }
 
 func autoThinkingReplay(prof config.ModelProfile, endpoint *url.URL) (config.ThinkingReplay, bool) {
@@ -69,7 +113,7 @@ func autoThinkingReplay(prof config.ModelProfile, endpoint *url.URL) (config.Thi
 		if model != "deepseek-chat" || thinking["type"] == "enabled" {
 			return config.ThinkingReplayAll, true
 		}
-	case host == "api.xiaomimimo.com" || strings.HasSuffix(host, ".xiaomimimo.com"):
+	case isMiMoHost(host):
 		return config.ThinkingReplayToolCalls, false
 	case host == "api.moonshot.cn" || host == "api.moonshot.ai" || host == "api.kimi.com":
 		return config.ThinkingReplayAll, false
@@ -126,7 +170,10 @@ func (r thinkingReplay) messages(history []Message, hasTools bool) ([]chatMessag
 	sentThinking := false
 	for i, m := range history {
 		out := &messages[i]
-		*out = chatMessage{Role: m.Role, Content: m.Content, ToolCallID: m.ToolCallID, ToolCalls: m.ToolCalls}
+		*out = chatMessage{Role: m.Role, ToolCallID: m.ToolCallID, ToolCalls: m.ToolCalls}
+		if m.Content != "" || m.Role == "tool" {
+			out.Content = &m.Content
+		}
 		if m.Role != "assistant" || r.mode == config.ThinkingReplayOff || (r.deepSeek && !hasTools) ||
 			(r.mode == config.ThinkingReplayToolCalls && len(m.ToolCalls) == 0) {
 			continue

@@ -24,6 +24,7 @@ func (s *Server) llmGateway(cfg config.LLMConfig) *llm.OpenAICompatGateway {
 	s.cfgMu.RUnlock()
 	gw.SetRetryAttempts(retryMax)
 	gw.SetUsageRecorder(s)
+	gw.SetChatDiagnostics(s.llmDetailRecorder)
 	return gw
 }
 

@@ -268,7 +268,7 @@ export function ProjectDetailPage() {
     ...Object.entries(sysCfg?.llm.model_profiles ?? {})
       .filter(([, v]) => {
         const k = (v.kind || 'llm') as ModelKind;
-        return k === kind || (includeVisionLLM && k === 'llm' && (v.supports_vision ?? true));
+        return k === kind || (includeVisionLLM && k === 'llm' && (v.input_modalities?.length ? v.input_modalities.includes('image') : v.supports_vision ?? true));
       })
       .map(([k, v]) => ({ value: k, label: `${k} (${v.provider} / ${v.model})` })),
   ];
@@ -354,7 +354,7 @@ export function ProjectDetailPage() {
               { title: '编号', dataIndex: 'number', width: 116, ellipsis: true, render: (v: string) => <Typography.Text strong>{v}</Typography.Text> },
               { title: '标题', dataIndex: 'title', ellipsis: true },
               { title: '来源', render: (_, item) => <TicketSourceTag source={item.source} /> },
-              { title: '状态', dataIndex: 'status', width: 126, render: (s) => <TicketStatusTag status={s} /> },
+              { title: '状态', dataIndex: 'status', width: 126, render: (s, item) => <TicketStatusTag status={s} resolution={item.resolution} /> },
               { title: '模式', dataIndex: 'handling_mode', width: 108, render: (m) => <HandlingModeTag mode={m} /> },
               { title: '类型', dataIndex: 'issue_kind', width: 100, render: (k) => <IssueKindTag kind={k} /> },
               { title: '优先级', dataIndex: 'priority', width: 96, render: (v: string) => <PriorityTag priority={v} /> },
@@ -568,10 +568,10 @@ export function ProjectDetailPage() {
                             <Select options={optionsForKind('llm', false, '继承项目默认')} />
                           </Form.Item>
                         </Col>
-                        <AgentSectionTitle title="附件理解" hint="排查附件时使用。未指定则走系统默认。" />
+                        <AgentSectionTitle title="附件理解" hint="对话模型原生支持的模态直接发给模型。其余模态可使用对应工具，未指定档位时继承系统设置。" />
                         <Col xs={24} sm={12} md={8}>
                           <Form.Item name={['models', 'vision']} label="视觉理解">
-                            <Select options={optionsForKind('vision', true, '继承系统默认（默认使用主对话模型）')} />
+                            <Select options={optionsForKind('vision', true, '未接入（暂不生效）')} />
                           </Form.Item>
                         </Col>
                         <Col xs={24} sm={12} md={8}>
@@ -591,28 +591,8 @@ export function ProjectDetailPage() {
                         </Col>
                         <AgentSectionTitle
                           title="运行预算"
-                          hint="单次时长就是这一轮的截止时间。累计 token 用尽后不再开始新一轮，工单保持排查中。并发是本项目同时跑的工单数；全站上限在系统设置的「最大并发工单 Agent」。"
+                          hint="每轮自动排查最长 20 分钟，触限后另行生成交接。并发是本项目同时运行的工单数。"
                         />
-                        <Col xs={24} sm={12} md={8}>
-                          <Form.Item name={['ticket_agent', 'max_steps_per_run']} label="单次运行最大步数">
-                            <InputNumber min={5} max={120} style={{ width: '100%' }} />
-                          </Form.Item>
-                        </Col>
-                        <Col xs={24} sm={12} md={8}>
-                          <Form.Item name={['ticket_agent', 'max_tokens_per_run']} label="单次运行 Token 上限">
-                            <InputNumber min={50000} max={5000000} step={100000} style={{ width: '100%' }} />
-                          </Form.Item>
-                        </Col>
-                        <Col xs={24} sm={12} md={8}>
-                          <Form.Item name={['ticket_agent', 'max_minutes_per_run']} label="单次运行最长时长 (分钟)">
-                            <InputNumber min={3} max={60} style={{ width: '100%' }} />
-                          </Form.Item>
-                        </Col>
-                        <Col xs={24} sm={12} md={8}>
-                          <Form.Item name={['ticket_agent', 'max_tokens_per_ticket']} label="单工单累计 Token 上限">
-                            <InputNumber min={200000} max={20000000} step={200000} style={{ width: '100%' }} />
-                          </Form.Item>
-                        </Col>
                         <Col xs={24} sm={12} md={8}>
                           <Form.Item name={['ticket_agent', 'max_concurrent']} label="本项目最大并发">
                             <InputNumber min={1} max={20} style={{ width: '100%' }} />

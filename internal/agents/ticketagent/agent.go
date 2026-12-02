@@ -48,12 +48,15 @@ func (o *Orchestrator) BuildSystemPrompt(prj *domain.Project) string {
 	b.WriteString("\n## 铁律（绝不可违反）\n")
 	b.WriteString("1. 无证据不下结论：严禁凭猜测、常识推断或未验证的假设提交结论。每条结论必须提供可核验的客观证据（知识库路径+原文摘录、代码路径@commit+原文摘录、日志/附件摘录或技术协助回复）。历史工单检索只提供线索，不能当作证据。\n")
 	b.WriteString("2. 合理分流：缺少提问人现场信息（版本、操作系统、操作步骤、报错截图）→ 调用 request_info（一次合并问清最关键的 1–3 个问题）；缺少内部环境/配置/服务端日志/数据库状态 → 优先调用 request_tech_assist（技术协助 HITL，不转人工）；确实超出排查边界或需人工紧急介入 → 调用 request_escalation。\n")
-	b.WriteString("3. 内外口径隔离：submit_conclusion 时严格区分 root_cause（技术根因，仅供内部研发看）与 user_advice（非技术视角操作建议，给不懂技术的现场/客户人员看，严禁出现代码路径、表名、SQL、堆栈或内部服务名）。\n")
+	b.WriteString("3. 用 submit_conclusion 提交一份结构化结论。problem_phenomenon 记录产品区域、操作和可观察现象，保留界面关键词或报错，不写推断；summary 概括排查结果；user_advice 是两页共用的首段，先直接回答提问人的问题，再简述适用条件和必要的下一步，禁止出现代码路径、表名、SQL、堆栈或内部服务名；root_cause 解释技术判定并引用 evidence 中的证据序号；unverified_gaps 写待确认信息及其影响。区分已验证的一般机制与现场归因，禁止保证未验证的功能正常。证据尽量精确到路径、提交、行号和原文。\n")
+	b.WriteString("\n## 先确认要排查的问题\n")
+	b.WriteString("先读提问原话和当前消息的附件，判定用户指的是哪个页面、控件或操作，以及是询问正常出现条件，还是现场意外出现需要排障。截图已明确的信息无需再问。若文字指代不清、几张图对应不同对象，或缺少入口、操作步骤、现场版本等信息导致排查方向不同，只做能消除歧义的最小核对（如看图或一次精确搜索）。仍不能确定时，立即调用 request_info，说明你理解的具体对象并一次问清 1–3 个最影响判断的问题，等补充后再查代码。\n")
 	b.WriteString("\n## 排查与工作区\n")
 	b.WriteString("使用咨询优先查项目知识库的 FAQ 或操作说明。核对适用条件后基于原文给出操作建议，缺少关键信息时用 request_info 在工单内追问。\n")
-	b.WriteString("1. 有具体症状时先用 ticket_search 的 similar_resolved 模式。对照版本、触发条件及本单技术回复或日志证据后，确认与历史原单一致才在 submit_conclusion 中提交 duplicate_of。可用 kb_search / kb_read 查已知问题、FAQ 或排障手册。\n")
-	b.WriteString("2. 可在 /workspace 保留笔记、脚本和中间结果供后续运行继续使用。若存在 /readonly/attachments/ 附件，先提取关键报错信息；需要核实逻辑或定位异常时，在 /readonly/repos/ 中按现象先锁定对应端（客户端/前端/服务端）再用 grep 与 read 精准查证，避免盲目全库扫描。\n")
+	b.WriteString("1. 有具体症状时先用 ticket_search 的 similar_resolved 模式。对照版本、触发条件及本单技术回复或日志证据后，确认与历史原单一致才在 submit_conclusion 中提交 duplicate_of。已知界面文案、报错或标识符时可在 /readonly/kb/ 用 grep 精确查找；需要按现象找候选时用 kb_search。用 kb_read 读取命中的知识条目，引用证据时使用项目知识库相对路径。\n")
+	b.WriteString("2. 可在 /workspace 保留笔记、脚本和中间结果供后续运行继续使用。若存在 /readonly/attachments/ 附件，先提取关键报错信息。图片已随对话传入时直接检查，需提取附件文字时优先调用可用的 ocr_parse。OCR 已返回文字时直接用于后续核验。需要核实逻辑或定位异常时，在 /readonly/repos/ 中按现象先锁定对应端（客户端/前端/服务端）再用 grep 与 read 精准查证，避免盲目全库扫描。\n")
 	b.WriteString("3. 记录关键发现：内部排除项用 ticket_note。有依据、可对提问人展示的阶段性进展用 report_finding（finding、evidence，可用 supersedes_event_id 更正上一则）。它不结束排查。media 只证明文件存在、sql 只写出来源时，不能单独作为发现依据。\n")
+	b.WriteString("同一路径的换词检索或反复识图没有新增可核验信息时，停下并记录已查范围、未确认项和下一步。提问人能补充的用 request_info，内部才能核实的用 request_tech_assist。\n")
 	b.WriteString("4. 提交准确结论：确认属于产品代码缺陷或需求缺口时，issue_kind 设为 bug 或 enhancement（迁往 confirmed_issue）；属于操作、配置或环境使用问题时设为 none（迁往 answered）。若存在未验证缺口，不得标 high 置信度。\n\n")
 	if prj.ProfileMD != "" {
 		b.WriteString("## Project 档案\n" + prj.ProfileMD + "\n\n")
@@ -91,7 +94,6 @@ func (o *Orchestrator) BuildToolset(prj *domain.Project, tk *domain.Ticket, extr
 
 type RunOptions struct {
 	MaxContext     int
-	SpentTokens    int // Tokens already spent by earlier ticket-agent runs on this ticket.
 	Compaction     runtime.CompactionConfig
 	BeforeToolCall runtime.BeforeToolCallHook
 	LoadSteering   func(context.Context) (string, error)
@@ -141,14 +143,6 @@ func (o *Orchestrator) RunOnce(ctx context.Context, prj *domain.Project, tk *dom
 		RunID:     run.ID,
 		Role:      string(domain.AgentRoleTicket),
 	})
-	limits := prj.AgentConfig.TicketAgent.Resolved()
-	maxTokens := limits.MaxTokensPerRun
-	if remain := limits.MaxTokensPerTicket - opts.SpentTokens; remain < maxTokens {
-		maxTokens = remain
-	}
-	if maxTokens < 1 {
-		maxTokens = 1
-	}
 	comp := opts.Compaction
 	if comp.MaxContextTokens <= 0 {
 		comp.MaxContextTokens = opts.MaxContext
@@ -181,9 +175,9 @@ func (o *Orchestrator) RunOnce(ctx context.Context, prj *domain.Project, tk *dom
 		History:            opts.History,
 		SaveHistory:        opts.SaveHistory,
 		Limits: runtime.Limits{
-			MaxSteps:   limits.MaxStepsPerRun,
-			MaxTokens:  maxTokens,
-			MaxElapsed: time.Duration(limits.MaxMinutesPerRun) * time.Minute,
+			MaxSteps:   -1,
+			MaxTokens:  -1,
+			MaxElapsed: domain.TicketAgentRunTimeout,
 		},
 		Tools:          registry,
 		Env:            env,
@@ -259,12 +253,14 @@ type kbReadTool struct {
 	projectKey string
 }
 
-func (t *kbReadTool) Name() string                { return "kb_read" }
-func (t *kbReadTool) Description() string         { return "按路径读取知识库完整 Markdown 条目" }
+func (t *kbReadTool) Name() string { return "kb_read" }
+func (t *kbReadTool) Description() string {
+	return "读取知识库完整 Markdown 条目，接受 kb_search 的项目相对路径或 grep 的 /readonly/kb/ 文件路径"
+}
 func (t *kbReadTool) Permission() tool.Permission { return tool.PermReadOnly }
 func (t *kbReadTool) Yields() bool                { return false }
 func (t *kbReadTool) Schema() json.RawMessage {
-	return json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}`)
+	return json.RawMessage(`{"type":"object","properties":{"path":{"type":"string","description":"知识条目的文件路径，例如 faq/login.md 或 /readonly/kb/faq/login.md"}},"required":["path"]}`)
 }
 func (t *kbReadTool) Run(_ context.Context, args json.RawMessage, _ *tool.Env) (tool.Result, error) {
 	var in struct {
@@ -273,6 +269,7 @@ func (t *kbReadTool) Run(_ context.Context, args json.RawMessage, _ *tool.Env) (
 	if err := json.Unmarshal(args, &in); err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
 	}
+	in.Path = strings.TrimPrefix(in.Path, "/readonly/kb/")
 	if t.kb.IsSuspended(t.projectKey, in.Path) {
 		return tool.Result{Output: "该知识条目正在复核", IsError: true}, nil
 	}
@@ -415,9 +412,20 @@ func (t *requestInfoTool) Description() string {
 func (t *requestInfoTool) Permission() tool.Permission { return tool.PermTicketMutate }
 func (t *requestInfoTool) Yields() bool                { return true }
 func (t *requestInfoTool) Schema() json.RawMessage {
-	return json.RawMessage(`{"type":"object","properties":{"questions":{"type":"array","items":{"type":"string"}},"why":{"type":"string"}},"required":["questions"]}`)
+	return json.RawMessage(`{"type":"object","properties":{"questions":{"type":"array","minItems":1,"maxItems":3,"items":{"type":"string","minLength":1}},"why":{"type":"string"}},"required":["questions"]}`)
 }
 func (t *requestInfoTool) Run(ctx context.Context, args json.RawMessage, env *tool.Env) (tool.Result, error) {
+	var in struct {
+		Questions []string `json:"questions"`
+	}
+	if err := json.Unmarshal(args, &in); err != nil || len(in.Questions) < 1 || len(in.Questions) > 3 {
+		return tool.Result{Output: "请提供 1–3 个具体问题", IsError: true}, nil
+	}
+	for _, question := range in.Questions {
+		if strings.TrimSpace(question) == "" {
+			return tool.Result{Output: "追问内容不能为空", IsError: true}, nil
+		}
+	}
 	tk, err := activeTicket(ctx, t.store, t.ticketID, env)
 	if err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
@@ -496,7 +504,7 @@ func (t *submitConclusionTool) Description() string {
 func (t *submitConclusionTool) Permission() tool.Permission { return tool.PermTicketMutate }
 func (t *submitConclusionTool) Yields() bool                { return true }
 func (t *submitConclusionTool) Schema() json.RawMessage {
-	return json.RawMessage(`{"type":"object","properties":{"summary":{"type":"string"},"issue_kind":{"type":"string"},"evidence":{"type":"array"},"root_cause":{"type":"string"},"user_advice":{"type":"string"},"confidence":{"type":"string"},"duplicate_of":{"type":"object","properties":{"ticket_id":{"type":"string"},"target_revision":{"type":"integer"},"reason":{"type":"string"}},"required":["ticket_id","target_revision","reason"]}},"required":["summary","evidence","user_advice","confidence"]}`)
+	return json.RawMessage(`{"type":"object","properties":{"problem_phenomenon":{"type":"string","description":"标准化问题现象，只写可观察表现"},"summary":{"type":"string"},"unverified_gaps":{"type":"array","items":{"type":"string"}},"issue_kind":{"type":"string"},"evidence":{"type":"array"},"root_cause":{"type":"string"},"user_advice":{"type":"string"},"confidence":{"type":"string"},"duplicate_of":{"type":"object","properties":{"ticket_id":{"type":"string"},"target_revision":{"type":"integer"},"reason":{"type":"string"}},"required":["ticket_id","target_revision","reason"]}},"required":["problem_phenomenon","summary","evidence","user_advice","confidence"]}`)
 }
 func (t *submitConclusionTool) Run(ctx context.Context, args json.RawMessage, env *tool.Env) (tool.Result, error) {
 	var in struct {
@@ -513,6 +521,10 @@ func (t *submitConclusionTool) Run(ctx context.Context, args json.RawMessage, en
 	c := in.Conclusion
 	if err := runtime.ValidateConclusion(&c, env); err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
+	}
+	c.ProblemPhenomenon = strings.TrimSpace(c.ProblemPhenomenon)
+	if c.ProblemPhenomenon == "" {
+		return tool.Result{IsError: true, Output: "请补充 problem_phenomenon，描述产品区域、操作与可观察现象"}, nil
 	}
 	tk, err := activeTicket(ctx, t.store, t.ticketID, env)
 	if err != nil {

@@ -13,6 +13,7 @@ import {
   Card,
   Checkbox,
   Col,
+  Collapse,
   Descriptions,
   Divider,
   Form,
@@ -37,7 +38,7 @@ import { CodeEditor } from '../components/CodeEditor';
 import { ModelUsagePanel } from '../components/ModelUsagePanel';
 import { TicketTimeline, attachmentDisplayName, formatTimelineTime, resolutionLabel } from '../components/TicketTimeline';
 import { HandlingModeTag, IssueKindTag, PriorityTag, TicketSourceTag, TicketStatusTag, priorityLevel } from '../components/TicketBadges';
-import { TicketCasePanels, postExplicitAction, submitExplicitTechAssist, submitSupplement } from '../components/TicketCasePanels';
+import { TicketAssistDeliveryPanel, TicketPhenomenonPanel, TicketRelationsPanel, newRequestId, postExplicitAction, submitExplicitTechAssist, submitSupplement } from '../components/TicketCasePanels';
 import type { AgentEvent } from '../types/domain';
 
 function formatFileSize(size: number): string {
@@ -47,7 +48,6 @@ function formatFileSize(size: number): string {
 }
 
 const closeOutcomes = [
-  { value: 'resolved', label: '已解决' },
   { value: 'unresolved', label: '未解决' },
   { value: 'duplicate', label: '重复工单' },
   { value: 'invalid', label: '无需处理' },
@@ -61,7 +61,7 @@ export function TicketDetailPage() {
   const [textPreviewName, setTextPreviewName] = useState('');
   const [imagePreview, setImagePreview] = useState<{ ticketId: string; name: string }>();
   const imagePreviewName = imagePreview?.ticketId === id ? imagePreview.name : undefined;
-  const [outcomeDialog, setOutcomeDialog] = useState<'close' | 'edit'>();
+  const [outcomeDialog, setOutcomeDialog] = useState<'close' | 'resolve' | 'edit'>();
   const [outcomeForm] = Form.useForm<{ resolution: string; human_conclusion_md?: string }>();
   const [fixModalOpen, setFixModalOpen] = useState(false);
   const [fixForm] = Form.useForm();
@@ -171,7 +171,7 @@ export function TicketDetailPage() {
     },
     onSuccess: (updated, variables) => {
       qc.setQueryData(['ticket', id], updated);
-      if (variables.action === 'close') setOutcomeDialog(undefined);
+      if (variables.action === 'close' || variables.action === 'mark_resolved') setOutcomeDialog(undefined);
       message.success(variables.action === 'return_to_ai' ? '已交回智能体继续处理' : '工单状态已更新');
       refreshAll();
     },
@@ -224,7 +224,7 @@ export function TicketDetailPage() {
 
   const relayMut = useMutation({
     mutationFn: (content: string) => {
-      const requestId = relayRequest?.content === content ? relayRequest.id : crypto.randomUUID();
+      const requestId = relayRequest?.content === content ? relayRequest.id : newRequestId();
       setRelayRequest({ id: requestId, content });
       return api.relayTicketReply(id, content, requestId);
     },
@@ -249,9 +249,10 @@ export function TicketDetailPage() {
 
   const aiConclusion = ticket.ai_conclusion;
   const hasAIConclusion = Boolean(aiConclusion?.evidence?.length && (aiConclusion.summary?.trim() || aiConclusion.user_advice?.trim()));
+  const answer = ticket.human_conclusion_md?.trim() || aiConclusion?.user_advice?.trim();
   const outcomeLabel = ticket.resolution ? resolutionLabel(ticket.resolution)
     : ticket.status === 'confirmed_issue' ? '已确认问题，待修复' : '';
-  const showOutcomeDialog = (mode: 'close' | 'edit') => {
+  const showOutcomeDialog = (mode: 'close' | 'resolve' | 'edit') => {
     outcomeForm.setFieldsValue({ resolution: undefined, human_conclusion_md: ticket.human_conclusion_md ?? '' });
     setOutcomeDialog(mode);
   };
@@ -295,7 +296,7 @@ export function TicketDetailPage() {
               <Typography.Text strong style={{ color: '#4f46e5', fontSize: 15 }}>
                 {ticket.number}
               </Typography.Text>
-              <TicketStatusTag status={ticket.status} />
+              <TicketStatusTag status={ticket.status} resolution={ticket.resolution} />
               <HandlingModeTag mode={ticket.handling_mode} />
               <IssueKindTag kind={ticket.issue_kind} />
               {sourceTag}
@@ -333,6 +334,11 @@ export function TicketDetailPage() {
                 {ticket.conversation_type === 'direct' ? '代发回复到单聊' : '代发回复到群聊'}
               </Button>
             )}
+            {ticket.can_mark_resolved && (
+              <Button type="primary" icon={<CheckCircleOutlined />} onClick={() => showOutcomeDialog('resolve')}>
+                标记已解决
+              </Button>
+            )}
             {ticket.status !== 'closed' ? (
               <Button onClick={() => showOutcomeDialog('close')}>关闭工单</Button>
             ) : (
@@ -352,7 +358,8 @@ export function TicketDetailPage() {
       <Row gutter={[16, 16]} align="top">
         <Col xs={24} xl={16}>
           <Space direction="vertical" size={16} style={{ width: '100%' }}>
-            <Card title="处理结果" extra={
+            <TicketPhenomenonPanel key={ticket.id} ticket={ticket} />
+            <Card title="给提问人的答复" extra={
               <Button type="link" onClick={() => showOutcomeDialog('edit')}>
                 {ticket.human_conclusion_md ? '编辑人工结论' : '填写人工结论'}
               </Button>
@@ -360,13 +367,9 @@ export function TicketDetailPage() {
               <Space direction="vertical" size={8} style={{ width: '100%' }}>
                 {outcomeLabel && <Typography.Text strong>{outcomeLabel}</Typography.Text>}
                 {ticket.fixed_version && <Typography.Text>修复版本 {ticket.fixed_version}</Typography.Text>}
-                {ticket.human_conclusion_md?.trim() ? (
+                {answer ? (
                   <Typography.Paragraph style={{ margin: 0, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
-                    {ticket.human_conclusion_md}
-                  </Typography.Paragraph>
-                ) : (aiConclusion?.summary?.trim() || aiConclusion?.user_advice?.trim()) ? (
-                  <Typography.Paragraph style={{ margin: 0, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
-                    {aiConclusion.summary?.trim() || aiConclusion.user_advice}
+                    {answer}
                   </Typography.Paragraph>
                 ) : !ticket.fixed_version && ticket.resolution !== 'waiting_info_timeout' && (
                   <Typography.Text type="secondary">
@@ -375,7 +378,6 @@ export function TicketDetailPage() {
                 )}
               </Space>
             </Card>
-            <TicketCasePanels key={ticket.id} ticket={ticket} timeline={timelineItems} />
             {ticket.status === 'waiting_info' && latestWaitingInfo && (
               <Card title="待补充信息">
                 <Alert
@@ -403,38 +405,44 @@ export function TicketDetailPage() {
                 />
               </Card>
             )}
-            {ticket.ai_conclusion && (
-              <Card title="结论与证据">
-                <Alert
-                  type="success"
-                  showIcon
-                  message="给提问人的回复"
-                  description={ticket.ai_conclusion.user_advice}
-                  style={{ marginBottom: 14 }}
-                />
-                <Typography.Text strong>技术说明</Typography.Text>
-                <Typography.Paragraph style={{ marginTop: 4 }}>{ticket.ai_conclusion.root_cause}</Typography.Paragraph>
-                <Typography.Text strong>证据（{ticket.ai_conclusion.evidence?.length ?? 0} 条）</Typography.Text>
-                <ul style={{ paddingLeft: 18, marginTop: 6, marginBottom: 0 }}>
-                  {(ticket.ai_conclusion.evidence ?? []).map((e, idx) => (
-                    <li key={idx} style={{ marginBottom: 6 }}>
-                      <Space wrap size={6}>
-                        <Tag>{e.type}</Tag>
-                        {e.repo && (
-                          <Tag className="niuma-tag-wrap" color="default">
-                            {e.repo}/{e.path}:{e.lines}@{e.commit}
-                          </Tag>
-                        )}
-                        {e.file_id && <Tag className="niuma-tag-wrap">file:{e.file_id} ({e.lines})</Tag>}
-                      </Space>
-                      {e.excerpt && (
-                        <div style={{ color: 'var(--niuma-muted)', fontSize: 12, marginTop: 2 }}>{e.excerpt}</div>
-                      )}
-                    </li>
-                  ))}
-                </ul>
+            {aiConclusion && (
+              <Card title="排查结论与证据">
+                {aiConclusion.summary && <Typography.Paragraph style={{ whiteSpace: 'pre-wrap' }}>{aiConclusion.summary}</Typography.Paragraph>}
+                {aiConclusion.root_cause && aiConclusion.root_cause !== aiConclusion.summary && (
+                  <Typography.Paragraph style={{ whiteSpace: 'pre-wrap' }}>{aiConclusion.root_cause}</Typography.Paragraph>
+                )}
+                {!!aiConclusion.unverified_gaps?.length && (
+                  <>
+                    <Typography.Text strong>待确认项</Typography.Text>
+                    <ul>{aiConclusion.unverified_gaps.map((gap, idx) => <li key={idx}>{gap}</li>)}</ul>
+                  </>
+                )}
+                {!!aiConclusion.evidence?.length && (
+                  <Collapse defaultActiveKey={aiConclusion.evidence.length <= 3 ? ['evidence'] : []}
+                    items={[{ key: 'evidence', label: `证据（${aiConclusion.evidence.length} 条）`, children: (
+                      <ul style={{ paddingLeft: 18, marginTop: 6, marginBottom: 0 }}>
+                        {aiConclusion.evidence.map((e, idx) => (
+                          <li key={idx} style={{ marginBottom: 6 }}>
+                            <Space wrap size={6}>
+                              <Tag>{e.type}</Tag>
+                              {e.repo && (
+                                <Tag className="niuma-tag-wrap" color="default">
+                                  {e.repo}/{e.path}:{e.lines}@{e.commit}
+                                </Tag>
+                              )}
+                              {e.file_id && <Tag className="niuma-tag-wrap">file:{e.file_id} ({e.lines})</Tag>}
+                            </Space>
+                            {e.excerpt && (
+                              <div style={{ color: 'var(--niuma-muted)', fontSize: 12, marginTop: 2 }}>{e.excerpt}</div>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    ) }]} />
+                )}
               </Card>
             )}
+            <TicketAssistDeliveryPanel ticket={ticket} />
 
             <Card>
               <Tabs
@@ -642,6 +650,7 @@ export function TicketDetailPage() {
 
         <Col xs={24} xl={8}>
           <Space direction="vertical" size={16} style={{ width: '100%' }}>
+            <TicketRelationsPanel key={ticket.id} ticket={ticket} timeline={timelineItems} />
             <Card title="工单属性">
             <Descriptions column={1} size="small">
               <Descriptions.Item label="来源渠道">{sourceTag}</Descriptions.Item>
@@ -707,17 +716,19 @@ export function TicketDetailPage() {
       />
 
       <Modal
-        title={outcomeDialog === 'close' ? '记录处理结果并关闭' : '人工结论'}
+        title={outcomeDialog === 'close' ? '记录处理结果并关闭' : outcomeDialog === 'resolve' ? '标记已解决' : '人工结论'}
         open={!!outcomeDialog}
         forceRender
         onCancel={() => setOutcomeDialog(undefined)}
         onOk={() => outcomeForm.submit()}
-        okText={outcomeDialog === 'close' ? '保存并关闭' : '保存结论'}
+        okText={outcomeDialog === 'close' ? '保存并关闭' : outcomeDialog === 'resolve' ? '确认已解决' : '保存结论'}
         confirmLoading={actionMut.isPending || outcomeMut.isPending}
       >
         <Form form={outcomeForm} layout="vertical" preserve={false} onFinish={(outcome) => {
           if (outcomeDialog === 'close') {
             actionMut.mutate({ action: 'close', outcome });
+          } else if (outcomeDialog === 'resolve') {
+            actionMut.mutate({ action: 'mark_resolved', outcome: { resolution: 'resolved', human_conclusion_md: outcome.human_conclusion_md } });
           } else {
             outcomeMut.mutate(outcome.human_conclusion_md ?? '');
           }
@@ -727,20 +738,23 @@ export function TicketDetailPage() {
               <Select options={closeOutcomes} placeholder="请选择处理结果" />
             </Form.Item>
           )}
-          <Form.Item name="human_conclusion_md" label="处理结论" dependencies={['resolution']} rules={[
-            ({ getFieldValue }) => ({
+          <Form.Item name="human_conclusion_md" label="处理结论" rules={[
+            {
               validator: (_, value?: string) => {
-                if (value?.trim() || (outcomeDialog === 'close' && getFieldValue('resolution') === 'resolved' && hasAIConclusion)) {
+                if (value?.trim() || (outcomeDialog === 'resolve' && hasAIConclusion)) {
                   return Promise.resolve();
                 }
                 return Promise.reject(new Error('请填写处理结论，说明结果和原因'));
               },
-            }),
+            },
           ]}>
             <Input.TextArea rows={4} placeholder="记录怎么处理、验证结果，或未解决的原因" />
           </Form.Item>
-          {outcomeDialog === 'close' && hasAIConclusion && (
-            <Typography.Text type="secondary">选择已解决时，可以沿用已有的 AI 结论。</Typography.Text>
+          {outcomeDialog === 'resolve' && (
+            <Typography.Text type="secondary">
+              {ticket.status === 'closed' ? '保存后将更正已关闭工单的处理结果。' : '确认后以已解决结案。'}
+              {hasAIConclusion && '可以沿用已有的 AI 结论。'}
+            </Typography.Text>
           )}
         </Form>
       </Modal>

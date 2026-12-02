@@ -88,6 +88,10 @@ func (s *Server) releaseTicketSlot(projectID string) {
 
 // ProcessTicketAgentEvent processes one pending ticket event. The lease outlasts the run deadline.
 func (s *Server) ProcessTicketAgentEvent(ctx context.Context) error {
+	return s.processTicketAgentEvent(ctx, domain.TicketAgentRunTimeout)
+}
+
+func (s *Server) processTicketAgentEvent(ctx context.Context, runFor time.Duration) error {
 	now := time.Now().UTC()
 	token := domain.NewID("lease")
 	// Short lease until the project budget is known. RenewTicketAgentLease extends it.
@@ -125,31 +129,34 @@ func (s *Server) ProcessTicketAgentEvent(ctx context.Context) error {
 		return err
 	}
 	limits := prj.AgentConfig.TicketAgent.Resolved()
-	runFor := time.Duration(limits.MaxMinutesPerRun) * time.Minute
 	deadline := time.Now().UTC().Add(runFor)
-	if err := s.store.RenewTicketAgentLease(ctx, ev.ID, token, deadline.Add(time.Minute)); err != nil {
+	if err := s.store.RenewTicketAgentLease(ctx, ev.ID, token, deadline.Add(ticketHandoffTimeout+time.Minute)); err != nil {
 		return err
-	}
-	usedTokens := 0
-	for _, run := range runs {
-		if run.Role == domain.AgentRoleTicket {
-			usedTokens += run.TokensIn + run.TokensOut
-		}
-	}
-	if usedTokens >= limits.MaxTokensPerTicket {
-		if err := s.store.AppendTicketEvent(ctx, newTicketEvent(tk.ID, "agent_budget_exhausted", "system", map[string]any{
-			"message":     "本工单累计 token 已达上限，不再自动排查",
-			"used_tokens": usedTokens,
-			"max_tokens":  limits.MaxTokensPerTicket,
-		})); err != nil {
-			return err
-		}
-		return s.store.CompleteTicketAgentEvent(ctx, ev.ID, token)
 	}
 	if !s.tryAcquireTicketSlot(prj.ID, limits.MaxConcurrent) {
 		return s.store.RenewTicketAgentLease(ctx, ev.ID, token, time.Now().UTC().Add(5*time.Second))
 	}
 	defer s.releaseTicketSlot(prj.ID)
+
+	workCtx, stopWork := context.WithCancel(ctx)
+	defer stopWork()
+	// Cancel a pending model request when a human takes over or closes the ticket.
+	go func() {
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-workCtx.Done():
+				return
+			case <-ticker.C:
+				current, err := s.store.GetTicket(workCtx, tk.ID)
+				if err != nil || current.HandlingMode != domain.HandlingModeAI || current.Status == domain.TicketStatusClosed {
+					stopWork()
+					return
+				}
+			}
+		}
+	}()
 
 	s.cfgMu.RLock()
 	cfg := s.cfg.LLM
@@ -158,7 +165,8 @@ func (s *Server) ProcessTicketAgentEvent(ctx context.Context) error {
 	dataDir := s.cfg.Storage.DataDir
 	s.cfgMu.RUnlock()
 	resolved, err := llm.ResolveModel(domain.AgentRoleTicket, prj.AgentConfig.Models, cfg)
-	if err != nil || strings.TrimSpace(cfg.Providers[resolved.Profile.Provider].APIKey) == "" {
+	modelAvailable := err == nil && strings.TrimSpace(cfg.Providers[resolved.Profile.Provider].APIKey) != ""
+	if !modelAvailable {
 		if err := s.store.AppendTicketEvent(ctx, newTicketEvent(tk.ID, "agent_run_unavailable", "system",
 			map[string]string{"reason": "请配置工单 Agent 模型档位和供应商凭证"})); err != nil {
 			return err
@@ -193,25 +201,8 @@ func (s *Server) ProcessTicketAgentEvent(ctx context.Context) error {
 	}
 
 	expectedRev := tk.Revision
-	runCtx, cancel := context.WithDeadline(ctx, deadline)
+	runCtx, cancel := context.WithDeadline(workCtx, deadline)
 	defer cancel()
-	// Cancel a pending model request when a human takes over or closes the ticket.
-	go func() {
-		ticker := time.NewTicker(time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-runCtx.Done():
-				return
-			case <-ticker.C:
-				current, err := s.store.GetTicket(runCtx, tk.ID)
-				if err != nil || current.HandlingMode != domain.HandlingModeAI || current.Status == domain.TicketStatusClosed {
-					cancel()
-					return
-				}
-			}
-		}
-	}()
 
 	// Mount a stable directory so files added during this run are visible in the sandbox.
 	if err := os.MkdirAll(filepath.Join(dataDir, "attachments", tk.ID), 0o755); err != nil {
@@ -228,7 +219,10 @@ func (s *Server) ProcessTicketAgentEvent(ctx context.Context) error {
 	}
 	extraTools = append(extraTools, s.buildExternalSourceTools(prj)...)
 	gw := s.llmGateway(cfg)
-	// Always register multimodal tools so adding attachments in a later turn never mutates the tool prefix and invalidates KV cache.
+	gw.SetMediaLoader(func(profile config.ModelProfile) []llm.MediaInput {
+		return ticketMediaInputs(dataDir, tk.ID, profile)
+	})
+	// Keep fallbacks in the registry so each model candidate can select its own tool definitions.
 	ocrProfile := ""
 	if capOCR, capErr := llm.ResolveCapability(config.ModelKindOCR, prj.AgentConfig.Models, cfg); capErr == nil && capOCR.Mode == llm.CapabilityModeProfile {
 		ocrProfile = capOCR.ProfileName
@@ -350,7 +344,7 @@ func (s *Server) ProcessTicketAgentEvent(ctx context.Context) error {
 	}
 
 	orchestrator := ticketagent.NewOrchestrator(s.store, s.kb, s.mem, gw)
-	if session.System == "" || !strings.Contains(session.System, "report_finding") {
+	if !strings.Contains(session.System, "## 先确认要排查的问题\n") {
 		session.System = orchestrator.BuildSystemPrompt(prj)
 	}
 	systemPrompt := session.System
@@ -364,7 +358,6 @@ func (s *Server) ProcessTicketAgentEvent(ctx context.Context) error {
 
 	opts := ticketagent.RunOptions{
 		MaxContext:   resolved.Profile.MaxContext,
-		SpentTokens:  usedTokens,
 		Compaction:   s.harnessCompaction(resolved.Profile.MaxContext),
 		ExtraTools:   extraTools,
 		SystemPrompt: systemPrompt,
@@ -422,19 +415,25 @@ func (s *Server) ProcessTicketAgentEvent(ctx context.Context) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	budgetTime := workCtx.Err() == nil && errors.Is(runCtx.Err(), context.DeadlineExceeded)
+	if budgetTime || (run != nil && run.StopReason == "budget_time") {
+		if run != nil {
+			run.StopReason = "budget_time"
+		}
+		err := s.finishTicketBudget(workCtx, prj, tk, atomic.LoadInt64(&expectedRev), run,
+			map[string]any{"stop_reason": "budget_time"}, gw, resolved, mounts)
+		if err == nil {
+			return s.store.CompleteTicketAgentEvent(ctx, ev.ID, token, steering.processed...)
+		}
+		if !errors.Is(err, store.ErrConflict) && workCtx.Err() == nil {
+			return err
+		}
+	}
 	if run == nil && runErr != nil {
 		return runErr
 	}
 	if runErr != nil && runCtx.Err() == nil {
 		s.logger.Warn("ticket agent run failed", "run_id", run.ID, "ticket_id", tk.ID)
-	}
-	if run != nil && strings.HasPrefix(run.StopReason, "budget_") && runCtx.Err() == nil {
-		if err := s.store.AppendTicketEvent(ctx, newTicketEvent(tk.ID, "agent_budget_exhausted", "system", map[string]any{
-			"message": "本轮自动排查达到预算上限，尚无可核验结论",
-			"run_id":  run.ID, "stop_reason": run.StopReason,
-		})); err != nil {
-			return err
-		}
 	}
 	if run != nil && run.StopReason == "missing_outcome" && runCtx.Err() == nil {
 		if err := s.store.AppendTicketEvent(ctx, newTicketEvent(tk.ID, "agent_outcome_missing", "system", map[string]any{
@@ -483,6 +482,9 @@ func (s *Server) prepareTicketMounts(ctx context.Context, prj *domain.Project, t
 					continue
 				}
 				mounts.ReposDir = s.repos.WorktreeRoot(prj.Key)
+				mounts.GitRepos = append(mounts.GitRepos, sandbox.GitRepo{
+					Name: repo.Name, Commit: commit, MirrorDir: s.repos.MirrorDir(prj.Key, repo.Name),
+				})
 				branch := repo.ProdBranch
 				if branch == "" {
 					branch = "main"
@@ -517,6 +519,11 @@ func (s *Server) prepareTicketSandboxAndTools(
 ) ([]tool.Tool, string, func()) {
 	mounts.WorkspaceDir = filepath.Join(dataDir, "workspaces", tk.ID)
 	if s.sandbox != nil {
+		gitView, err := sandbox.PrepareGitView(dataDir, mounts.GitRepos)
+		if err != nil {
+			s.logger.Warn("prepare sandbox git view failed", "ticket_id", tk.ID, "error", err)
+		}
+		mounts.GitViewDir = gitView
 		spec := sandbox.ContainerSpec{
 			ProjectKey: strings.ToUpper(prj.Key),
 			AgentID:    tk.Number + "-" + runToken,
@@ -532,6 +539,9 @@ func (s *Server) prepareTicketSandboxAndTools(
 			bridge := tools.NewFSBridge(*mounts, containerName, s.sandbox)
 			applyBashLimits(bridge, sbxCfg, harnessCfg)
 			stopFn := func() {
+				if gitView != "" {
+					defer os.RemoveAll(gitView)
+				}
 				stopCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 				defer cancel()
 				if err := s.sandbox.RemoveContainer(stopCtx, containerName); err != nil {
@@ -540,6 +550,9 @@ func (s *Server) prepareTicketSandboxAndTools(
 			}
 			return tools.StandardToolset(bridge), containerName, stopFn
 		} else {
+			if gitView != "" {
+				_ = os.RemoveAll(gitView)
+			}
 			s.logger.Warn("sandbox container unavailable, falling back to read-only file tools",
 				"ticket_id", tk.ID, "error", err)
 		}

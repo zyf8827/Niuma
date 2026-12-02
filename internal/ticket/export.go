@@ -15,6 +15,9 @@ import (
 	"niuma/internal/store"
 )
 
+// SymptomImagesDir holds copies of inbound images used by the ticket preview.
+const SymptomImagesDir = "symptom_images"
+
 // ExportZip packs a ticket's full context (ticket.json, README.md, timeline.jsonl, agent runs/events, and attachments)
 // into a downloadable zip archive (03-spec §11).
 func ExportZip(ctx context.Context, st store.Store, dataDir, ticketID string, w io.Writer) (string, error) {
@@ -65,6 +68,9 @@ func ExportZip(ctx context.Context, st store.Store, dataDir, ticketID string, w 
 		}
 	}
 	if tk.AIConclusion != nil {
+		if tk.AIConclusion.ProblemPhenomenon != "" {
+			fmt.Fprintf(&md, "## 问题现象\n%s\n\n", tk.AIConclusion.ProblemPhenomenon)
+		}
 		fmt.Fprintf(&md, "## AI 结论\n%s\n\n## 给提问人的建议\n%s\n\n## 技术根因\n%s\n\n", tk.AIConclusion.Summary, tk.AIConclusion.UserAdvice, tk.AIConclusion.RootCause)
 	}
 	if tk.HumanConclusionMD != "" {
@@ -107,6 +113,9 @@ func ExportZip(ctx context.Context, st store.Store, dataDir, ticketID string, w 
 	attDir := filepath.Join(dataDir, "attachments", ticketID)
 	if _, err := os.Stat(attDir); err == nil {
 		_ = filepath.WalkDir(attDir, func(path string, d fs.DirEntry, err error) error {
+			if path == filepath.Join(attDir, SymptomImagesDir) && err == nil && d.IsDir() {
+				return fs.SkipDir
+			}
 			if err != nil || d.IsDir() {
 				return nil
 			}

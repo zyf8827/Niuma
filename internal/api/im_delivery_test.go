@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -42,6 +43,7 @@ func TestIMAccounts_DurableCallbacksAndGuard(t *testing.T) {
 	}
 	var mu sync.Mutex
 	var requests []string
+	var directAnswer string
 	platform := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1.0/oauth2/accessToken":
@@ -57,6 +59,18 @@ func TestIMAccounts_DurableCallbacksAndGuard(t *testing.T) {
 			requests = append(requests, r.Header.Get("x-acs-dingtalk-access-token"))
 			mu.Unlock()
 			_, _ = w.Write([]byte(`{"processQueryKey":"receipt"}`))
+		case "/v1.0/robot/oToMessages/batchSend":
+			var in struct {
+				UserIDs  []string `json:"userIds"`
+				MsgParam string   `json:"msgParam"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&in); err != nil || len(in.UserIDs) != 1 || in.UserIDs[0] != "customer" {
+				t.Errorf("unexpected direct destination: %v, %v", in.UserIDs, err)
+			}
+			mu.Lock()
+			directAnswer = in.MsgParam
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"processQueryKey":"direct-receipt"}`))
 		default:
 			t.Errorf("unexpected platform path %s", r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
@@ -72,7 +86,7 @@ func TestIMAccounts_DurableCallbacksAndGuard(t *testing.T) {
 	}
 
 	callback := func(s *Server, account, secret, group, msg string) int {
-		raw, _ := json.Marshal(map[string]any{"conversationType": "2", "conversationId": group, "msgId": msg, "senderStaffId": "customer", "isInAtList": true, "msgtype": "text", "text": map[string]string{"content": "无法登录"}})
+		raw, _ := json.Marshal(map[string]any{"conversationType": "2", "conversationId": group, "conversationTitle": "现场支持群", "msgId": msg, "senderStaffId": "customer", "isInAtList": true, "msgtype": "text", "text": map[string]string{"content": "无法登录"}})
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/dingtalk/accounts/"+account, bytes.NewReader(raw))
 		stamp := strconv.FormatInt(time.Now().UnixMilli(), 10)
 		mac := hmac.New(sha256.New, []byte(secret))
@@ -108,6 +122,10 @@ func TestIMAccounts_DurableCallbacksAndGuard(t *testing.T) {
 	}
 	for _, item := range items {
 		if item.ConversationID == "both" {
+			events, err := st.ListTicketEvents(ctx, item.ID)
+			if err != nil || s.ticketSource(ctx, item, events).ConversationName != "现场支持群" {
+				t.Fatalf("group title not preserved: %v", err)
+			}
 			if item.SourceAccountID != a.ID {
 				t.Fatalf("same-group owner=%s", item.SourceAccountID)
 			}
@@ -126,8 +144,53 @@ func TestIMAccounts_DurableCallbacksAndGuard(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	now := time.Now().UTC()
+	direct := &domain.Ticket{
+		ID: "direct-ticket", ProjectID: p.ID, Number: "IM-3", Title: "打开任务时显示旧版",
+		Status: domain.TicketStatusInvestigating, HandlingMode: domain.HandlingModeAI,
+		SourceChannel: domain.IMDingTalk, SourceAccountID: a.ID, ReporterID: "customer", ReporterName: "测试提问人",
+		ConversationType: "direct", ConversationID: "direct-conversation", CreatedAt: now, UpdatedAt: now,
+	}
+	if err := st.CreateTicket(ctx, direct); err != nil {
+		t.Fatal(err)
+	}
+	direct.AIConclusion = &domain.Conclusion{
+		ProblemPhenomenon: "打开任务时显示旧版详情", UserAdvice: "旧任务会显示旧版详情。",
+		Summary: "INTERNAL_SUMMARY", RootCause: "INTERNAL_CAUSE",
+		Evidence:       []domain.Evidence{{Type: "log", Excerpt: "INTERNAL_EVIDENCE"}},
+		UnverifiedGaps: []string{"INTERNAL_GAP"},
+	}
+	if err := ticket.Transition(direct, domain.TicketStatusAnswered, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpdateTicket(ctx, direct, newTicketEvent(direct.ID, "conclusion_set", "agent:ticket", direct.AIConclusion)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ProcessIMDelivery(ctx); err != nil {
+		t.Fatal(err)
+	}
+	directEvents, err := st.ListTicketEvents(ctx, direct.ID)
+	if err != nil || domain.IMStatusSentAt(direct, directEvents).IsZero() {
+		t.Fatalf("direct answer delivery not confirmed: %v", err)
+	}
+	key, err := loadTicketLinkKey(cfg.Storage.DataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/public/tickets/"+direct.ID+"/"+ticketLinkSignature(key, direct.ID), nil)
+	public := httptest.NewRecorder()
+	s.Router().ServeHTTP(public, req)
+	var view publicTicket
+	if public.Code != http.StatusOK || json.Unmarshal(public.Body.Bytes(), &view) != nil ||
+		view.Source.ConversationName != "测试提问人" || view.ProblemPhenomenon != direct.AIConclusion.ProblemPhenomenon || view.UserAdvice != direct.AIConclusion.UserAdvice ||
+		strings.Contains(public.Body.String(), "INTERNAL_") {
+		t.Fatalf("unexpected public conclusion: %d %s", public.Code, public.Body)
+	}
 	mu.Lock()
 	defer mu.Unlock()
+	if !strings.Contains(directAnswer, view.UserAdvice) || strings.Contains(directAnswer, "INTERNAL_") {
+		t.Fatalf("unexpected DingTalk answer: %s", directAnswer)
+	}
 	if len(requests) != 1 || requests[0] != "b" {
 		t.Fatalf("outbound identities = %v", requests)
 	}

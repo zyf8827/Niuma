@@ -13,8 +13,8 @@ import (
 )
 
 type Limits struct {
-	MaxSteps   int
-	MaxTokens  int
+	MaxSteps   int // Zero uses the default, negative disables this limit.
+	MaxTokens  int // Zero uses the default, negative disables this limit.
 	MaxElapsed time.Duration
 }
 
@@ -80,10 +80,10 @@ func NewRunner(provider llm.Provider) *Runner {
 // 3. Automatic parallel execution for pure read-only tool batches, sequential for write/mutating batches.
 // 4. Structured context compaction when estimated tokens exceed budget threshold.
 func (r *Runner) Run(ctx context.Context, req RunRequest) (*RunResult, error) {
-	if req.Limits.MaxSteps <= 0 {
+	if req.Limits.MaxSteps == 0 {
 		req.Limits.MaxSteps = 60
 	}
-	if req.Limits.MaxTokens <= 0 {
+	if req.Limits.MaxTokens == 0 {
 		req.Limits.MaxTokens = 1500000
 	}
 	if req.Limits.MaxElapsed <= 0 {
@@ -195,11 +195,11 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (*RunResult, error) {
 			res.StopReason = "cancelled"
 			return res, ctx.Err()
 		}
-		if step > req.Limits.MaxSteps {
+		if req.Limits.MaxSteps > 0 && step > req.Limits.MaxSteps {
 			res.StopReason = "budget_steps"
 			return res, nil
 		}
-		if res.TokensIn+res.TokensOut >= req.Limits.MaxTokens {
+		if req.Limits.MaxTokens > 0 && res.TokensIn+res.TokensOut >= req.Limits.MaxTokens {
 			res.StopReason = "budget_tokens"
 			return res, nil
 		}

@@ -62,7 +62,7 @@ func (m *Manager) CheckEnvironment(ctx context.Context, overrideImage string) Ch
 	}
 	rep.ImageExists = true
 
-	script := `echo "python=$(python3 --version 2>&1)"; echo "node=$(node -v 2>&1)"; echo "rg=$(rg --version 2>&1 | head -1)"; echo "ffmpeg=$(ffmpeg -version 2>&1 | head -1)"; echo "7z=$(7z i 2>&1 | head -2 | tail -1)"; echo "rapidocr=$(python3 -c 'import rapidocr; print(rapidocr.__version__)' 2>&1)"`
+	script := `echo "python=$(python3 --version 2>&1)"; echo "node=$(node -v 2>&1)"; echo "rg=$(rg --version 2>&1 | head -1)"; echo "ffmpeg=$(ffmpeg -version 2>&1 | head -1)"; echo "7z=$(7z i 2>&1 | head -2 | tail -1)"; echo "rapidocr=$(python3 -I -c 'from importlib.metadata import version; from rapidocr import RapidOCR; print(version("rapidocr"))' 2>&1)"`
 	out, err := runCmd(cctx, "docker", "run", "--rm", "--network=none", "--read-only", "--user", runAs, img, "bash", "-lc", script)
 	if err != nil {
 		rep.Error = fmt.Sprintf("container self-check failed: %v", err)

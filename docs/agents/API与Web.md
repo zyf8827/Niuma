@@ -26,7 +26,8 @@
 | --- | --- |
 | `GET /healthz` | 存活检查，不需要登录 |
 | `GET /auth/login-options` | 无需登录，只返回 LDAP 可用标志和演示账号提示标志 |
-| `GET /public/tickets/{id}/{signature}` | 凭签名链接免登录读取单张工单。返回编号、标题、状态、优先级、受理及更新时间，以及已保存的人工结论（优先）或对外处理建议，以及修复版本、待补充问题和最新已发送人工回复。另返回现象、最新问题研判与公开排查经过，事件仅含固定投影字段。所有访问者可见 `source` 的平台、会话类型和 Bot 显示名 |
+| `GET /public/tickets/{id}/{signature}` | 凭签名链接免登录读取单张工单。返回编号、标题、状态、优先级、受理及更新时间，以及已保存的人工结论（优先）或对外处理建议，以及修复版本、待补充问题和最新已发送人工回复。另返回原始现象、通过公开文本检查的标准化现象（`problem_phenomenon`）、问题图片 URL（`symptom_images`）、最新问题研判与公开排查经过，事件仅含固定投影字段。持有链接的访问者可见 `source` 的平台、会话类型、Bot 显示名以及有记录时的单聊提问人或群聊显示名 |
+| `GET /public/tickets/{id}/{signature}/symptom-images/{name}` | 凭同一工单签名免登录预览建单时从钉钉收取的问题图片。只读取单独保存的问题图片 |
 | `POST /auth/login`、`POST /auth/logout` | 登录、登出。登录可传 `source=local\|ldap`，默认 `local` |
 | `POST /webhooks/dingtalk/accounts/{account_id}` | 独立钉钉账号回调。用该账号密钥验签，规范化消息受理成功后返回 200，存储故障返回 503。 |
 | `POST /webhooks/feishu/accounts/{account_id}` | 飞书企业自建应用事件。验证明文 Verification Token 或加密签名，处理 URL 验证和 `im.message.receive_v1` 文本消息。 |
@@ -61,8 +62,9 @@
 | `GET /projects/{id}/kb/imports/{job_id}` | 单个知识库迁移任务详情（含写入条目、跳过项、警告与关联 `run_id`） |
 | `GET /tickets` | 全部工单；筛选参数 `project_id`、`status`、`mode`、`issue_kind`、`q` |
 | `GET`、`POST /projects/{id}/tickets` | 项目工单列表、创建（`title` 必填；`priority` 只接受 P1–P4，空值和其他写法记为 P3；建单时同事务写入工单 Agent 事件） |
-| `GET /tickets/{id}`、`GET /tickets/{id}/timeline` | 工单详情与登录时间线。详情含 revision、symptom_version、现象、公开研判和当前协助请求 ID |
-| `POST /tickets/{id}/actions` | `{action, reason}`；`action` 取 `takeover`、`claim`、`close`、`reopen`、`return_to_ai`；仅人工处理中的工单可显式交回智能体，此动作写入人工期间补充条数、文字条数和附件数并唤醒；`close` 可带 `resolution`（`resolved\|unresolved\|duplicate\|invalid`）和 `human_conclusion_md`，结果与关闭同事务保存。无既有且没有新结论时拒绝关闭 |
+| `GET /tickets/{id}`、`GET /tickets/{id}/timeline` | 工单详情与登录时间线。详情含 revision、symptom_version、现象、问题图片 URL（`symptom_images`）、公开研判和当前协助请求 ID |
+| `GET /tickets/{id}/symptom-images/{name}` | 登录后预览本单问题图片 |
+| `POST /tickets/{id}/actions` | `{action, reason}`；`action` 取 `takeover`、`claim`、`mark_resolved`、`close`、`reopen`、`return_to_ai`；仅人工处理中的工单可显式交回智能体，此动作写入人工期间补充条数、文字条数和附件数并唤醒；`close` 可带 `resolution`（`resolved\|unresolved\|duplicate\|invalid`）和 `human_conclusion_md`，结果与关闭同事务保存。`mark_resolved` 可附人工结论，允许把未确认解决的已关闭工单更正为已解决。`reopen` 仅适用于已关闭工单。无既有且没有新结论时拒绝关闭 |
 | `POST /tickets/{id}/tech-assist` | 工单协作补充：`multipart/form-data`（`content_md` 加多个 `files`）或 JSON（`content_md`、`files`）；上传文件以唯一文件名保存到 `<data_dir>/attachments/<工单ID>/tech_assist/`，请求上限 64 MiB。AI 处理中的工单提交后进入排查并唤醒智能体。人工处理中仅记录，交回智能体时一并传入。新页面的显式协助提交包含 assist_request_id、expected_revision、client_request_id，过期返回 409。已关闭工单的协作区只读 |
 | `POST /tickets/{id}/supplements` | 普通文字或附件补充。需要 client_request_id。等待技术协助时仅记录材料，不恢复 Agent 或改变协助起算时间 |
 | `PUT /tickets/{id}/symptom` | 人工更正问题描述，提交 text、expected_symptom_version 与 client_request_id。可选填更正理由和本单来源 |
@@ -152,7 +154,7 @@ web/src/
 - 项目详情「角色记忆」的「变更历史」（`MemoryChangeHistory`）默认显示最近 10 条，每条带提交号、摘要、操作者与时间。超过 10 条时底部出现「查看更多（还有 N 条）」，每点一次向后端取 10 条；切换角色或离开页面后回到前 10 条。点「查看变更」在抽屉里按行显示该提交对 `MEMORY.md` 的 diff，新增行绿底、删除行红底。
 - 界面文案中文，全局 `ConfigProvider locale={zhCN}`。
 - `web/` 没有 ESLint / Prettier 配置，质量门禁只有 `tsc -b`（`noUnusedLocals` 与 `noUnusedParameters` 开启，未使用的变量会让构建失败）。
-- IM 机器人回复和钉钉结论卡片打开 `/public/tickets/{id}/{signature}`。公开页只读，使用独立的响应式布局。持有链接即可查看，签名使用存储目录中的 `ticket-link.key`，部署时需持久化该目录，多实例需共用签名密钥。
+- IM 机器人回复和钉钉结论卡片打开 `/public/tickets/{id}/{signature}`。公开页只读，使用响应式布局，优先显示答复。内部页优先显示问题现象，随后显示同一份答复和技术结论，工单关联位于侧栏。持有链接即可查看，签名使用存储目录中的 `ticket-link.key`，部署时需持久化该目录，多实例需共用签名密钥。
 - 已登录页面通过 `GET /live` 在状态变化时刷新运行拓扑、工单列表和工单详情。打开「运行状态」时卡片淡入。所有运行中的 Agent 卡片高亮并显示流动边缘，记忆反思采用实际运行记录。光球由 `flow` 事件触发，从源卡片飞向目标卡片。未关闭工单保留卡片，以显示结束后的结果交接。系统设置为减少动态效果时停用这些动画。工单详情在最近一次运行进入 `running` 时另订阅该运行的步骤 SSE。
 - 登录页的演示账号文案只在 Vite 开发服务器渲染，并且 `GET /auth/login-options` 的 `dev_seed` 为 true。生产构建会把这段文案编译掉。
 

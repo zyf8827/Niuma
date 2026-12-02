@@ -121,6 +121,7 @@ func (s *Server) Router() http.Handler {
 
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Get("/public/tickets/{id}/{signature}", s.handlePublicTicket)
+		r.Get("/public/tickets/{id}/{signature}/symptom-images/{name}", s.handlePublicTicketSymptomImage)
 		r.Get("/auth/login-options", s.handleLoginOptions)
 		r.Post("/auth/login", s.handleLogin)
 		r.Post("/auth/logout", s.handleLogout)
@@ -182,6 +183,7 @@ func (s *Server) Router() http.Handler {
 			r.Get("/projects/{id}/tickets", s.handleListProjectTickets)
 			r.Post("/projects/{id}/tickets", s.handleCreateTicket)
 			r.Get("/tickets/{id}", s.handleGetTicket)
+			r.Get("/tickets/{id}/symptom-images/{name}", s.handleTicketSymptomImage)
 			r.Get("/tickets/{id}/timeline", s.handleListTicketEvents)
 			r.Get("/tickets/{id}/duplicates", s.handleTicketDuplicates)
 			r.Put("/tickets/{id}/duplicate", s.handleChangeTicketDuplicate)
@@ -890,7 +892,7 @@ func (s *Server) handleTicketAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Action            string `json:"action"` // takeover | claim | close | reopen | return_to_ai
+		Action            string `json:"action"` // takeover | claim | mark_resolved | close | reopen | return_to_ai
 		Reason            string `json:"reason"`
 		Resolution        string `json:"resolution"`
 		HumanConclusionMD string `json:"human_conclusion_md"`
@@ -938,6 +940,14 @@ func (s *Server) handleTicketAction(w http.ResponseWriter, r *http.Request) {
 		}
 		tk.AssigneeUserID = u.ID
 		tk.AssigneeName = u.DisplayName
+	case "mark_resolved":
+		if note := strings.TrimSpace(body.HumanConclusionMD); note != "" {
+			tk.HumanConclusionMD = note
+		}
+		if err := ticket.MarkResolved(tk, now); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
 	case "close":
 		switch body.Resolution {
 		case "":
@@ -962,8 +972,8 @@ func (s *Server) handleTicketAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case "reopen":
-		if tk.HandlingMode == domain.HandlingModeHuman && tk.Status != domain.TicketStatusClosed {
-			writeErr(w, http.StatusBadRequest, "请使用智能体继续处理")
+		if from != domain.TicketStatusClosed {
+			writeErr(w, http.StatusBadRequest, "只有已关闭的工单可以重开")
 			return
 		}
 		if err := ticket.Transition(tk, domain.TicketStatusInvestigating, now); err != nil {
@@ -998,7 +1008,7 @@ func (s *Server) handleTicketAction(w http.ResponseWriter, r *http.Request) {
 		"handling_mode": tk.HandlingMode,
 		"reason":        body.Reason,
 	}
-	if body.Action == "close" {
+	if body.Action == "close" || body.Action == "mark_resolved" {
 		payload["resolution"] = tk.Resolution
 		payload["human_conclusion_md"] = tk.HumanConclusionMD
 	}
@@ -1274,6 +1284,11 @@ func validateLLMConfig(cfg config.LLMConfig) error {
 		}
 		if !prof.ThinkingReplay.Valid() {
 			return fmt.Errorf("模型档位 %s 的思考回传策略无效: %s", name, prof.ThinkingReplay)
+		}
+		for _, modality := range prof.InputModalities {
+			if !modality.Valid() || prof.EffectiveKind() != config.ModelKindLLM {
+				return fmt.Errorf("模型档位 %s 的输入模态无效: %s", name, modality)
+			}
 		}
 		if prof.MaxContext < 0 || prof.Dims < 0 {
 			return fmt.Errorf("模型档位 %s 的数值参数不能为负数", name)

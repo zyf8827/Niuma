@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"niuma/internal/config"
 	"niuma/internal/harness/llm"
 )
 
@@ -72,14 +73,18 @@ func (r *Registry) Definitions() []llm.ToolDefinition {
 	defs := make([]llm.ToolDefinition, 0, len(r.order))
 	for _, name := range r.order {
 		t := r.tools[name]
-		defs = append(defs, llm.ToolDefinition{
+		def := llm.ToolDefinition{
 			Type: "function",
 			Function: llm.ToolDefinitionFunction{
 				Name:        t.Name(),
 				Description: t.Description(),
 				Parameters:  t.Schema(),
 			},
-		})
+		}
+		if fallback, ok := t.(interface{ FallbackFor() config.InputModality }); ok {
+			def.FallbackFor = fallback.FallbackFor()
+		}
+		defs = append(defs, def)
 	}
 	return defs
 }

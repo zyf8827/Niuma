@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -41,8 +42,9 @@ type ToolCallFunction struct {
 }
 
 type ToolDefinition struct {
-	Type     string                 `json:"type"`
-	Function ToolDefinitionFunction `json:"function"`
+	Type        string                 `json:"type"`
+	Function    ToolDefinitionFunction `json:"function"`
+	FallbackFor config.InputModality   `json:"-"`
 }
 
 type ToolDefinitionFunction struct {
@@ -52,10 +54,11 @@ type ToolDefinitionFunction struct {
 }
 
 type ChatRequest struct {
-	ProfileName string
-	Messages    []Message
-	Tools       []ToolDefinition
-	Temperature *float64
+	ProfileName     string
+	Messages        []Message
+	Tools           []ToolDefinition
+	Temperature     *float64
+	DisableThinking bool // Applied when the provider supports a per-request switch.
 }
 
 type ChatResponse struct {
@@ -227,6 +230,8 @@ type OpenAICompatGateway struct {
 	retryAttempts int
 	redactor      Redactor
 	usage         UsageRecorder
+	loadMedia     func(config.ModelProfile) []MediaInput
+	diagnostics   func() func(ChatDetail)
 }
 
 // defaultRetryAttempts is the number of tries per chat call when no explicit retry cap is set.
@@ -266,6 +271,15 @@ func (g *OpenAICompatGateway) SetUsageRecorder(rec UsageRecorder) {
 	g.usage = rec
 }
 
+func (g *OpenAICompatGateway) SetChatDiagnostics(recorder func() func(ChatDetail)) {
+	g.diagnostics = recorder
+}
+
+// SetMediaLoader enables native attachment inputs for agent turns with tools.
+func (g *OpenAICompatGateway) SetMediaLoader(load func(config.ModelProfile) []MediaInput) {
+	g.loadMedia = load
+}
+
 func (g *OpenAICompatGateway) Chat(ctx context.Context, req ChatRequest) (*ChatResponse, error) {
 	g.redactor.RedactRequest(&req)
 	prof, ok := g.cfg.ModelProfiles[req.ProfileName]
@@ -281,13 +295,28 @@ func (g *OpenAICompatGateway) Chat(ctx context.Context, req ChatRequest) (*ChatR
 	}
 
 	var lastErr error
+	callID := ""
+	if g.diagnostics != nil {
+		callID = domain.NewID("lchat")
+	}
 	for _, cand := range candidates {
 		prov, ok := g.cfg.Providers[cand.Provider]
 		if !ok {
 			lastErr = fmt.Errorf("provider %q not found", cand.Provider)
 			continue
 		}
-		resp, err := g.chatWithRetry(ctx, cand, prov, req)
+		var media []MediaInput
+		candidateReq := req
+		if g.loadMedia != nil && len(req.Tools) != 0 && len(cand.InputModalities) != 0 {
+			candidateReq.Tools = make([]ToolDefinition, 0, len(req.Tools))
+			for _, def := range req.Tools {
+				if !cand.SupportsInput(def.FallbackFor) {
+					candidateReq.Tools = append(candidateReq.Tools, def)
+				}
+			}
+			media = g.loadMedia(cand)
+		}
+		resp, err := g.chatWithRetry(ctx, cand, prov, candidateReq, media, callID)
 		if err == nil {
 			g.recordUsage(ctx, req.ProfileName, cand, resp)
 			return resp, nil
@@ -321,7 +350,7 @@ func (g *OpenAICompatGateway) resolveFallbackProfile(fb string, primary config.M
 	return config.ModelProfile{}, false
 }
 
-func (g *OpenAICompatGateway) chatWithRetry(ctx context.Context, prof config.ModelProfile, prov config.ProviderConfig, req ChatRequest) (*ChatResponse, error) {
+func (g *OpenAICompatGateway) chatWithRetry(ctx context.Context, prof config.ModelProfile, prov config.ProviderConfig, req ChatRequest, media []MediaInput, callID string) (*ChatResponse, error) {
 	maxAttempts := g.retryAttempts
 	if maxAttempts < 1 {
 		maxAttempts = defaultRetryAttempts
@@ -336,7 +365,7 @@ func (g *OpenAICompatGateway) chatWithRetry(ctx context.Context, prof config.Mod
 			case <-time.After(wait):
 			}
 		}
-		resp, retryable, err := g.chatSingle(ctx, prof, prov, req)
+		resp, retryable, err := g.chatSingle(ctx, prof, prov, req, media, callID, attempt+1)
 		if err == nil {
 			return resp, nil
 		}
@@ -348,21 +377,81 @@ func (g *OpenAICompatGateway) chatWithRetry(ctx context.Context, prof config.Mod
 	return nil, lastErr
 }
 
-func (g *OpenAICompatGateway) chatSingle(ctx context.Context, prof config.ModelProfile, prov config.ProviderConfig, req ChatRequest) (*ChatResponse, bool, error) {
+func (g *OpenAICompatGateway) chatSingle(ctx context.Context, prof config.ModelProfile, prov config.ProviderConfig, req ChatRequest, media []MediaInput, callID string, attempt int) (result *ChatResponse, retryable bool, callErr error) {
+	var detail *ChatDetail
+	var captured bytes.Buffer
+	if g.diagnostics != nil {
+		if record := g.diagnostics(); record != nil {
+			attr, _ := callAttrFrom(ctx)
+			detail = &ChatDetail{
+				CallAttr: attr, CallID: callID, Profile: req.ProfileName, Provider: prof.Provider, Model: prof.Model,
+				Attempt: attempt, StartedAt: time.Now().UTC(),
+			}
+			defer func() {
+				detail.DurationMS = time.Since(detail.StartedAt).Milliseconds()
+				detail.Response = captured.String()
+				if prov.APIKey != "" {
+					encoded, _ := json.Marshal(prov.APIKey)
+					replacer := strings.NewReplacer(prov.APIKey, "[REDACTED]", string(encoded[1:len(encoded)-1]), "[REDACTED]")
+					detail.Request = replacer.Replace(detail.Request)
+					detail.Response = replacer.Replace(detail.Response)
+				}
+				detail.Retryable = retryable
+				switch {
+				case errors.Is(callErr, ErrStreamIdleTimeout), errors.Is(callErr, context.DeadlineExceeded):
+					detail.Outcome = "timeout"
+				case errors.Is(callErr, context.Canceled):
+					detail.Outcome = "cancelled"
+				case detail.HTTPStatus >= 300:
+					detail.Outcome = "http_error"
+				case callErr != nil:
+					detail.Outcome = "request_or_response_error"
+				default:
+					detail.Outcome = "ok"
+				}
+				if result != nil {
+					detail.FinishReason = result.FinishReason
+					detail.TokensIn, detail.TokensOut = result.TokensIn, result.TokensOut
+					detail.CachedTokensIn = result.CachedTokensIn
+				}
+				record(*detail)
+			}()
+		}
+	}
+
 	if !prof.ThinkingReplay.Valid() {
 		return nil, false, fmt.Errorf("invalid thinking_replay %q", prof.ThinkingReplay)
 	}
-	payload := make(map[string]any, len(prof.Params)+6)
+	payload := make(map[string]any, len(prof.Params)+8)
+	for k, v := range defaultThinkingParams(prof, prov) {
+		payload[k] = v
+	}
 	for k, v := range prof.Params {
 		payload[k] = v
+	}
+	if thinking, ok := payload["thinking"].(map[string]any); ok && thinking["type"] == "disabled" {
+		if _, explicit := prof.Params["reasoning_effort"]; !explicit {
+			delete(payload, "reasoning_effort")
+		}
+	}
+	if req.DisableThinking {
+		if endpoint, err := url.Parse(prov.BaseURL); err == nil && isMiMoHost(endpoint.Hostname()) {
+			payload["thinking"] = map[string]any{"type": "disabled"}
+		}
 	}
 	payload["model"] = prof.Model
 	if len(req.Tools) > 0 {
 		payload["tools"] = req.Tools
+	} else if req.Tools != nil {
+		delete(payload, "tools")
 	}
+	prof.Params = payload
 	replay := resolveThinkingReplay(prof, prov)
 	messages, sentThinking := replay.messages(req.Messages, payload["tools"] != nil)
 	payload["messages"] = messages
+	if len(media) != 0 {
+		payload["messages"] = withMediaInputs(messages, media)
+	}
 	if req.Temperature != nil {
 		payload["temperature"] = *req.Temperature
 	}
@@ -373,6 +462,9 @@ func (g *OpenAICompatGateway) chatSingle(ctx context.Context, prof config.ModelP
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return nil, false, err
+	}
+	if detail != nil {
+		detail.Request = string(body)
 	}
 
 	idleTimeout := g.idleTimeout
@@ -411,12 +503,27 @@ func (g *OpenAICompatGateway) chatSingle(ctx context.Context, prof config.ModelP
 	}
 	defer resp.Body.Close()
 	timer.Reset(idleTimeout)
+	var responseBody io.Reader = resp.Body
+	if detail != nil {
+		detail.HTTPStatus = resp.StatusCode
+		detail.ContentType = resp.Header.Get("Content-Type")
+		responseBody = io.TeeReader(resp.Body, &captured)
+	}
 
 	if resp.StatusCode >= 300 {
 		retryable := resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500
+		if detail != nil {
+			const maxErrorBody = 64 << 10
+			raw, _ := io.ReadAll(io.LimitReader(responseBody, maxErrorBody+1))
+			if len(raw) > maxErrorBody {
+				detail.ResponseTruncated = true
+				captured.Truncate(maxErrorBody)
+			}
+			responseBody = bytes.NewReader(raw)
+		}
 		// Some providers echo invalid request fields in their error body.
-		if !sentThinking {
-			snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		if !sentThinking && len(media) == 0 {
+			snippet, _ := io.ReadAll(io.LimitReader(responseBody, 512))
 			if msg := strings.TrimSpace(string(snippet)); msg != "" {
 				return nil, retryable, fmt.Errorf("llm provider %s returned HTTP %d: %s", prof.Provider, resp.StatusCode, msg)
 			}
@@ -425,7 +532,7 @@ func (g *OpenAICompatGateway) chatSingle(ctx context.Context, prof config.ModelP
 	}
 
 	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
-		out, err := parseSSEChatResponse(resp.Body, func() { timer.Reset(idleTimeout) })
+		out, err := parseSSEChatResponse(responseBody, func() { timer.Reset(idleTimeout) })
 		if err != nil {
 			if timedOut.Load() {
 				return nil, false, fmt.Errorf("%w after %s (provider=%s model=%s)", ErrStreamIdleTimeout, idleTimeout, prof.Provider, prof.Model)
@@ -436,7 +543,7 @@ func (g *OpenAICompatGateway) chatSingle(ctx context.Context, prof config.ModelP
 		return out, false, nil
 	}
 
-	respBytes, err := io.ReadAll(resp.Body)
+	respBytes, err := io.ReadAll(responseBody)
 	if err != nil {
 		if timedOut.Load() {
 			return nil, false, fmt.Errorf("%w after %s (provider=%s model=%s)", ErrStreamIdleTimeout, idleTimeout, prof.Provider, prof.Model)
@@ -537,8 +644,9 @@ func parseSSEChatResponse(r io.Reader, onActivity func()) (*ChatResponse, error)
 					Choices []struct {
 						Delta struct {
 							chatThinking
-							Role      string `json:"role"`
-							Content   string `json:"content"`
+							Reasoning *string `json:"reasoning"`
+							Role      string  `json:"role"`
+							Content   string  `json:"content"`
 							ToolCalls []struct {
 								Index    int    `json:"index"`
 								ID       string `json:"id"`
@@ -577,9 +685,13 @@ func parseSSEChatResponse(r io.Reader, onActivity func()) (*ChatResponse, error)
 						if c.Delta.Content != "" {
 							content.WriteString(c.Delta.Content)
 						}
-						if c.Delta.ReasoningContent != nil {
+						part := c.Delta.ReasoningContent
+						if part == nil {
+							part = c.Delta.Reasoning
+						}
+						if part != nil {
 							sawReasoning = true
-							reasoning.WriteString(*c.Delta.ReasoningContent)
+							reasoning.WriteString(*part)
 						}
 						if c.Delta.EncryptedContent != "" {
 							encryptedContent = c.Delta.EncryptedContent
@@ -643,7 +755,8 @@ func parseSSEChatResponse(r io.Reader, onActivity func()) (*ChatResponse, error)
 			})
 		}
 	}
-	message := chatMessage{Role: role, Content: content.String(), ToolCalls: assembled}
+	answer := content.String()
+	message := chatMessage{Role: role, Content: &answer, ToolCalls: assembled}
 	if sawReasoning {
 		value := reasoning.String()
 		message.ReasoningContent = &value

@@ -489,7 +489,7 @@ func (t *GrepTool) Run(ctx context.Context, args json.RawMessage, _ *tool.Env) (
 	if target == "" {
 		target = sandbox.ContainerReadOnlyRoot + "/repos"
 	}
-	hostPath, _, err := t.bridge.ResolveReadPath(target)
+	hostPath, normalized, err := t.bridge.ResolveReadPath(target)
 	if err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
 	}
@@ -513,7 +513,14 @@ func (t *GrepTool) Run(ctx context.Context, args json.RawMessage, _ *tool.Env) (
 		}
 		return tool.Result{Output: t.bridge.truncate(string(out)), IsError: true}, nil
 	}
-	return tool.Result{Output: t.bridge.truncate(string(out))}, nil
+	hostPrefix := hostPath + string(filepath.Separator)
+	lines := strings.Split(string(out), "\n")
+	for i, line := range lines {
+		if relative, ok := strings.CutPrefix(line, hostPrefix); ok {
+			lines[i] = normalized + "/" + relative
+		}
+	}
+	return tool.Result{Output: t.bridge.truncate(strings.Join(lines, "\n"))}, nil
 }
 
 // --- 5. BashTool (pi-style tail retention + spill path + structured exitCode) ---

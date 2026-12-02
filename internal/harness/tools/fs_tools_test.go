@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -76,5 +77,20 @@ func TestWriteRejectsWorkspaceSymlinkEscape(t *testing.T) {
 	got, err := os.ReadFile(outside)
 	if err != nil || string(got) != "unchanged" {
 		t.Fatalf("outside file changed: %q %v", got, err)
+	}
+}
+
+func TestGrepReturnsMountedPaths(t *testing.T) {
+	if _, err := exec.LookPath("rg"); err != nil {
+		t.Skip("ripgrep is unavailable")
+	}
+	kb := t.TempDir()
+	if err := os.WriteFile(filepath.Join(kb, "guide.md"), []byte("unique example\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bridge := NewFSBridge(sandbox.MountSpec{KBDir: kb}, "", nil)
+	res, err := (&GrepTool{bridge: bridge}).Run(t.Context(), json.RawMessage(`{"path":"/readonly/kb/","pattern":"unique"}`), nil)
+	if err != nil || res.IsError || strings.TrimSpace(res.Output) != "/readonly/kb/guide.md:1:unique example" {
+		t.Fatalf("got %+v, err=%v", res, err)
 	}
 }

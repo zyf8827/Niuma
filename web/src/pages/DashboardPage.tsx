@@ -178,7 +178,7 @@ export function DashboardPage() {
                           {t.number}
                         </Typography.Text>
                         <Typography.Text strong>{t.title}</Typography.Text>
-                        <TicketStatusTag status={t.status} />
+                        <TicketStatusTag status={t.status} resolution={t.resolution} />
                         <HandlingModeTag mode={t.handling_mode} />
                         <IssueKindTag kind={t.issue_kind} />
                       </Space>

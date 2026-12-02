@@ -83,7 +83,7 @@ func TestTicketWorker_CreatesRunsAndResumesAfterTechAssist(t *testing.T) {
 				if req.Messages[len(req.Messages)-1].Role != "tool" {
 					citedText = "凭空捏造的证据"
 				}
-				args = `{"summary":"文件可下载","user_advice":"从历史记录下载","confidence":"high","evidence":[{"type":"kb","path":"` + kbPath + `","excerpt":"` + citedText + `"}]}`
+				args = `{"problem_phenomenon":"操作时出现异常","summary":"文件可下载","user_advice":"从历史记录下载","confidence":"high","evidence":[{"type":"kb","path":"` + kbPath + `","excerpt":"` + citedText + `"}]}`
 				break
 			}
 		}
@@ -249,14 +249,23 @@ func TestTicketWorker_CreatesRunsAndResumesAfterTechAssist(t *testing.T) {
 	if closed.Status != domain.TicketStatusClosed || closed.Resolution != "unresolved" || closed.HumanConclusionMD != "未取得复现日志，保留排查记录。" {
 		t.Fatalf("closure did not persist the outcome: %+v", closed)
 	}
+	var corrected domain.Ticket
+	if err := json.Unmarshal(post(actionsURL, `{"action":"mark_resolved","human_conclusion_md":"已复测，问题解决。"}`, http.StatusOK), &corrected); err != nil {
+		t.Fatal(err)
+	}
+	if corrected.Status != domain.TicketStatusClosed || corrected.Resolution != "resolved" ||
+		corrected.ClosedAt == nil || !corrected.ClosedAt.Equal(*closed.ClosedAt) || !store.ResolvedOriginal(&corrected) {
+		t.Fatalf("resolution correction did not preserve closure or enable reuse: %+v", corrected)
+	}
+	post(actionsURL, `{"action":"mark_resolved"}`, http.StatusBadRequest)
+
 }
 
-func TestTicketWorker_StopsAtTicketTokenCapAndProjectConcurrency(t *testing.T) {
+func TestTicketWorker_RespectsProjectConcurrency(t *testing.T) {
 	ctx := t.Context()
 	st := store.NewMemoryStore()
 	project := &domain.Project{ID: "project", Key: "ERP"}
 	project.AgentConfig.TicketAgent.MaxConcurrent = 1
-	project.AgentConfig.TicketAgent.MaxTokensPerTicket = 50
 	if err := st.CreateProject(ctx, project); err != nil {
 		t.Fatal(err)
 	}
@@ -318,37 +327,6 @@ func TestTicketWorker_StopsAtTicketTokenCapAndProjectConcurrency(t *testing.T) {
 			t.Fatal(err)
 		}
 		return tk
-	}
-	capped := post("/api/v1/projects/project/tickets", `{"title":"已花完"}`)
-	if err := st.CreateAgentRun(ctx, &domain.AgentRun{
-		ID: "arun_spent", ProjectID: project.ID, TicketID: capped.ID, Role: domain.AgentRoleTicket,
-		Status: "completed", TokensIn: 40, TokensOut: 20,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.ProcessTicketAgentEvent(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if calls.Load() != 0 {
-		t.Fatalf("token cap still called the model %d times", calls.Load())
-	}
-	events, err := st.ListTicketEvents(ctx, capped.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	seenBudget := false
-	for _, ev := range events {
-		if ev.Type == "agent_budget_exhausted" {
-			seenBudget = true
-		}
-	}
-	if !seenBudget {
-		t.Fatal("missing agent_budget_exhausted event")
-	}
-
-	project.AgentConfig.TicketAgent.MaxTokensPerTicket = 3000000
-	if err := st.UpdateProject(ctx, project); err != nil {
-		t.Fatal(err)
 	}
 	first := post("/api/v1/projects/project/tickets", `{"title":"先跑"}`)
 	second := post("/api/v1/projects/project/tickets", `{"title":"后跑"}`)

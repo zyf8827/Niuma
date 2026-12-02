@@ -127,14 +127,14 @@ func TestRepoWiring_SnapshotWorktreeGuideAndCodeEvidence(t *testing.T) {
 			}
 			// First try a fabricated excerpt; BeforeToolCall must block it.
 			name = "submit_conclusion"
-			args = `{"summary":"导出报错","user_advice":"请联系研发修复导出模块","confidence":"high","evidence":[{"type":"code","repo":"backend","path":"cmd/app.go","excerpt":"不存在的源码行"}]}`
+			args = `{"problem_phenomenon":"操作时出现异常","summary":"导出报错","user_advice":"请联系研发修复导出模块","confidence":"high","evidence":[{"type":"code","repo":"backend","path":"cmd/app.go","excerpt":"不存在的源码行"}]}`
 		default:
 			last := req.Messages[len(req.Messages)-1]
 			if !strings.Contains(last.Content, "证据原文无法") {
 				t.Errorf("expected fabricated code excerpt to be rejected, got %+v", last)
 			}
 			name = "submit_conclusion"
-			args = `{"summary":"导出报错","user_advice":"请联系研发修复导出模块","confidence":"high","evidence":[{"type":"code","repo":"backend","path":"cmd/app.go","excerpt":"export failed: nil writer"}]}`
+			args = `{"problem_phenomenon":"操作时出现异常","summary":"导出报错","user_advice":"请联系研发修复导出模块","confidence":"high","evidence":[{"type":"code","repo":"backend","path":"cmd/app.go","excerpt":"export failed: nil writer"}]}`
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"choices": []any{map[string]any{

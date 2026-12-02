@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -8,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -41,6 +43,60 @@ func TestBuildRunArgs_IsolatedWorkspaceAndUnifiedReadOnlyRoot(t *testing.T) {
 		if !slices.Contains(args, want) {
 			t.Fatalf("expected arg %q in %v", want, args)
 		}
+	}
+}
+
+func TestGitViewReadsHistoryInSandbox(t *testing.T) {
+	image := os.Getenv("NIUMA_TEST_SANDBOX_IMAGE")
+	if image == "" {
+		t.Skip("set NIUMA_TEST_SANDBOX_IMAGE to run the Git bind integration check")
+	}
+	ctx := t.Context()
+	root := t.TempDir()
+	source, repos := filepath.Join(root, "source"), filepath.Join(root, "repos")
+	if err := os.MkdirAll(source, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(repos, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, "git", args...)
+		cmd.Dir = source
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git("init", "-q")
+	git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "--allow-empty", "-qm", "sandbox git history")
+	mirror := filepath.Join(root, "mirror.git")
+	git("clone", "--mirror", "--", source, mirror)
+	git("--git-dir", mirror, "config", "remote.origin.url", "sentinel-private-remote")
+	git("--git-dir", mirror, "worktree", "add", "--detach", filepath.Join(repos, "repo"), "HEAD")
+	entries := []GitRepo{{Name: "repo", Commit: git("rev-parse", "HEAD"), MirrorDir: mirror}}
+	view, err := PrepareGitView(root, entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := ContainerSpec{ProjectKey: "test", AgentID: filepath.Base(view), Image: image, Mounts: MountSpec{
+		WorkspaceDir: filepath.Join(root, "workspace"), ReposDir: repos, GitViewDir: view, GitRepos: entries,
+	}}
+	m := &Manager{}
+	if err := m.StartContainer(ctx, spec); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = m.RemoveContainer(ctx, spec.Name())
+	})
+	out, err := m.Exec(ctx, spec.Name(), spec.Mounts.WorkspaceDir,
+		"cd /readonly/repos/repo && git log -1 --format=%s && git remote -v && test ! -e "+mirror+"/config", 10*time.Second)
+	if err != nil || strings.TrimSpace(out) != "sandbox git history" {
+		t.Fatalf("unexpected Git view %q: %v", out, err)
 	}
 }
 
