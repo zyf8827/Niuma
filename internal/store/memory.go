@@ -56,6 +56,7 @@ type MemoryStore struct {
 	llmCalls         []*domain.LLMCall
 	memoryChanges    []*domain.AgentMemoryChange
 	kbImportJobs     map[string]*domain.KBImportJob
+	releaseReviews   map[string]*domain.ReleaseReviewState
 	changes          changeBus
 }
 
@@ -80,8 +81,9 @@ func NewMemoryStore() *MemoryStore {
 		findingPubs:   make(map[string]*findingPub),
 		requests:      make(map[string]storedRequest),
 		agentRuns:     make(map[string]*domain.AgentRun),
-		agentEvents:   make(map[string][]*domain.AgentEvent),
-		kbImportJobs:  make(map[string]*domain.KBImportJob),
+		agentEvents:    make(map[string][]*domain.AgentEvent),
+		kbImportJobs:   make(map[string]*domain.KBImportJob),
+		releaseReviews: make(map[string]*domain.ReleaseReviewState),
 	}
 }
 
@@ -295,6 +297,7 @@ func (m *MemoryStore) DeleteProject(_ context.Context, id, confirmation string) 
 	})
 	maps.DeleteFunc(m.imOutbox, func(_ string, delivery domain.IMDelivery) bool { return delivery.ProjectID == id })
 	delete(m.ticketSeq, id)
+	delete(m.releaseReviews, id)
 	delete(m.projects, id)
 	return nil
 }
@@ -823,6 +826,58 @@ func (m *MemoryStore) CountMemoryChanges(_ context.Context, projectID string, ro
 		}
 	}
 	return total, nil
+}
+
+func (m *MemoryStore) LastMemoryReflectionAt(_ context.Context, projectID string, role domain.AgentRole) (time.Time, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var latest time.Time
+	for _, c := range m.memoryChanges {
+		if c.ProjectID == projectID && c.Role == role && c.Actor == "reflection" {
+			if c.CreatedAt.After(latest) {
+				latest = c.CreatedAt
+			}
+		}
+	}
+	return latest, nil
+}
+
+func cloneReleaseReviewState(s *domain.ReleaseReviewState) *domain.ReleaseReviewState {
+	if s == nil {
+		return nil
+	}
+	cp := *s
+	if s.RepoStates != nil {
+		cp.RepoStates = make([]domain.RepoBranchState, len(s.RepoStates))
+		for i, rs := range s.RepoStates {
+			rs.Tags = append([]string(nil), rs.Tags...)
+			cp.RepoStates[i] = rs
+		}
+	}
+	return &cp
+}
+
+func (m *MemoryStore) GetReleaseReviewState(_ context.Context, projectID string) (*domain.ReleaseReviewState, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	st, ok := m.releaseReviews[projectID]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	return cloneReleaseReviewState(st), nil
+}
+
+func (m *MemoryStore) SaveReleaseReviewState(_ context.Context, state *domain.ReleaseReviewState) error {
+	if state == nil || state.ProjectID == "" {
+		return ErrInvalidInput
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.releaseReviews == nil {
+		m.releaseReviews = make(map[string]*domain.ReleaseReviewState)
+	}
+	m.releaseReviews[state.ProjectID] = cloneReleaseReviewState(state)
+	return nil
 }
 
 func cloneKBImportJob(j *domain.KBImportJob) *domain.KBImportJob {

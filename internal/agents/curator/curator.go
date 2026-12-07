@@ -134,6 +134,8 @@ func (c *Curator) ReflectRoleMemory(ctx context.Context, prj *domain.Project, ro
 	if err != nil {
 		return "", err
 	}
+	// Stamp before the LLM call so tickets updated while reflection is in flight are included next time.
+	reflectedAt := time.Now().UTC()
 	sec := memory.Parse(current)
 	maxChars := prj.AgentConfig.Memory.MaxCharsPerRole
 	if maxChars <= 0 {
@@ -167,7 +169,7 @@ func (c *Curator) ReflectRoleMemory(ctx context.Context, prj *domain.Project, ro
 		return "", err
 	}
 
-	proposed := memory.Render(role, maxChars, sec.Pinned, strings.TrimSpace(resp.Message.Content), time.Now().UTC())
+	proposed := memory.Render(role, maxChars, sec.Pinned, strings.TrimSpace(resp.Message.Content), reflectedAt)
 	commit, err := c.mem.SaveReflection(ctx, prj.Key, role, current, proposed, maxChars, nums)
 	if err != nil {
 		return "", err
@@ -180,7 +182,7 @@ func (c *Curator) ReflectRoleMemory(ctx context.Context, prj *domain.Project, ro
 		SourceTicketIDs: ids,
 		Actor:           "reflection",
 		Summary:         fmt.Sprintf("反思更新 Learned 区块（基于 %d 张工单）", len(nums)),
-		CreatedAt:       time.Now().UTC(),
+		CreatedAt:       reflectedAt,
 	})
 	return commit, err
 }

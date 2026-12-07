@@ -66,6 +66,42 @@ func TestMemoryChanges_PageThroughNewestFirst(t *testing.T) {
 	}
 }
 
+func TestMemoryChanges_LastReflectionAt(t *testing.T) {
+	st := NewMemoryStore()
+	ctx := context.Background()
+	base := time.Date(2026, 12, 1, 3, 1, 0, 0, time.UTC)
+
+	got, err := st.LastMemoryReflectionAt(ctx, "p1", domain.AgentRoleTicket)
+	if err != nil || !got.IsZero() {
+		t.Fatalf("expected zero time before any reflection, got %v, err=%v", got, err)
+	}
+
+	records := []*domain.AgentMemoryChange{
+		{ID: "m1", ProjectID: "p1", Role: domain.AgentRoleTicket, GitCommit: "c1", Actor: "system", Summary: "init", CreatedAt: base},
+		{ID: "m2", ProjectID: "p1", Role: domain.AgentRoleTicket, GitCommit: "c2", Actor: "reflection", Summary: "r1", CreatedAt: base.Add(2 * time.Hour)},
+		{ID: "m3", ProjectID: "p1", Role: domain.AgentRoleTicket, GitCommit: "c3", Actor: "reflection", Summary: "r0-out-of-order", CreatedAt: base.Add(time.Hour)},
+		{ID: "m4", ProjectID: "p1", Role: domain.AgentRoleTicket, GitCommit: "c4", Actor: "human:admin", Summary: "human edit", CreatedAt: base.Add(5 * time.Hour)},
+		{ID: "m5", ProjectID: "p1", Role: domain.AgentRoleDispatcher, GitCommit: "c5", Actor: "reflection", Summary: "other role", CreatedAt: base.Add(6 * time.Hour)},
+		{ID: "m6", ProjectID: "p2", Role: domain.AgentRoleTicket, GitCommit: "c6", Actor: "reflection", Summary: "other project", CreatedAt: base.Add(7 * time.Hour)},
+	}
+	for _, r := range records {
+		if err := st.RecordMemoryChange(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	got, err = st.LastMemoryReflectionAt(ctx, "p1", domain.AgentRoleTicket)
+	want := base.Add(2 * time.Hour)
+	if err != nil || !got.Equal(want) {
+		t.Fatalf("LastMemoryReflectionAt = %v, want %v, err=%v", got, want, err)
+	}
+
+	gotCurator, err := st.LastMemoryReflectionAt(ctx, "p1", domain.AgentRoleCurator)
+	if err != nil || !gotCurator.IsZero() {
+		t.Fatalf("expected zero time for unreflected role, got %v, err=%v", gotCurator, err)
+	}
+}
+
 func TestMemoryChanges_PostgresPages(t *testing.T) {
 	url := os.Getenv("NIUMA_TEST_DATABASE_URL")
 	if url == "" {
@@ -98,5 +134,27 @@ func TestMemoryChanges_PostgresPages(t *testing.T) {
 	}
 	if empty, err := st.ListMemoryChanges(ctx, project.ID, domain.AgentRoleCurator, 10, 0); err != nil || empty == nil || len(empty) != 0 {
 		t.Fatalf("empty page = %#v, err = %v", empty, err)
+	}
+
+	got, err := st.LastMemoryReflectionAt(ctx, project.ID, domain.AgentRoleDispatcher)
+	if err != nil || !got.IsZero() {
+		t.Fatalf("expected zero time before reflection, got %v, err=%v", got, err)
+	}
+	reflectAt := now.Add(time.Hour).Truncate(time.Microsecond)
+	if err := st.RecordMemoryChange(ctx, &domain.AgentMemoryChange{
+		ID: domain.NewID("mchg"), ProjectID: project.ID, Role: domain.AgentRoleDispatcher,
+		GitCommit: "r1", Actor: "reflection", Summary: "reflect", CreatedAt: reflectAt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordMemoryChange(ctx, &domain.AgentMemoryChange{
+		ID: domain.NewID("mchg"), ProjectID: project.ID, Role: domain.AgentRoleDispatcher,
+		GitCommit: "h1", Actor: "human:admin", Summary: "human", CreatedAt: reflectAt.Add(time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err = st.LastMemoryReflectionAt(ctx, project.ID, domain.AgentRoleDispatcher)
+	if err != nil || !got.Equal(reflectAt) {
+		t.Fatalf("LastMemoryReflectionAt = %v, want %v, err=%v", got, reflectAt, err)
 	}
 }

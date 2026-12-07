@@ -19,6 +19,125 @@ import (
 	"unicode/utf8"
 )
 
+// BranchState holds a local bare mirror snapshot of one repository's configured production branch.
+type BranchState struct {
+	RepoName string
+	Branch   string
+	Commit   string
+	Tags     []string
+}
+
+func validGitObjectName(ref string) bool {
+	if len(ref) < 4 || len(ref) > 64 {
+		return false
+	}
+	for i := 0; i < len(ref); i++ {
+		c := ref[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+func splitNonEmptyLinesSorted(out string) []string {
+	var items []string
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" {
+			items = append(items, line)
+		}
+	}
+	slices.Sort(items)
+	return items
+}
+
+// InspectBranch reads the current head commit and reachable tags for branch from the local mirror.
+func (s *Service) InspectBranch(ctx context.Context, projectKey, repoName, branch string) (BranchState, error) {
+	if branch == "" {
+		branch = "main"
+	}
+	mirror := s.mirrorPath(projectKey, repoName)
+	commit, err := mirrorCommit(ctx, mirror, branch)
+	if err != nil {
+		return BranchState{}, err
+	}
+	out, err := runGit(ctx, mirror, "tag", "--merged", commit)
+	if err != nil {
+		return BranchState{}, err
+	}
+	return BranchState{
+		RepoName: repoName,
+		Branch:   branch,
+		Commit:   commit,
+		Tags:     splitNonEmptyLinesSorted(out),
+	}, nil
+}
+
+// CommitLog returns an oneline commit log up to toCommit (or fromCommit..toCommit when reachable).
+func (s *Service) CommitLog(ctx context.Context, projectKey, repoName, fromCommit, toCommit string, limit int) (string, error) {
+	if !validGitObjectName(toCommit) {
+		return "", fmt.Errorf("invalid toCommit: %q", toCommit)
+	}
+	if fromCommit != "" && !validGitObjectName(fromCommit) {
+		return "", fmt.Errorf("invalid fromCommit: %q", fromCommit)
+	}
+	if limit <= 0 {
+		limit = 40
+	} else if limit > 100 {
+		limit = 100
+	}
+	mirror := s.mirrorPath(projectKey, repoName)
+	limitArg := fmt.Sprintf("-n%d", limit)
+	if fromCommit != "" {
+		if out, err := runGit(ctx, mirror, "log", "--no-decorate", "--oneline", limitArg, fromCommit+".."+toCommit); err == nil {
+			return strings.TrimSpace(out), nil
+		}
+	}
+	out, err := runGit(ctx, mirror, "log", "--no-decorate", "--oneline", limitArg, toCommit)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(out), nil
+}
+
+// ShowCommit returns the commit metadata, diffstat, and patch for commit, bounded to maxBytes.
+func (s *Service) ShowCommit(ctx context.Context, projectKey, repoName, commit string, maxBytes int) (string, error) {
+	if !validGitObjectName(commit) {
+		return "", fmt.Errorf("invalid commit: %q", commit)
+	}
+	if maxBytes <= 0 {
+		maxBytes = 16 * 1024
+	}
+	mirror := s.mirrorPath(projectKey, repoName)
+	out, err := runGit(ctx, mirror, "show", "--stat", "--patch", commit, "--")
+	if err != nil {
+		return "", err
+	}
+	if len(out) <= maxBytes {
+		return out, nil
+	}
+	// Cut at a valid UTF-8 rune boundary.
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(out[cut]) {
+		cut--
+	}
+	return out[:cut] + "\n…(truncated)", nil
+}
+
+// TagsContaining returns all sorted tags whose ancestry includes commit.
+func (s *Service) TagsContaining(ctx context.Context, projectKey, repoName, commit string) ([]string, error) {
+	if !validGitObjectName(commit) {
+		return nil, fmt.Errorf("invalid commit: %q", commit)
+	}
+	mirror := s.mirrorPath(projectKey, repoName)
+	out, err := runGit(ctx, mirror, "tag", "--contains", commit)
+	if err != nil {
+		return nil, err
+	}
+	return splitNonEmptyLinesSorted(out), nil
+}
+
 type Config struct {
 	ID          string    `json:"id"`
 	ProjectID   string    `json:"project_id"`

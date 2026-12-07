@@ -3,11 +3,14 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -283,5 +286,197 @@ func TestAgentConfig_KnowledgeMigratorModelSlot(t *testing.T) {
 	}
 	if resp := request(http.MethodPut, "/api/v1/projects/p1/agent-config", `{"models":{"kb_migrator":"no-such-profile"}}`); resp.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for an undefined profile, got %d body %s", resp.Code, resp.Body)
+	}
+}
+
+func TestFilterReflectionSamples(t *testing.T) {
+	base := time.Date(2026, 12, 6, 3, 1, 0, 0, time.UTC)
+	tickets := []*domain.Ticket{
+		nil,
+		{ID: "t_after", Number: "ERP-4", UpdatedAt: base.Add(time.Minute)},
+		{ID: "t_equal", Number: "ERP-3", UpdatedAt: base},
+		{ID: "t_before", Number: "ERP-2", UpdatedAt: base.Add(-time.Minute)},
+		{ID: "t_activity", Number: "ERP-5", LastActivityAt: base.Add(2 * time.Minute)},
+		{ID: "t_created", Number: "ERP-6", CreatedAt: base.Add(3 * time.Minute)},
+	}
+
+	firstRun := filterReflectionSamples(tickets, time.Time{}, 20)
+	if len(firstRun) != 5 {
+		t.Fatalf("expected 5 non-nil tickets on first run, got %d", len(firstRun))
+	}
+
+	incremental := filterReflectionSamples(tickets, base, 20)
+	if len(incremental) != 3 {
+		t.Fatalf("expected 3 tickets strictly after base, got %d", len(incremental))
+	}
+	if incremental[0].ID != "t_after" || incremental[1].ID != "t_activity" || incremental[2].ID != "t_created" {
+		t.Fatalf("unexpected incremental order/ids: %+v", incremental)
+	}
+
+	capped := filterReflectionSamples(tickets, base, 2)
+	if len(capped) != 2 || capped[0].ID != "t_after" || capped[1].ID != "t_activity" {
+		t.Fatalf("expected limit 2 truncation, got %+v", capped)
+	}
+}
+
+func TestMemoryReflection_ScheduledSkipsUnchangedTickets(t *testing.T) {
+	ctx := t.Context()
+	st := store.NewMemoryStore()
+	mem := memory.NewManager(t.TempDir())
+	prj := &domain.Project{ID: "p1", Key: "ERP"}
+	prj.AgentConfig.Memory.AutoReflectEnabled = true
+	prj.AgentConfig.Memory.ReflectCron = "TZ=UTC 1 12 * * *"
+	if err := st.CreateProject(ctx, prj); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC()
+	for _, tk := range []*domain.Ticket{
+		{ID: "t1", ProjectID: prj.ID, Number: "ERP-1", Title: "first ticket", CreatedAt: now.Add(-3 * time.Hour), UpdatedAt: now.Add(-2 * time.Hour)},
+		{ID: "t2", ProjectID: prj.ID, Number: "ERP-2", Title: "second ticket", CreatedAt: now.Add(-2 * time.Hour), UpdatedAt: now.Add(-1 * time.Hour)},
+	} {
+		if err := st.CreateTicket(ctx, tk); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	roles := []domain.AgentRole{domain.AgentRoleDispatcher, domain.AgentRoleTicket, domain.AgentRoleCurator}
+	initial := memory.PinnedHeader + "\n\n- Keep this rule.\n\n" + memory.LearnedHeader + "\n- Initial.\n"
+	for _, role := range roles {
+		if _, err := mem.SaveHuman(ctx, prj.Key, role, initial, "admin", "setup"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var mu sync.Mutex
+	var requests []string
+	var callNum int
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mu.Lock()
+		callNum++
+		n := callNum
+		requests = append(requests, string(raw))
+		mu.Unlock()
+		_, _ = fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":"- Learned %d."}}]}`, n)
+	}))
+	defer model.Close()
+
+	cfg := config.Default()
+	cfg.LLM = config.LLMConfig{
+		RoleDefaultProfiles: map[string]string{"memory_reflect": "reflection"},
+		Providers:           map[string]config.ProviderConfig{"test": {BaseURL: model.URL, APIKey: "test"}},
+		ModelProfiles:       map[string]config.ModelProfile{"reflection": {Provider: "test", Model: "reflection-model"}},
+	}
+	srv := NewServer(cfg, st, auth.NewService(st), mem, nil, nil, slog.Default())
+	srv.SetScheduler(scheduler.New(nil))
+
+	start := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	if err := srv.runDueMemoryReflections(ctx, start); err != nil {
+		t.Fatal(err)
+	}
+	slot1 := start.Add(time.Minute)
+	if err := srv.runDueMemoryReflections(ctx, slot1); err != nil {
+		t.Fatal(err)
+	}
+	if len(requests) != 3 {
+		t.Fatalf("day 1 LLM calls = %d, want 3", len(requests))
+	}
+	for i, req := range requests {
+		if !strings.Contains(req, "ERP-1") || !strings.Contains(req, "ERP-2") {
+			t.Fatalf("day 1 call %d missing expected tickets: %s", i, req)
+		}
+	}
+	var lastReflected time.Time
+	for _, role := range roles {
+		items, err := st.ListMemoryChanges(ctx, prj.ID, role, 10, 0)
+		if err != nil || len(items) != 1 {
+			t.Fatalf("day 1 role %s changes = %+v, err=%v", role, items, err)
+		}
+		at, err := st.LastMemoryReflectionAt(ctx, prj.ID, role)
+		if err != nil || at.IsZero() {
+			t.Fatalf("day 1 role %s LastMemoryReflectionAt = %v, err=%v", role, at, err)
+		}
+		if at.After(lastReflected) {
+			lastReflected = at
+		}
+	}
+
+	// Human edit after reflection must not interfere with reflection timestamp tracking.
+	if err := st.RecordMemoryChange(ctx, &domain.AgentMemoryChange{
+		ID: domain.NewID("mchg"), ProjectID: prj.ID, Role: domain.AgentRoleTicket,
+		GitCommit: "manual-commit", Actor: "human:admin", Summary: "manual edit",
+		CreatedAt: lastReflected.Add(500 * time.Millisecond),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Day 2: no ticket updates -> 0 LLM calls, 0 new changes.
+	slot2 := slot1.Add(24 * time.Hour)
+	if err := srv.runDueMemoryReflections(ctx, slot2); err != nil {
+		t.Fatal(err)
+	}
+	if len(requests) != 3 {
+		t.Fatalf("day 2 should skip unchanged tickets, total LLM calls = %d, want 3", len(requests))
+	}
+	for _, role := range roles {
+		wantCount := 1
+		if role == domain.AgentRoleTicket {
+			wantCount = 2
+		}
+		items, err := st.ListMemoryChanges(ctx, prj.ID, role, 10, 0)
+		if err != nil || len(items) != wantCount {
+			t.Fatalf("day 2 role %s changes = %d, want %d", role, len(items), wantCount)
+		}
+	}
+
+	// Day 3: update t1 and add t3 after lastReflected; leave t2 unchanged.
+	t1, err := st.GetTicket(ctx, "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t1.Title = "first ticket updated"
+	t1.UpdatedAt = lastReflected.Add(time.Second)
+	if err := st.UpdateTicket(ctx, t1); err != nil {
+		t.Fatal(err)
+	}
+	t3 := &domain.Ticket{
+		ID: "t3", ProjectID: prj.ID, Number: "ERP-3", Title: "third ticket",
+		CreatedAt: lastReflected.Add(2 * time.Second), UpdatedAt: lastReflected.Add(2 * time.Second),
+	}
+	if err := st.CreateTicket(ctx, t3); err != nil {
+		t.Fatal(err)
+	}
+
+	slot3 := slot1.Add(48 * time.Hour)
+	if err := srv.runDueMemoryReflections(ctx, slot3); err != nil {
+		t.Fatal(err)
+	}
+	if len(requests) != 6 {
+		t.Fatalf("day 3 total LLM calls = %d, want 6", len(requests))
+	}
+	for i, req := range requests[3:] {
+		if !strings.Contains(req, "ERP-1") || !strings.Contains(req, "ERP-3") {
+			t.Fatalf("day 3 call %d missing updated/new tickets: %s", i, req)
+		}
+		if strings.Contains(req, "ERP-2") {
+			t.Fatalf("day 3 call %d should exclude unchanged ERP-2: %s", i, req)
+		}
+	}
+	for _, role := range roles {
+		items, err := st.ListMemoryChanges(ctx, prj.ID, role, 10, 0)
+		if err != nil || len(items) == 0 {
+			t.Fatalf("day 3 role %s missing change record: err=%v", role, err)
+		}
+		latest := items[0]
+		if latest.Actor != "reflection" {
+			t.Fatalf("day 3 role %s newest change actor = %q, want reflection", role, latest.Actor)
+		}
+		if len(latest.SourceTicketIDs) != 2 || !slices.Contains(latest.SourceTicketIDs, "t1") || !slices.Contains(latest.SourceTicketIDs, "t3") || slices.Contains(latest.SourceTicketIDs, "t2") {
+			t.Fatalf("day 3 role %s SourceTicketIDs = %v, want [t3, t1]", role, latest.SourceTicketIDs)
+		}
 	}
 }

@@ -180,6 +180,13 @@ type Store interface {
 	// caller could page through for the same project and role.
 	ListMemoryChanges(ctx context.Context, projectID string, role domain.AgentRole, limit, offset int) ([]*domain.AgentMemoryChange, error)
 	CountMemoryChanges(ctx context.Context, projectID string, role domain.AgentRole) (int, error)
+	// LastMemoryReflectionAt returns the most recent reflection timestamp (actor="reflection")
+	// for the given project and role, or the zero time if the role has never been reflected.
+	LastMemoryReflectionAt(ctx context.Context, projectID string, role domain.AgentRole) (time.Time, error)
+
+	// Release Review State
+	GetReleaseReviewState(ctx context.Context, projectID string) (*domain.ReleaseReviewState, error)
+	SaveReleaseReviewState(ctx context.Context, state *domain.ReleaseReviewState) error
 
 	// Auth Sessions
 	CreateSession(ctx context.Context, token, userID string, expiresAt time.Time) error

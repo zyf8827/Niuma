@@ -848,6 +848,67 @@ func (p *PostgresStore) CountMemoryChanges(ctx context.Context, projectID string
 	return total, err
 }
 
+func (p *PostgresStore) LastMemoryReflectionAt(ctx context.Context, projectID string, role domain.AgentRole) (time.Time, error) {
+	var at time.Time
+	err := p.pool.QueryRow(ctx, `
+		SELECT created_at
+		FROM agent_memory_changes
+		WHERE project_id=$1 AND role=$2 AND actor='reflection'
+		ORDER BY created_at DESC, id DESC
+		LIMIT 1`,
+		projectID, string(role)).Scan(&at)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, nil
+	}
+	return at, err
+}
+
+func (p *PostgresStore) GetReleaseReviewState(ctx context.Context, projectID string) (*domain.ReleaseReviewState, error) {
+	var st domain.ReleaseReviewState
+	var raw []byte
+	err := p.pool.QueryRow(ctx, `
+		SELECT project_id, repo_states, last_run_id, summary, checked_at
+		FROM project_release_reviews WHERE project_id=$1`,
+		projectID).Scan(&st.ProjectID, &raw, &st.LastRunID, &st.Summary, &st.CheckedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &st.RepoStates)
+	}
+	if st.RepoStates == nil {
+		st.RepoStates = []domain.RepoBranchState{}
+	}
+	return &st, nil
+}
+
+func (p *PostgresStore) SaveReleaseReviewState(ctx context.Context, state *domain.ReleaseReviewState) error {
+	if state == nil || state.ProjectID == "" {
+		return ErrInvalidInput
+	}
+	states := state.RepoStates
+	if states == nil {
+		states = []domain.RepoBranchState{}
+	}
+	raw, err := json.Marshal(states)
+	if err != nil {
+		return err
+	}
+	_, err = p.pool.Exec(ctx, `
+		INSERT INTO project_release_reviews (project_id, repo_states, last_run_id, summary, checked_at)
+		VALUES ($1,$2,$3,$4,$5)
+		ON CONFLICT (project_id) DO UPDATE SET
+			repo_states=EXCLUDED.repo_states,
+			last_run_id=EXCLUDED.last_run_id,
+			summary=EXCLUDED.summary,
+			checked_at=EXCLUDED.checked_at`,
+		state.ProjectID, raw, state.LastRunID, state.Summary, state.CheckedAt)
+	return err
+}
+
 func (p *PostgresStore) CreateKBImportJob(ctx context.Context, j *domain.KBImportJob) error {
 	srcRaw, _ := json.Marshal(j.SourceFiles)
 	writtenRaw, _ := json.Marshal(j.WrittenDocs)

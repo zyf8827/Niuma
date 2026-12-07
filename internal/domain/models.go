@@ -657,3 +657,20 @@ type KBImportJob struct {
 	StartedAt    *time.Time            `json:"started_at,omitempty"`
 	CompletedAt  *time.Time            `json:"completed_at,omitempty"`
 }
+
+// RepoBranchState snapshots one repository's configured production branch and reachable tags.
+type RepoBranchState struct {
+	RepoName string   `json:"repo_name"`
+	Branch   string   `json:"branch"`
+	Commit   string   `json:"commit"`
+	Tags     []string `json:"tags,omitempty"`
+}
+
+// ReleaseReviewState records the repository baseline of a project's last release-change review.
+type ReleaseReviewState struct {
+	ProjectID  string            `json:"project_id"`
+	RepoStates []RepoBranchState `json:"repo_states"`
+	LastRunID  string            `json:"last_run_id,omitempty"`
+	Summary    string            `json:"summary,omitempty"`
+	CheckedAt  time.Time         `json:"checked_at"`
+}

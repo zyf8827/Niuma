@@ -359,3 +359,84 @@ func TestRedactGitError_HidesURLAndSecret(t *testing.T) {
 		t.Fatalf("RedactGitError() = %q, want %q", got, want)
 	}
 }
+
+func TestService_InspectBranchAndGitHelpers(t *testing.T) {
+	ctx := context.Background()
+	src := initSourceRepo(t, "src-backend", "main")
+	c1 := commitFile(t, src, "app.go", "package main\n// v1\n", "feat: initial")
+	if _, err := runGit(ctx, src, "tag", "v1.0.0"); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := NewService(t.TempDir())
+	cfg := Config{Name: "backend", URL: src, ProdBranch: "main"}
+	if _, err := svc.SyncMirror(ctx, "ERP", cfg); err != nil {
+		t.Fatalf("SyncMirror failed: %v", err)
+	}
+
+	st1, err := svc.InspectBranch(ctx, "ERP", "backend", "main")
+	if err != nil {
+		t.Fatalf("InspectBranch failed: %v", err)
+	}
+	if st1.Commit != c1 || len(st1.Tags) != 1 || st1.Tags[0] != "v1.0.0" {
+		t.Fatalf("unexpected initial BranchState: %+v", st1)
+	}
+
+	// Tagging the same commit must show up as a tag change on the next inspect.
+	if _, err := runGit(ctx, src, "tag", "v1.0.1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SyncMirror(ctx, "ERP", cfg); err != nil {
+		t.Fatal(err)
+	}
+	st2, err := svc.InspectBranch(ctx, "ERP", "backend", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st2.Commit != c1 || len(st2.Tags) != 2 || st2.Tags[1] != "v1.0.1" {
+		t.Fatalf("expected v1.0.1 after tagging same commit, got %+v", st2)
+	}
+
+	// New commit + tag on main, and test CommitLog, ShowCommit, TagsContaining.
+	c2 := commitFile(t, src, "export.go", "package main\nfunc fixExport() {}\n", "fix: export timeout")
+	if _, err := runGit(ctx, src, "tag", "v1.1.0"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(ctx, src, "checkout", "-b", "release/1.1"); err != nil {
+		t.Fatal(err)
+	}
+	c3 := commitFile(t, src, "hotfix.go", "package main\nfunc hotfix() {}\n", "fix: hotfix")
+	if _, err := svc.SyncMirror(ctx, "ERP", cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	logOut, err := svc.CommitLog(ctx, "ERP", "backend", c1, c2, 20)
+	if err != nil || !strings.Contains(logOut, "fix: export timeout") || strings.Contains(logOut, "feat: initial") {
+		t.Fatalf("unexpected CommitLog: %q err=%v", logOut, err)
+	}
+	showOut, err := svc.ShowCommit(ctx, "ERP", "backend", c2, 8192)
+	if err != nil || !strings.Contains(showOut, "fixExport") {
+		t.Fatalf("unexpected ShowCommit: %q err=%v", showOut, err)
+	}
+	tags, err := svc.TagsContaining(ctx, "ERP", "backend", c2)
+	if err != nil || len(tags) != 1 || tags[0] != "v1.1.0" {
+		t.Fatalf("unexpected TagsContaining: %v err=%v", tags, err)
+	}
+
+	// Switch branch.
+	stRel, err := svc.InspectBranch(ctx, "ERP", "backend", "release/1.1")
+	if err != nil || stRel.Branch != "release/1.1" || stRel.Commit != c3 {
+		t.Fatalf("unexpected release branch state: %+v err=%v", stRel, err)
+	}
+
+	// Reject flag-like commit inputs.
+	if _, err := svc.CommitLog(ctx, "ERP", "backend", "", "--all", 10); err == nil {
+		t.Fatal("expected invalid commit --all to be rejected in CommitLog")
+	}
+	if _, err := svc.ShowCommit(ctx, "ERP", "backend", "--stat", 1024); err == nil {
+		t.Fatal("expected invalid commit --stat to be rejected in ShowCommit")
+	}
+	if _, err := svc.TagsContaining(ctx, "ERP", "backend", "--merged"); err == nil {
+		t.Fatal("expected invalid commit --merged to be rejected in TagsContaining")
+	}
+}
