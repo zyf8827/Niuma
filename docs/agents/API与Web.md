@@ -47,6 +47,8 @@
 | `POST /projects/{id}/external-sources/test` | 仅超管。测试项目外部知识源（MCP / 只读 SQL / 钉钉文档）连通性，返回 `ok` 与耗时 |
 | `GET /projects/{id}/repos` | 已登录可读。列出项目配置的代码仓库（含 `has_secret`、`last_synced_at` 与脱敏后的 `last_sync_error`，不含 `secret`） |
 | `POST /projects/{id}/repos`、`PUT`、`DELETE /projects/{id}/repos/{repo_id}` | 仅管理员。新增、更新、删除项目代码仓库；更新时 `secret` 留空保留原值，传 `clear_secret=true` 清除 |
+| `POST /projects/{id}/repos/branches` | 仅管理员。列出远端分支供下拉筛选，用 `git ls-remote` 实时查询，不依赖本地镜像与已配置的默认分支；最近提交的排在前面，`head` 是远端默认分支，镜像里没有的提交算最新且不带 `updated_at`。请求带 `repo_id` 时用已保存的地址与凭证，未保存的仓库传 `url` / `auth_type` / `username` / `secret`，留空字段沿用已保存的值（含 `secret`），因此查分支不需要重输凭证；远端不可达返回 522，错误文本已脱敏 |
+| `PATCH /projects/{id}/repos/{repo_id}` | 仅管理员。单独切换默认分支：请求体只收 `prod_branch`，其余字段与凭证保持不变 |
 | `GET`、`PUT /projects/{id}/agent-memory/{role}` | 读取、人工编辑私有记忆（写 Git 提交与变更记录） |
 | `GET /projects/{id}/agent-memory/{role}/changes` | 记忆变更记录，按时间倒序分页。`limit` 默认 10、最大 100，`offset` 默认 0；返回 `items`（空页为 `[]`）与 `total` |
 | `GET /projects/{id}/agent-memory/{role}/changes/{commit}/diff` | 指定提交对该角色 `MEMORY.md` 的统一 diff：`commit`、`date`、`author`、`message`、`diff`（该提交未改动文件时为空串）。`commit` 不是十六进制对象名返回 `400`，提交不存在返回 `404` |

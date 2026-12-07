@@ -1,4 +1,5 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
+import { EditOutlined } from '@ant-design/icons';
 import {
   Alert,
   Button,
@@ -9,6 +10,7 @@ import {
   Modal,
   Popconfirm,
   Radio,
+  Select,
   Space,
   Table,
   Tag,
@@ -17,9 +19,17 @@ import {
   message,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
-import { useState, type CSSProperties } from 'react';
+import type { DefaultOptionType } from 'antd/es/select';
+import { useState, type CSSProperties, type ReactNode } from 'react';
 import { api } from '../api/client';
-import type { ProjectRepo, ProjectRepoInput, RepoAuthType } from '../types/domain';
+import type {
+  ProjectRepo,
+  ProjectRepoInput,
+  RepoAuthType,
+  RepoBranch,
+  RepoBranchList,
+  RepoBranchQuery,
+} from '../types/domain';
 
 const AUTH_LABEL: Record<RepoAuthType, string> = {
   none: '无需认证',
@@ -28,6 +38,13 @@ const AUTH_LABEL: Record<RepoAuthType, string> = {
 };
 
 const clipLine: CSSProperties = { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' };
+const branchFont: CSSProperties = { fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', fontSize: 12 };
+// A branch and what is known about it sit on one line, the way git and the forges list them.
+const branchOptionLine: CSSProperties = { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16 };
+const branchOptionNote: CSSProperties = { flex: 'none', fontSize: 12 };
+// The option list sizes itself to its content, so a name is capped to keep one long branch from
+// stretching the dropdown wider than the form.
+const branchOptionName: CSSProperties = { ...clipLine, ...branchFont, maxWidth: 420 };
 
 function formatSyncClock(value: string, withYear = false, withSeconds = false): string {
   const date = new Date(value);
@@ -51,6 +68,247 @@ function formatRelativeTime(value: string): string {
   if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`;
   if (diff < 7 * 86_400_000) return `${Math.floor(diff / 86_400_000)} 天前`;
   return formatSyncClock(value);
+}
+
+// The last path segment is what tells branches apart; the full ref sits in the tooltip.
+function splitBranch(branch: string) {
+  const full = branch || 'main';
+  return { full, short: full.slice(full.lastIndexOf('/') + 1) };
+}
+
+// Branch pickers filter by the full name, ignoring surrounding spaces and case.
+function matchBranch(input: string, option?: DefaultOptionType) {
+  return String(option?.value ?? '').toLowerCase().includes(input.trim().toLowerCase());
+}
+
+interface BranchOptionSource {
+  // The branch the remote checks out by default.
+  head?: string;
+  // The saved default branch. It stays selectable even when the remote no longer has it.
+  current?: string;
+}
+
+// One option per branch the remote has, in the order the server sorted them, the recently updated first.
+function branchOptions(items: RepoBranch[], source: BranchOptionSource): DefaultOptionType[] {
+  const byName = new Map<string, RepoBranch | undefined>(items.map((item): [string, RepoBranch] => [item.name, item]));
+  const names = items.map((item) => item.name);
+  if (source.current && !byName.has(source.current)) {
+    byName.set(source.current, undefined);
+    names.unshift(source.current);
+  }
+  return names.map((name) => {
+    const updated = byName.get(name)?.updated_at;
+    return {
+      value: name,
+      // Once picked, the select shows the title, so the chosen branch reads as its name alone.
+      title: name,
+      label: (
+        <div style={branchOptionLine}>
+          <span style={branchOptionName}>{name}</span>
+          <Space size={4} style={branchOptionNote}>
+            {source.current === name && (
+              <Tag style={{ marginInlineEnd: 0 }}>当前</Tag>
+            )}
+            {source.head && source.head === name && (
+              <Tag color="blue" style={{ marginInlineEnd: 0 }}>
+                远端默认
+              </Tag>
+            )}
+            {updated && (
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                {formatRelativeTime(updated)}
+              </Typography.Text>
+            )}
+          </Space>
+        </div>
+      ),
+    };
+  });
+}
+
+// A name typed by hand that the picker has no option for. `remoteKnown` is true once the remote's branches were
+// read, so a name missing from them can be pointed out.
+function typedBranchOption(name: string, remoteKnown: boolean): DefaultOptionType {
+  return {
+    value: name,
+    title: name,
+    label: (
+      <div style={branchOptionLine}>
+        <span style={branchOptionName}>{name}</span>
+        <Typography.Text type={remoteKnown ? 'warning' : 'secondary'} style={branchOptionNote}>
+          {remoteKnown ? '远端没有这个分支' : '使用填写的分支名'}
+        </Typography.Text>
+      </div>
+    ),
+  };
+}
+
+interface BranchFieldProps {
+  value?: string;
+  onChange?: (value: string) => void;
+  options: DefaultOptionType[];
+  // Whether the remote's branches have been read.
+  remoteKnown: boolean;
+  loading: boolean;
+  // Raised when the dropdown opens, which is when the remote's branches are fetched.
+  onOpen: () => void;
+}
+
+// The default-branch field of the add and edit form: a picker over the remote's branches that still takes a
+// name typed by hand, for a remote that cannot be read right now.
+function BranchField({ value, onChange, options, remoteKnown, loading, onOpen }: BranchFieldProps) {
+  const [search, setSearch] = useState('');
+  const typed = search.trim();
+  const unmatched = typed && !options.some((option) => option.value === typed);
+  return (
+    <Select
+      showSearch
+      value={value}
+      onChange={onChange}
+      onSearch={setSearch}
+      onOpenChange={(open) => {
+        if (open) {
+          onOpen();
+        } else {
+          setSearch('');
+        }
+      }}
+      options={unmatched ? [typedBranchOption(typed, remoteKnown), ...options] : options}
+      optionLabelProp="title"
+      filterOption={matchBranch}
+      // The dropdown is at least as wide as the field and sizes to its options: a dropdown opened while
+      // the dialog is still zooming in must not keep the half-size width it measured mid-animation.
+      popupMatchSelectWidth={false}
+      loading={loading}
+      notFoundContent={null}
+      placeholder="main"
+    />
+  );
+}
+
+interface BranchSourceNoteProps {
+  branches: UseQueryResult<RepoBranchList, Error>;
+  onReload: () => void;
+  // Shown while the remote has not been asked.
+  idle: ReactNode;
+}
+
+// How the last request for the remote's branches went, with a way to ask again.
+function BranchSourceNote({ branches, onReload, idle }: BranchSourceNoteProps) {
+  if (branches.isFetching) {
+    return <Typography.Text type="secondary">正在获取远端分支…</Typography.Text>;
+  }
+  if (branches.isError) {
+    return (
+      <Typography.Text type="danger">
+        获取远端分支失败：{branches.error?.message}
+        <Button type="link" size="small" style={{ height: 'auto', padding: 0 }} onClick={onReload}>
+          重试
+        </Button>
+      </Typography.Text>
+    );
+  }
+  if (branches.data) {
+    return (
+      <Typography.Text type="secondary">
+        {branches.data.items.length === 0
+          ? '远端没有分支。'
+          : `远端共 ${branches.data.items.length} 个分支，最近更新的排在前面。`}
+        <Button type="link" size="small" style={{ height: 'auto', padding: 0 }} onClick={onReload}>
+          刷新
+        </Button>
+      </Typography.Text>
+    );
+  }
+  return <>{idle}</>;
+}
+
+interface RepoBranchModalProps {
+  projectId: string;
+  repo: ProjectRepo;
+  onClose: () => void;
+}
+
+// Switching the default branch is routine, so it has an entry of its own: the remote is asked with the saved
+// address and credentials, and nothing else about the repository can be changed here.
+function RepoBranchModal({ projectId, repo, onClose }: RepoBranchModalProps) {
+  const qc = useQueryClient();
+  // The parent unmounts the dialog once it has faded out, so that the next one starts clean.
+  const [open, setOpen] = useState(true);
+  const current = splitBranch(repo.prod_branch).full;
+  const [branch, setBranch] = useState(current);
+  const branches = useQuery({
+    queryKey: ['project-repo-branches', projectId, repo.id],
+    queryFn: () =>
+      api.listProjectRepoBranches(projectId, {
+        repo_id: repo.id,
+        url: repo.url,
+        auth_type: repo.auth_type,
+        username: repo.username ?? '',
+      }),
+    staleTime: 60_000,
+  });
+  const switchMut = useMutation({
+    mutationFn: () => api.updateProjectRepoBranch(projectId, repo.id, branch),
+    onSuccess: (saved) => {
+      message.success(`已将「${saved.name}」的默认分支切换为 ${saved.prod_branch}`);
+      void qc.invalidateQueries({ queryKey: ['project-repos', projectId] });
+      setOpen(false);
+    },
+    onError: (e: Error) => message.error(e.message),
+  });
+
+  return (
+    <Modal
+      title="切换分支"
+      open={open}
+      width={560}
+      okText="切换"
+      cancelText="取消"
+      okButtonProps={{ disabled: branch === current }}
+      confirmLoading={switchMut.isPending}
+      onOk={() => switchMut.mutate()}
+      onCancel={() => setOpen(false)}
+      afterClose={onClose}
+    >
+      <Typography.Paragraph type="secondary">
+        「{repo.name}」当前的默认分支是 <Typography.Text code>{current}</Typography.Text>
+        。切换后，工单 Agent 下次排查时读取新分支的最新代码。
+      </Typography.Paragraph>
+      <Select
+        showSearch
+        autoFocus
+        aria-label="默认分支"
+        value={branch}
+        onChange={(next: string) => setBranch(next)}
+        options={branchOptions(branches.data?.items ?? [], { head: branches.data?.head, current })}
+        optionLabelProp="title"
+        filterOption={matchBranch}
+        popupMatchSelectWidth={false}
+        loading={branches.isFetching}
+        notFoundContent={branches.isFetching ? '正在获取远端分支…' : '没有匹配的分支'}
+        style={{ width: '100%' }}
+      />
+      {/* The line keeps its height while the note changes, so the dialog does not jump. */}
+      <div style={{ marginTop: 8, minHeight: 22 }}>
+        <BranchSourceNote branches={branches} onReload={() => void branches.refetch()} idle={null} />
+      </div>
+    </Modal>
+  );
+}
+
+// What the add and edit form holds for the remote. The server fills in what is left blank from the saved
+// repository, the secret included.
+function formBranchQuery(values: Partial<ProjectRepoInput>, editing: ProjectRepo | null): RepoBranchQuery {
+  const authType = values.auth_type ?? 'none';
+  const query: RepoBranchQuery = {
+    url: (values.url ?? '').trim(),
+    auth_type: authType,
+    username: (values.username ?? '').trim(),
+  };
+  if (editing) query.repo_id = editing.id;
+  if (authType !== 'none' && !values.clear_secret) query.secret = (values.secret ?? '').trim();
+  return query;
 }
 
 function RepoSyncCell({ repo }: { repo: ProjectRepo }) {
@@ -95,8 +353,13 @@ export function ProjectReposPanel({ projectId, readonly = false }: ProjectReposP
   const [form] = Form.useForm<ProjectRepoInput>();
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<ProjectRepo | null>(null);
+  const [branchRepo, setBranchRepo] = useState<ProjectRepo | null>(null);
+  // Each time the form opens counts as a new session, so that the branches fetched for one repository are
+  // never offered for another.
+  const [formSession, setFormSession] = useState(0);
   const authType = Form.useWatch('auth_type', form) ?? 'none';
   const clearSecret = Form.useWatch('clear_secret', form) === true;
+  const repoURL = Form.useWatch('url', form) ?? '';
 
   // Poll so the relative sync age stays fresh and a sync that just finished shows up on its own.
   const repos = useQuery({
@@ -105,6 +368,14 @@ export function ProjectReposPanel({ projectId, readonly = false }: ProjectReposP
     enabled: projectId.length > 0,
     refetchInterval: 60_000,
   });
+
+  // Read on demand only: the request carries whatever the form holds, a typed secret included.
+  const formBranches = useQuery({
+    queryKey: ['project-repo-branches', projectId, 'form', formSession],
+    queryFn: () => api.listProjectRepoBranches(projectId, formBranchQuery(form.getFieldsValue(), editing)),
+    enabled: false,
+  });
+  const canListBranches = repoURL.trim() !== '';
 
   const saveMut = useMutation({
     mutationFn: (vars: { repoId?: string; body: ProjectRepoInput }) =>
@@ -132,12 +403,14 @@ export function ProjectReposPanel({ projectId, readonly = false }: ProjectReposP
 
   function openCreate() {
     setEditing(null);
+    setFormSession((session) => session + 1);
     form.resetFields();
     setOpen(true);
   }
 
   function openEdit(repo: ProjectRepo) {
     setEditing(repo);
+    setFormSession((session) => session + 1);
     form.setFieldsValue({
       name: repo.name,
       description: repo.description,
@@ -212,17 +485,31 @@ export function ProjectReposPanel({ projectId, readonly = false }: ProjectReposP
     {
       title: '默认分支',
       dataIndex: 'prod_branch',
-      width: 200,
+      width: 232,
       ellipsis: { showTitle: false },
-      // The last path segment is what tells branches apart; the full ref sits in the tooltip.
-      render: (branch: string) => {
-        const full = branch || 'main';
-        const short = full.slice(full.lastIndexOf('/') + 1);
+      render: (branch: string, record) => {
+        const { full, short } = splitBranch(branch);
+        if (readonly) {
+          return (
+            <Tooltip placement="topLeft" title={full}>
+              <Typography.Text style={branchFont}>{short}</Typography.Text>
+            </Tooltip>
+          );
+        }
         return (
-          <Tooltip placement="topLeft" title={full}>
-            <Typography.Text style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', fontSize: 12 }}>
-              {short}
-            </Typography.Text>
+          <Tooltip placement="topLeft" title={`切换默认分支，当前是 ${full}`}>
+            <Button
+              type="text"
+              size="small"
+              aria-label={`切换「${record.name}」的默认分支`}
+              onClick={() => setBranchRepo(record)}
+              style={{ maxWidth: '100%', padding: '0 2px' }}
+            >
+              <span style={{ ...branchOptionLine, gap: 4, fontSize: 12, maxWidth: '100%', minWidth: 0 }}>
+                <span style={{ ...clipLine, ...branchFont }}>{short}</span>
+                <EditOutlined style={{ flex: 'none', fontSize: 12, color: '#94a3b8' }} />
+              </span>
+            </Button>
           </Tooltip>
         );
       },
@@ -296,7 +583,7 @@ export function ProjectReposPanel({ projectId, readonly = false }: ProjectReposP
           rowKey="id"
           size="small"
           tableLayout="fixed"
-          scroll={{ x: 880 }}
+          scroll={{ x: 900 }}
           loading={repos.isLoading}
           dataSource={repos.data?.items ?? []}
           columns={columns}
@@ -304,6 +591,8 @@ export function ProjectReposPanel({ projectId, readonly = false }: ProjectReposP
           pagination={false}
         />
       </Card>
+
+      {branchRepo && <RepoBranchModal projectId={projectId} repo={branchRepo} onClose={() => setBranchRepo(null)} />}
 
       <Modal
         title={editing ? '编辑仓库' : '添加仓库'}
@@ -331,8 +620,32 @@ export function ProjectReposPanel({ projectId, readonly = false }: ProjectReposP
           <Form.Item name="url" label="Git 地址" rules={[{ required: true, whitespace: true, message: '请填写 Git 地址' }]}>
             <Input placeholder="https://git.example.com/team/repo.git" autoComplete="off" />
           </Form.Item>
-          <Form.Item name="prod_branch" label="默认分支">
-            <Input placeholder="main" />
+          <Form.Item
+            name="prod_branch"
+            label="默认分支"
+            extra={
+              canListBranches ? (
+                <BranchSourceNote
+                  branches={formBranches}
+                  onReload={() => void formBranches.refetch()}
+                  idle="展开后从远端获取分支，也可以直接填写分支名"
+                />
+              ) : (
+                <Typography.Text type="secondary">填写 Git 地址后，可以从远端分支中选择</Typography.Text>
+              )
+            }
+          >
+            <BranchField
+              options={branchOptions(formBranches.data?.items ?? [], {
+                head: formBranches.data?.head,
+                current: editing?.prod_branch,
+              })}
+              remoteKnown={formBranches.isSuccess}
+              loading={formBranches.isFetching}
+              onOpen={() => {
+                if (canListBranches) void formBranches.refetch();
+              }}
+            />
           </Form.Item>
           <Form.Item name="auth_type" label="认证方式" rules={[{ required: true, message: '请选择认证方式' }]}>
             <Radio.Group

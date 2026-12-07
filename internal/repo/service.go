@@ -2,16 +2,21 @@ package repo
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 type Config struct {
@@ -117,6 +122,100 @@ func mirrorCommit(ctx context.Context, mirror, branch string) (string, error) {
 	}
 	out, err := runGit(ctx, mirror, "rev-parse", "--verify", "refs/heads/"+branch+"^{commit}")
 	return strings.TrimSpace(out), err
+}
+
+// Branch is one branch head as the remote advertises it. UpdatedAt is the commit time when the local mirror
+// already has that commit, and nil otherwise.
+type Branch struct {
+	Name      string     `json:"name"`
+	Commit    string     `json:"commit"`
+	UpdatedAt *time.Time `json:"updated_at,omitempty"`
+}
+
+// BranchList is the outcome of one listing. Head is the branch the remote checks out by default; it is empty
+// when the remote does not say.
+type BranchList struct {
+	Head  string   `json:"head,omitempty"`
+	Items []Branch `json:"items"`
+}
+
+// ListRemoteBranches asks the remote which branches it has, so the list is current whatever the local mirror
+// holds and whatever ProdBranch is set to: a wrong default branch must not keep anyone from picking a right
+// one. The mirror only contributes commit times, which put recently updated branches first. A mirror that is
+// missing or unreadable leaves the order to the names.
+func (s *Service) ListRemoteBranches(ctx context.Context, projectKey string, cfg Config) (BranchList, error) {
+	cfg.URL = mirrorRemote(cfg.URL)
+	out, err := runGitWithEnv(ctx, "", gitAuthEnv(cfg), "ls-remote", "--symref", "--", cfg.URL)
+	if err != nil {
+		return BranchList{}, errors.New(RedactGitError(err, cfg))
+	}
+	return parseLsRemote(out, s.mirrorBranchTimes(ctx, projectKey, cfg)), nil
+}
+
+// parseLsRemote reads the output of `git ls-remote --symref`, which lists every ref: the heads are what the
+// pickers show, and the HEAD symref names the branch the remote checks out by default. times maps a commit to
+// its commit time.
+func parseLsRemote(out string, times map[string]time.Time) BranchList {
+	list := BranchList{Items: []Branch{}}
+	for _, line := range strings.Split(out, "\n") {
+		left, right, ok := strings.Cut(line, "\t")
+		if !ok {
+			continue
+		}
+		// `ref: refs/heads/main<TAB>HEAD`
+		if target, isSymref := strings.CutPrefix(left, "ref: "); isSymref {
+			if name, isHead := strings.CutPrefix(target, "refs/heads/"); right == "HEAD" && isHead {
+				list.Head = name
+			}
+			continue
+		}
+		name, isHead := strings.CutPrefix(right, "refs/heads/")
+		// A name that is not valid UTF-8 could not survive JSON and be picked correctly.
+		if !isHead || !utf8.ValidString(name) {
+			continue
+		}
+		branch := Branch{Name: name, Commit: left}
+		if committed := times[left]; !committed.IsZero() {
+			branch.UpdatedAt = &committed
+		}
+		list.Items = append(list.Items, branch)
+	}
+	slices.SortStableFunc(list.Items, func(a, b Branch) int {
+		if c := cmp.Compare(branchRank(b), branchRank(a)); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Name, b.Name)
+	})
+	return list
+}
+
+// branchRank orders branches by commit time, newest first, as the forges list them. A branch whose commit the
+// mirror does not have was pushed after the mirror's last sync, so it counts as the newest of all.
+func branchRank(b Branch) int64 {
+	if b.UpdatedAt == nil {
+		return math.MaxInt64
+	}
+	return b.UpdatedAt.Unix()
+}
+
+// mirrorBranchTimes reads the commit time of every branch the local mirror has. It is best effort: a mirror
+// that is missing or unreadable only costs the order and the timestamps.
+func (s *Service) mirrorBranchTimes(ctx context.Context, projectKey string, cfg Config) map[string]time.Time {
+	out, err := runGit(ctx, s.mirrorPath(projectKey, cfg.Name), "for-each-ref", "--format=%(objectname) %(committerdate:unix)", "refs/heads")
+	if err != nil {
+		return nil
+	}
+	times := map[string]time.Time{}
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		sha, seconds, ok := strings.Cut(line, " ")
+		if !ok {
+			continue
+		}
+		if unix, err := strconv.ParseInt(seconds, 10, 64); err == nil {
+			times[sha] = time.Unix(unix, 0).UTC()
+		}
+	}
+	return times
 }
 
 // Snapshot uses the last synchronized branch and keeps its commit reachable after a force-push.

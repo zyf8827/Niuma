@@ -24,6 +24,8 @@ import type {
   ProjectAgentConfig,
   ProjectRepo,
   ProjectRepoInput,
+  RepoBranchList,
+  RepoBranchQuery,
   SandboxCheckReport,
   SystemConfigPayload,
   TechAssistFile,
@@ -105,6 +107,14 @@ export const api = {
     request<ProjectRepo>(`/api/v1/projects/${projectId}/repos/${repoId}`, { method: 'PUT', body: JSON.stringify(body) }),
   deleteProjectRepo: (projectId: string, repoId: string) =>
     request<{ deleted: boolean }>(`/api/v1/projects/${projectId}/repos/${repoId}`, { method: 'DELETE' }),
+  // A POST because the query may carry an address and credentials that are not saved yet.
+  listProjectRepoBranches: (projectId: string, query: RepoBranchQuery) =>
+    request<RepoBranchList>(`/api/v1/projects/${projectId}/repos/branches`, { method: 'POST', body: JSON.stringify(query) }),
+  updateProjectRepoBranch: (projectId: string, repoId: string, prodBranch: string) =>
+    request<ProjectRepo>(`/api/v1/projects/${projectId}/repos/${repoId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ prod_branch: prodBranch }),
+    }),
 
   // Agent Private Memory
   getAgentMemory: (projectId: string, role: AgentRole) =>

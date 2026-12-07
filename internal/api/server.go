@@ -157,6 +157,8 @@ func (s *Server) Router() http.Handler {
 			r.With(requireSuperAdmin).Post("/projects/{id}/repos", s.handleCreateProjectRepo)
 			r.With(requireSuperAdmin).Put("/projects/{id}/repos/{repo_id}", s.handleUpdateProjectRepo)
 			r.With(requireSuperAdmin).Delete("/projects/{id}/repos/{repo_id}", s.handleDeleteProjectRepo)
+			r.With(requireSuperAdmin).Post("/projects/{id}/repos/branches", s.handleListProjectRepoBranches)
+			r.With(requireSuperAdmin).Patch("/projects/{id}/repos/{repo_id}", s.handleUpdateProjectRepoBranch)
 
 			// Agent Private Memory (Role Memory)
 			r.With(requireMemoryRole).Get("/projects/{id}/agent-memory/{role}", s.handleGetAgentMemory)

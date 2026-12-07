@@ -5,8 +5,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func initSourceRepo(t *testing.T, name, branch string) string {
@@ -26,6 +28,12 @@ func initSourceRepo(t *testing.T, name, branch string) string {
 // commitFile stages and commits one file, returning the new HEAD.
 func commitFile(t *testing.T, repo, relPath, content, message string) string {
 	t.Helper()
+	return commitFileAt(t, repo, relPath, content, message, "")
+}
+
+// commitFileAt is commitFile with the commit time pinned, so that tests can tell branches apart by age.
+func commitFileAt(t *testing.T, repo, relPath, content, message, when string) string {
+	t.Helper()
 	ctx := context.Background()
 	full := filepath.Join(repo, relPath)
 	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
@@ -37,7 +45,11 @@ func commitFile(t *testing.T, repo, relPath, content, message string) string {
 	if _, err := runGit(ctx, repo, "add", "."); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := runGit(ctx, repo, "commit", "-m", message); err != nil {
+	var env []string
+	if when != "" {
+		env = []string{"GIT_COMMITTER_DATE=" + when}
+	}
+	if _, err := runGitWithEnv(ctx, repo, env, "commit", "-m", message); err != nil {
 		t.Fatal(err)
 	}
 	out, err := runGit(ctx, repo, "rev-parse", "HEAD")
@@ -45,6 +57,111 @@ func commitFile(t *testing.T, repo, relPath, content, message string) string {
 		t.Fatal(err)
 	}
 	return strings.TrimSpace(out)
+}
+
+// branchNames lists the branches of one listing in order.
+func branchNames(list BranchList) []string {
+	names := make([]string, 0, len(list.Items))
+	for _, item := range list.Items {
+		names = append(names, item.Name)
+	}
+	return names
+}
+
+func TestService_ListRemoteBranchesWorksWithoutAMirror(t *testing.T) {
+	ctx := context.Background()
+	src := initSourceRepo(t, "src-backend", "main")
+	commitFileAt(t, src, "AGENTS.md", "# Backend Guide\n", "init", "2026-12-01T10:00:00 +0800")
+	if _, err := runGit(ctx, src, "branch", "hotfix/old"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(ctx, src, "checkout", "-b", "fresh/unfetched"); err != nil {
+		t.Fatal(err)
+	}
+	tip := commitFileAt(t, src, "stock/service.go", "package stock\n", "add stock service", "2026-12-08T09:00:00 +0800")
+	if _, err := runGit(ctx, src, "checkout", "main"); err != nil {
+		t.Fatal(err)
+	}
+
+	// A default branch the remote does not have must not keep the remaining branches from being listed.
+	cfg := Config{Name: "backend", URL: src, ProdBranch: "missing"}
+	list, err := NewService(t.TempDir()).ListRemoteBranches(ctx, "ERP", cfg)
+	if err != nil {
+		t.Fatalf("ListRemoteBranches failed: %v", err)
+	}
+	// Without a mirror there are no commit times, so the order falls back to the names.
+	if got, want := branchNames(list), []string{"fresh/unfetched", "hotfix/old", "main"}; !slices.Equal(got, want) {
+		t.Fatalf("branches = %v, want %v", got, want)
+	}
+	if list.Head != "main" {
+		t.Fatalf("remote default branch = %q, want main", list.Head)
+	}
+	if list.Items[0].Commit != tip {
+		t.Fatalf("fresh/unfetched = %s, want %s", list.Items[0].Commit, tip)
+	}
+	for _, item := range list.Items {
+		if item.UpdatedAt != nil {
+			t.Fatalf("%s carries a commit time without a mirror: %v", item.Name, item.UpdatedAt)
+		}
+	}
+}
+
+func TestService_ListRemoteBranchesPutsRecentlyUpdatedFirst(t *testing.T) {
+	ctx := context.Background()
+	src := initSourceRepo(t, "src-backend", "main")
+	old := commitFileAt(t, src, "AGENTS.md", "# Backend Guide\n", "init", "2026-12-01T10:00:00 +0800")
+	if _, err := runGit(ctx, src, "branch", "hotfix/old"); err != nil {
+		t.Fatal(err)
+	}
+	latest := commitFileAt(t, src, "order/service.go", "package order\n", "add order service", "2026-12-07T10:53:00 +0800")
+	if _, err := runGit(ctx, src, "branch", "hotfix/20261207_new"); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := NewService(t.TempDir())
+	if _, err := svc.SyncMirror(ctx, "ERP", Config{Name: "backend", URL: src, ProdBranch: "main"}); err != nil {
+		t.Fatalf("SyncMirror failed: %v", err)
+	}
+	// Pushed after the mirror's sync, so the mirror does not have the commit yet.
+	if _, err := runGit(ctx, src, "checkout", "-b", "fresh/unfetched"); err != nil {
+		t.Fatal(err)
+	}
+	commitFileAt(t, src, "stock/service.go", "package stock\n", "add stock service", "2026-12-08T09:00:00 +0800")
+	if _, err := runGit(ctx, src, "checkout", "main"); err != nil {
+		t.Fatal(err)
+	}
+
+	list, err := svc.ListRemoteBranches(ctx, "ERP", Config{Name: "backend", URL: src, ProdBranch: "main"})
+	if err != nil {
+		t.Fatalf("ListRemoteBranches failed: %v", err)
+	}
+	// The unknown commit ranks as newest; the two branches on the same commit fall back to their names.
+	if got, want := branchNames(list), []string{"fresh/unfetched", "hotfix/20261207_new", "main", "hotfix/old"}; !slices.Equal(got, want) {
+		t.Fatalf("branches = %v, want %v", got, want)
+	}
+	if list.Items[0].UpdatedAt != nil {
+		t.Fatalf("a commit the mirror does not have must not carry a time: %v", list.Items[0].UpdatedAt)
+	}
+	committed := time.Date(2026, 12, 7, 2, 53, 0, 0, time.UTC)
+	if got := list.Items[1]; got.Commit != latest || got.UpdatedAt == nil || !got.UpdatedAt.Equal(committed) {
+		t.Fatalf("hotfix/20261207_new = %+v, want commit %s at %s", got, latest, committed)
+	}
+	committed = time.Date(2026, 12, 1, 2, 0, 0, 0, time.UTC)
+	if got := list.Items[3]; got.Commit != old || got.UpdatedAt == nil || !got.UpdatedAt.Equal(committed) {
+		t.Fatalf("hotfix/old = %+v, want commit %s at %s", got, old, committed)
+	}
+}
+
+func TestService_ListRemoteBranchesHidesRemoteAndSecretInError(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "backend.git")
+	cfg := Config{Name: "backend", URL: missing, AuthType: "http_basic", Secret: "glpat-secret-token"}
+	_, err := NewService(t.TempDir()).ListRemoteBranches(context.Background(), "ERP", cfg)
+	if err == nil {
+		t.Fatal("an unreachable remote must fail the listing")
+	}
+	if msg := err.Error(); !strings.Contains(msg, "git ls-remote") || strings.Contains(msg, missing) || strings.Contains(msg, cfg.Secret) {
+		t.Fatalf("listing error = %q, want the remote and the secret redacted", msg)
+	}
 }
 
 func TestService_MirrorAndSnapshot(t *testing.T) {

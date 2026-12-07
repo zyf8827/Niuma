@@ -63,4 +63,7 @@ func TestRegularAccountsAccessEveryProjectButCannotChangeSettings(t *testing.T) 
 	request(http.MethodPost, "/projects/second/tickets", `{"title":"故障"}`, http.StatusCreated)
 	request(http.MethodPut, "/projects/second/profile", `{"profile_md":"新档案"}`, http.StatusForbidden)
 	request(http.MethodPut, "/system/ldap", `{"enabled":false}`, http.StatusForbidden)
+	// Both ask the remote with stored credentials or change what tickets are investigated against.
+	request(http.MethodPost, "/projects/second/repos/branches", `{"repo_id":"repo_x"}`, http.StatusForbidden)
+	request(http.MethodPatch, "/projects/second/repos/repo_x", `{"prod_branch":"main"}`, http.StatusForbidden)
 }

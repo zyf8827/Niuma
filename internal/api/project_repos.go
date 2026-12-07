@@ -11,6 +11,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"niuma/internal/domain"
+	"niuma/internal/repo"
 	"niuma/internal/store"
 )
 
@@ -182,6 +183,141 @@ func (s *Server) handleUpdateProjectRepo(w http.ResponseWriter, r *http.Request)
 	}
 	if prj, err := s.store.GetProject(r.Context(), projectID); err == nil {
 		go s.syncConfiguredRepo(context.WithoutCancel(r.Context()), prj.Key, projectID, repoID)
+	}
+	writeJSON(w, http.StatusOK, existing)
+}
+
+// projectRepoBranchQuery is what a branch picker sends: the repository it lists branches for, and the address
+// and credentials to ask the remote with.
+type projectRepoBranchQuery struct {
+	RepoID   string              `json:"repo_id"`
+	URL      string              `json:"url"`
+	AuthType domain.RepoAuthType `json:"auth_type"`
+	Username string              `json:"username"`
+	Secret   string              `json:"secret"`
+}
+
+var (
+	errRepoBranchQueryURL  = errors.New("请先填写 Git 地址")
+	errRepoBranchQueryAuth = errors.New("不支持的认证方式")
+)
+
+// mergeRepoBranchQuery resolves the address and credentials to list branches with. A picker sends what it holds
+// for the repository it edits; whatever it leaves blank keeps the saved value, the secret included, so picking a
+// branch never asks for the credentials again.
+func mergeRepoBranchQuery(saved *domain.ProjectRepo, body projectRepoBranchQuery) (repo.Config, error) {
+	var cfg repo.Config
+	if saved != nil {
+		cfg = toRepoConfig(saved)
+	}
+	if repoURL := strings.TrimSpace(body.URL); repoURL != "" {
+		cfg.URL = repoURL
+	}
+	if body.AuthType != "" {
+		authType, ok := validateRepoAuthType(body.AuthType)
+		if !ok {
+			return repo.Config{}, errRepoBranchQueryAuth
+		}
+		cfg.AuthType = string(authType)
+	}
+	if username := strings.TrimSpace(body.Username); username != "" {
+		cfg.Username = username
+	}
+	if secret := strings.TrimSpace(body.Secret); secret != "" {
+		cfg.Secret = secret
+	}
+	if cfg.URL == "" {
+		return repo.Config{}, errRepoBranchQueryURL
+	}
+	return cfg, nil
+}
+
+// handleListProjectRepoBranches feeds the branch pickers. The remote is asked with what the request holds:
+// the saved address and credentials of a repository, or the values of an add form that is not saved yet.
+func (s *Server) handleListProjectRepoBranches(w http.ResponseWriter, r *http.Request) {
+	projectID := chi.URLParam(r, "id")
+	prj, err := s.store.GetProject(r.Context(), projectID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeErr(w, http.StatusNotFound, "项目不存在")
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, "无法读取项目")
+		return
+	}
+	var body projectRepoBranchQuery
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "代码仓库信息格式有误")
+		return
+	}
+	var saved *domain.ProjectRepo
+	if body.RepoID != "" {
+		if saved, err = s.store.GetProjectRepo(r.Context(), projectID, body.RepoID); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				writeErr(w, http.StatusNotFound, "代码仓库不存在")
+				return
+			}
+			writeErr(w, http.StatusInternalServerError, "无法读取代码仓库")
+			return
+		}
+	}
+	cfg, err := mergeRepoBranchQuery(saved, body)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	listCtx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	branches, err := s.repos.ListRemoteBranches(listCtx, prj.Key, cfg)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, "获取远端分支失败："+clipRunes(err.Error(), 300))
+		return
+	}
+	writeJSON(w, http.StatusOK, branches)
+}
+
+// handleUpdateProjectRepoBranch switches the default branch on its own. Switching is routine, and the form of
+// the full update carries the credentials, which have nothing to do with a branch and are left untouched here.
+func (s *Server) handleUpdateProjectRepoBranch(w http.ResponseWriter, r *http.Request) {
+	projectID := chi.URLParam(r, "id")
+	repoID := chi.URLParam(r, "repo_id")
+	existing, err := s.store.GetProjectRepo(r.Context(), projectID, repoID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeErr(w, http.StatusNotFound, "代码仓库不存在")
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, "无法读取代码仓库")
+		return
+	}
+	var body struct {
+		ProdBranch string `json:"prod_branch"`
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "代码仓库信息格式有误")
+		return
+	}
+	branch := strings.TrimSpace(body.ProdBranch)
+	if branch == "" {
+		writeErr(w, http.StatusBadRequest, "请选择默认分支")
+		return
+	}
+	if branch != existing.ProdBranch {
+		existing.ProdBranch = branch
+		existing.UpdatedAt = time.Now().UTC()
+		if err := s.store.UpdateProjectRepo(r.Context(), existing); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				writeErr(w, http.StatusNotFound, "代码仓库不存在")
+				return
+			}
+			writeErr(w, http.StatusInternalServerError, "无法更新代码仓库")
+			return
+		}
+		if prj, err := s.store.GetProject(r.Context(), projectID); err == nil {
+			go s.syncConfiguredRepo(context.WithoutCancel(r.Context()), prj.Key, projectID, repoID)
+		}
 	}
 	writeJSON(w, http.StatusOK, existing)
 }

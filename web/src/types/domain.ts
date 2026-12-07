@@ -302,6 +302,28 @@ export interface ProjectRepoInput {
   clear_secret?: boolean;
 }
 
+export interface RepoBranch {
+  name: string;
+  commit: string;
+  // Commit time as the local mirror knows it; absent for a commit it has not fetched yet.
+  updated_at?: string;
+}
+
+export interface RepoBranchList {
+  // The branch the remote checks out by default.
+  head?: string;
+  items: RepoBranch[];
+}
+
+// What a branch picker asks the remote with. Fields left blank are filled in from the saved repository.
+export interface RepoBranchQuery {
+  repo_id?: string;
+  url: string;
+  auth_type: RepoAuthType;
+  username?: string;
+  secret?: string;
+}
+
 export type TicketStatus =
   | 'investigating'
   | 'waiting_info'
