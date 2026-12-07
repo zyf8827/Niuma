@@ -35,3 +35,6 @@ web/.vite/
 
 # Promo video workspace
 /promo-video/
+
+# Knowledge export workspace (kept local, never committed)
+/knowledge-export/
