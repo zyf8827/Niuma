@@ -45,6 +45,7 @@ import type { KBImportJob, KBImportStatus } from '../../types/domain';
 import { CodeEditor } from '../CodeEditor';
 import {
   KB_DOC_TYPES,
+  buildInitialMarkdown,
   buildKBTree,
   collectFolderKeys,
   kbTypeLabel,
@@ -98,46 +99,6 @@ function presentHistory(message: string, author: string): { title: string; actor
   const actor = (matched[3] || author || '未知').replace(/^human:/, '');
   const title = reverted ? `回滚：${reasonText}（${matched[1]}）` : `${reasonText}（${matched[1]}）`;
   return { title, actor };
-}
-
-function yamlScalar(value: string): string {
-  if (
-    value === '' ||
-    value !== value.trim() ||
-    /^(?:true|false|null|yes|no|~)$/i.test(value) ||
-    /^-?\d+(?:\.\d+)?$/.test(value) ||
-    /[:#\n\r&*!|>%@`"'\\[\]{},?]/.test(value)
-  ) {
-    return JSON.stringify(value);
-  }
-  return value;
-}
-
-function today(): string {
-  const date = new Date();
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
-  return `${date.getFullYear()}-${month}-${day}`;
-}
-
-function buildInitialMarkdown(path: string, title: string, type: string): string {
-  const base = path.slice(path.lastIndexOf('/') + 1).replace(/\.md$/i, '');
-  const slug = base.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
-  const id = slug ? `kb_${slug}` : `kb_${Date.now().toString(36)}`;
-  return `---
-id: ${id}
-type: ${type}
-title: ${yamlScalar(title)}
-status: active
-confidence: medium
-tags: []
-updated_at: ${today()}
----
-
-# ${title}
-
-在这里写下内容。
-`;
 }
 
 function block(style: CSSProperties, tag: 'h1' | 'h2' | 'h3' | 'p' | 'ul' | 'ol' | 'blockquote' | 'hr') {
@@ -353,8 +314,9 @@ function ImportJobList({
   );
 }
 
-export function ProjectKBPanel({ projectId }: { projectId: string }) {
+export function ProjectKBPanel({ projectId, projectKey }: { projectId: string; projectKey: string }) {
   const qc = useQueryClient();
+  const { data: me } = useQuery({ queryKey: ['me'], queryFn: api.me });
   const [sideMode, setSideMode] = useState<SideMode>('tree');
   const [viewMode, setViewMode] = useState<ViewMode>('preview');
   const [searchParams, setSearchParams] = useSearchParams();
@@ -538,7 +500,13 @@ export function ProjectKBPanel({ projectId }: { projectId: string }) {
   const createMut = useMutation({
     mutationFn: async (input: { path: string; title: string; type: string }) => {
       const path = normalizeDocPath(input.path);
-      const content = buildInitialMarkdown(path, input.title.trim(), input.type);
+      const content = buildInitialMarkdown({
+        projectKey,
+        path,
+        title: input.title.trim(),
+        type: input.type,
+        author: me?.user.username ?? '',
+      });
       await api.kbWrite(projectId, path, content, '新建文档');
       return { path, content };
     },

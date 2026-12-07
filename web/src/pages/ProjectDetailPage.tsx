@@ -392,7 +392,7 @@ export function ProjectDetailPage() {
         ) : null,
       )}
 
-      {pane('knowledge', <ProjectKBPanel projectId={projectId} />)}
+      {pane('knowledge', <ProjectKBPanel projectId={projectId} projectKey={project.key} />)}
 
       {pane('repos', <ProjectReposPanel projectId={projectId} readonly={!isSuperAdmin} />)}
 

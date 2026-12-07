@@ -137,7 +137,7 @@ DWS 拉取的消息先进入同项目、同 Bot、同群的上下文。关联任
 
 ## 4. 总结 Agent（`agents/curator`）
 
-- `CurateTicket`：对已关闭工单（跳过 `quick` 与 `invalid`）检索 5 条相似知识，让模型输出 `ADD / UPDATE / DELETE / NOOP` 动作数组，逐条写知识库。每个动作各产生一次 Git 提交，提交信息带来源工单号。
+- `CurateTicket`：对已关闭工单（跳过 `quick` 与 `invalid`）检索 5 条相似知识，把**全文**交给模型（单篇超过 6000 字符时截断并注明），让模型输出 `ADD / UPDATE / DELETE / NOOP` 动作数组，逐条写知识库。每个动作各产生一次 Git 提交，提交信息带来源工单号。系统提示词由三部分组成：固定规则（输出格式、合并纪律、新条目的 `id` 写法、`author` 与 `updated_at`）、`agents/kbspec` 的知识库条目规范、curator 角色的私有记忆（Pinned 与 Learned 都有内容时才注入）。项目专属的沉淀规则维护在这份记忆里，通用写法不必重复，见[知识库结构规范](知识库结构规范.md)。
 - `ReflectRoleMemory`：按角色读取 `MEMORY.md`，让模型只重写 Learned 区块，再经 `memory.SaveReflection` 落盘（保护 Pinned 区、校验字数上限），并写一条 `agent_memory_changes`。
 
 关闭工单后会提炼。`curator.enabled` 为 false 时跳过；`learn_from_auto_closed` 为 false 时跳过 `resolution=auto_closed` 的工单。`nightly_cron` 不生效。记忆反思在 `memory.auto_reflect_enabled` 打开时按项目自己的 `memory.reflect_cron` 定时跑：五段式，按服务器时区，留空为 `0 3 * * *`，可用 `TZ=Asia/Shanghai` 前缀指定时区。后台每分钟检查一次，到点后一分钟内执行；修改 Cron、重新开启自动反思或重启服务后都从当下排下一次，不补跑。手动反思在项目页「角色记忆」里。知识库迁移的步数、token 和时长在「Agent 设置 → 知识库迁移」，缺省 60 步 / 120 万 token / 20 分钟；模型档位在同一个页签单独选择，留空时沿用总结 Agent 的档位。沙箱可用时，知识库迁移会将 zip 解压后以只读挂载至 `/readonly/external/import/`、现有知识库挂载至 `/readonly/kb/`，在容器沙箱内使用通用 `read / write / edit / grep / bash` 工具在 `/workspace` 制定分批计划并经 `write_kb_doc` 实时落库进度与提交 Git；沙箱不可用时自动降级为内置读写工具。

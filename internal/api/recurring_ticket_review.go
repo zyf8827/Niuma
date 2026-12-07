@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"gopkg.in/yaml.v3"
@@ -88,6 +90,7 @@ func (s *Server) processRecurringTicketReview(ctx context.Context, review *store
 		Kind string `json:"kind"`
 	}
 	var inputs []sample
+	var numbers []string
 	for _, child := range children {
 		if child.State != "active" {
 			continue
@@ -100,6 +103,7 @@ func (s *Server) processRecurringTicketReview(ctx context.Context, review *store
 		if err != nil {
 			return nil, 0, err
 		}
+		numbers = append(numbers, tk.Number)
 		if recurringTextAllowed(symptom) {
 			inputs = append(inputs, sample{tk.ID, symptom, "symptom"})
 		}
@@ -198,8 +202,7 @@ func (s *Server) processRecurringTicketReview(ctx context.Context, review *store
 	}
 	candidate := baseForModel
 	if candidate == "" {
-		meta, _ := yaml.Marshal(builtin.DocMeta{ID: original.ID, Type: "known_issue", Title: "重复问题 " + original.Number, Status: "active", Confidence: "medium"})
-		candidate = "---\n" + string(meta) + "---\n\n## 问题现象\n\n" + symptom + "\n\n## 处理办法\n\n" + advice + "\n"
+		candidate = newRecurringDocument(original, symptom, advice, append([]string{original.Number}, numbers...))
 	}
 	if len(aliases) > 0 {
 		slices.Sort(aliases)
@@ -365,6 +368,81 @@ func removeRecurringSection(body string) string {
 		return strings.TrimRight(body[:start], "\n") + body[end+len(recurringEnd):]
 	}
 	return body
+}
+
+// newRecurringDocument renders the entry the review creates when no document
+// covers the original ticket yet. It follows the knowledge base spec's
+// entry-type skeleton; tags and modules cannot be derived here and are left for
+// a human to add when refining the entry.
+func newRecurringDocument(original *domain.Ticket, symptom, advice string, sources []string) string {
+	status, suffix := "修复状态待人工确认", ""
+	if fixed := recurringVersion(original.FixedVersion); original.Resolution == "fixed" && fixed != "" {
+		status, suffix = "已修复，版本 "+fixed, "（已修复，版本 "+fixed+"）"
+	}
+	// The title is the symptom clipped to the 40 characters the knowledge base
+	// spec allows, with the fix status taking the end of that budget.
+	title := clipRunes(strings.TrimSpace(symptom), 39-utf8.RuneCountInString(suffix)) + suffix
+	meta, _ := yaml.Marshal(builtin.DocMeta{
+		ID:         domain.NewID("kb"),
+		Type:       "known_issue",
+		Title:      title,
+		Symptoms:   recurringSymptoms(symptom),
+		Status:     "active",
+		Confidence: "high",
+		Sources:    sources,
+		Author:     "curator",
+		UpdatedAt:  time.Now().UTC().Format("2006-01-02"),
+	})
+	// The first paragraph is all a search result shows, so the symptom gets what
+	// is left of the 220-character budget after the status.
+	var b strings.Builder
+	fmt.Fprintf(&b, "---\n%s---\n\n**摘要**：%s。%s\n\n## %s\n- 状态：%s\n",
+		meta, status, clipRunes(symptom, 219-utf8.RuneCountInString("**摘要**："+status+"。")), symptom, status)
+	if affected := recurringVersion(original.AffectedVersion); affected != "" {
+		fmt.Fprintf(&b, "- 影响：%s\n", affected)
+	}
+	fmt.Fprintf(&b, "- 处置：%s\n", advice)
+	return b.String()
+}
+
+// recurringVersion returns the version text when it is short enough to quote in
+// a status line. The value is free text on the ticket, so it is not trusted to
+// be a version.
+func recurringVersion(version string) string {
+	version = strings.TrimSpace(version)
+	if !recurringTextAllowed(version) || utf8.RuneCountInString(version) > 20 {
+		return ""
+	}
+	return version
+}
+
+// recurringSymptoms turns the symptom sentence into the short phrases the
+// knowledge base spec wants in symptoms: the pieces between punctuation marks
+// that are 4 to 16 characters long. They weigh twice as much as body text in
+// search, which is what makes the new entry findable by how users describe it.
+func recurringSymptoms(symptom string) []string {
+	var out []string
+	seen := make(map[string]bool)
+	add := func(piece string) {
+		piece = strings.TrimSpace(piece)
+		if n := utf8.RuneCountInString(piece); n < 4 || n > 16 || seen[piece] {
+			return
+		}
+		seen[piece] = true
+		out = append(out, piece)
+	}
+	for _, piece := range strings.FieldsFunc(symptom, func(r rune) bool {
+		return unicode.IsPunct(r) || unicode.IsSymbol(r) || unicode.IsSpace(r) || !unicode.IsPrint(r)
+	}) {
+		add(piece)
+	}
+	if len(out) == 0 {
+		add(clipRunes(strings.TrimSpace(symptom), 15))
+	}
+	if len(out) > 10 {
+		out = out[:10]
+	}
+	return out
 }
 
 func addRecurringSection(body string, aliases []string) string {

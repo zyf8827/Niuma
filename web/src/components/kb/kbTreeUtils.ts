@@ -78,6 +78,72 @@ export function normalizeDocPath(input: string): string {
   return path;
 }
 
+const ENTRY_SKELETON = '**摘要**：\n\n## 现场现象的说法\n- 状态：\n- 影响：\n- 原因：\n- 处置：\n- 证据：\n';
+
+/** Body skeletons per entry type, in the heading order the knowledge base spec fixes. */
+const BODY_SKELETONS: Record<string, string> = {
+  faq: '在这里用一两句话写出结论。\n\n## 适用条件\n\n## 操作步骤\n\n## 不要做\n\n## 何时转人工\n\n## 依据\n',
+  runbook: '在这里用一两句话说明这个流程解决什么问题。\n\n## 适用场景\n\n## 判断\n\n## 步骤\n\n## 取证\n\n## 反馈\n\n## 不要做\n',
+  known_issue: ENTRY_SKELETON,
+  environment: ENTRY_SKELETON,
+  module: '在这里用一两句话概述这个主题。\n\n## 子主题\n',
+  glossary: '在这里说明这张表怎么用。\n\n| 说法 | 指的是 | 去查 |\n| --- | --- | --- |\n',
+};
+
+/** Quote a string the way YAML needs it; anything that could be read as another type or break the line is quoted. */
+function yamlScalar(value: string): string {
+  if (
+    value === '' ||
+    value !== value.trim() ||
+    /^(?:true|false|null|yes|no|~)$/i.test(value) ||
+    /^-?\d+(?:\.\d+)?$/.test(value) ||
+    /[:#\n\r&*!|>%@`"'\\[\]{},?]/.test(value)
+  ) {
+    return JSON.stringify(value);
+  }
+  return value;
+}
+
+function today(): string {
+  const date = new Date();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${date.getFullYear()}-${month}-${day}`;
+}
+
+/**
+ * Starting content of a new entry: the frontmatter in the field order the
+ * knowledge base spec fixes, then the body skeleton of the entry's type.
+ * The list fields are left empty for the author to fill in.
+ */
+export function buildInitialMarkdown(input: {
+  projectKey: string;
+  path: string;
+  title: string;
+  type: string;
+  author: string;
+}): string {
+  const base = input.path.slice(input.path.lastIndexOf('/') + 1).replace(/\.md$/i, '');
+  const slug = base.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+  const id = `kb_${input.projectKey.toLowerCase()}_${input.type}_${slug || Date.now().toString(36)}`;
+  const author = input.author ? `human:${input.author}` : '';
+  return `---
+id: ${id}
+type: ${input.type}
+title: ${yamlScalar(input.title)}
+tags: []
+symptoms: []
+modules: []
+status: active
+confidence: high
+sources: []
+author: ${/^[A-Za-z0-9_.@-]+$/.test(input.author) ? author : yamlScalar(author)}
+updated_at: ${today()}
+---
+
+${BODY_SKELETONS[input.type] ?? BODY_SKELETONS.faq}`;
+}
+
 function matchesKeyword(doc: KBTreeDoc, tokens: string[]): boolean {
   if (tokens.length === 0) return true;
   const haystack = `${doc.path}\n${doc.meta.title}\n${doc.meta.type}\n${kbTypeLabel(doc.meta.type)}`.toLowerCase();

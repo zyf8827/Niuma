@@ -3,6 +3,7 @@ package kbmigrator
 import (
 	"archive/zip"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -11,8 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"niuma/internal/agents/kbspec"
 	"niuma/internal/domain"
 	"niuma/internal/harness/llm"
+	"niuma/internal/harness/tool"
 	"niuma/internal/knowledge/builtin"
 	"niuma/internal/store"
 )
@@ -259,6 +262,155 @@ func TestMigrator_MultiStepMigrationAndMerge(t *testing.T) {
 	}
 	if !sawStripNote {
 		t.Fatalf("expected write_kb_doc to tell the model the provenance section was stripped")
+	}
+}
+
+func TestMigrator_SystemPromptsEmbedKBSpec(t *testing.T) {
+	prj := &domain.Project{Key: "ERP", Name: "ERP 核心系统", ProfileMD: "负责订单、库存与财务结算。"}
+
+	for name, prompt := range map[string]string{
+		"buildSystemPrompt":          buildSystemPrompt(prj),
+		"buildWorkspaceSystemPrompt": buildWorkspaceSystemPrompt(prj),
+	} {
+		if !strings.Contains(prompt, kbspec.Prompt) {
+			t.Fatalf("%s must carry the knowledge base spec, got %q", name, prompt)
+		}
+		if !strings.Contains(prompt, "通过 write_kb_doc 落实规范") {
+			t.Fatalf("%s must map the spec onto write_kb_doc, got %q", name, prompt)
+		}
+		if strings.Contains(prompt, "降低 confidence（medium 或 low）") || !strings.Contains(prompt, "不要试图降低 confidence") {
+			t.Fatalf("%s must keep confidence high for unverified content, got %q", name, prompt)
+		}
+		if !strings.Contains(prompt, prj.ProfileMD) {
+			t.Fatalf("%s must still append the project profile, got %q", name, prompt)
+		}
+	}
+}
+
+// runWriteKBDoc calls the write tool directly and returns its result.
+func runWriteKBDoc(t *testing.T, kb *builtin.Service, args string) tool.Result {
+	t.Helper()
+	res, err := (&writeKBDocTool{kb: kb, state: &migrationState{projectKey: "ERP", jobID: "job1"}}).Run(
+		context.Background(), json.RawMessage(args), nil)
+	if err != nil {
+		t.Fatalf("write_kb_doc failed: %v", err)
+	}
+	return res
+}
+
+// headLines returns the frontmatter lines of raw, without the --- fences.
+func headLines(t *testing.T, raw string) []string {
+	t.Helper()
+	trimmed := strings.TrimLeft(raw, "\ufeff")
+	if !strings.HasPrefix(trimmed, "---\n") {
+		t.Fatalf("expected the document to start with frontmatter, got %q", raw)
+	}
+	end := strings.Index(trimmed[4:], "\n---\n")
+	if end == -1 {
+		t.Fatalf("expected a closed frontmatter block, got %q", raw)
+	}
+	return strings.Split(strings.TrimSuffix(trimmed[4:4+end], "\n"), "\n")
+}
+
+func TestWriteKBDoc_RendersHeadInSpecOrder(t *testing.T) {
+	kb := builtin.NewService(t.TempDir())
+
+	res := runWriteKBDoc(t, kb, `{"path":"faq/order-export-timeout.md","type":"faq","title":"订单导出超时","tags":["订单","导出"],"modules":["order"],"symptoms":["导出超时","导出报错"],"source_files":["confluence/order-export.html"],"body_md":"超过 5 万行请改用异步导出。","reason":"新条目"}`)
+	if res.IsError {
+		t.Fatalf("write_kb_doc returned an error: %s", res.Output)
+	}
+	raw, meta, err := kb.Read("ERP", "faq/order-export-timeout.md")
+	if err != nil {
+		t.Fatalf("read written doc: %v", err)
+	}
+	if meta.Confidence != "high" {
+		t.Fatalf("expected confidence high when the model omits it, got %q", meta.Confidence)
+	}
+	want := []string{
+		"id: kb_", "type: faq", "title: 订单导出超时", "tags: [订单, 导出]",
+		"symptoms: [导出超时, 导出报错]", "modules: [order]", "status: active", "confidence: high",
+		"sources: ['import:job1:confluence/order-export.html']", "author: kb_migrator",
+		`updated_at: "` + time.Now().UTC().Format("2006-01-02") + `"`,
+	}
+	got := headLines(t, raw)
+	if len(got) != len(want) || !strings.HasPrefix(got[0], want[0]) {
+		t.Fatalf("unexpected head, got:\n%s", strings.Join(got, "\n"))
+	}
+	for i := 1; i < len(want); i++ {
+		if got[i] != want[i] {
+			t.Fatalf("expected head line %d to be %q, got:\n%s", i, want[i], strings.Join(got, "\n"))
+		}
+	}
+}
+
+func TestWriteKBDoc_KeepsConfidenceHigh(t *testing.T) {
+	kb := builtin.NewService(t.TempDir())
+
+	res := runWriteKBDoc(t, kb, `{"path":"faq/order-export-timeout.md","type":"faq","title":"订单导出超时","confidence":"low","body_md":"超过 5 万行请改用异步导出。","reason":"新条目"}`)
+	if res.IsError {
+		t.Fatalf("write_kb_doc returned an error: %s", res.Output)
+	}
+	if !strings.Contains(res.Output, "confidence 已写为 high") {
+		t.Fatalf("expected the model to be told its lower confidence was not written, got %s", res.Output)
+	}
+	raw, _, err := kb.Read("ERP", "faq/order-export-timeout.md")
+	if err != nil {
+		t.Fatalf("read written doc: %v", err)
+	}
+	if !strings.Contains(raw, "confidence: high\n") || strings.Contains(raw, "confidence: low") {
+		t.Fatalf("expected confidence high whatever the model passed, got:\n%s", raw)
+	}
+}
+
+func TestWriteKBDoc_RendersFixState(t *testing.T) {
+	kb := builtin.NewService(t.TempDir())
+
+	res := runWriteKBDoc(t, kb, `{"path":"known-issues/fixed-export-timeout.md","type":"known_issue","title":"导出超时已修复","tags":["导出"],"fix_state":"fixed","body_md":"## 导出大批量订单超时\n- 状态：已修复，首个版本 2.5.0\n- 处置：升级到 2.5.0 或更新即可。\n","reason":"新条目"}`)
+	if res.IsError {
+		t.Fatalf("write_kb_doc returned an error: %s", res.Output)
+	}
+	raw, _, err := kb.Read("ERP", "known-issues/fixed-export-timeout.md")
+	if err != nil {
+		t.Fatalf("read written doc: %v", err)
+	}
+	got := headLines(t, raw)
+	joined := strings.Join(got, "\n")
+	if !strings.Contains(joined, "confidence: high\nfix_state: fixed\nsources: ['import:job1']\nauthor: kb_migrator") {
+		t.Fatalf("expected fix_state between confidence and author, got:\n%s", joined)
+	}
+}
+
+func TestWriteKBDoc_RejectsFixStateOutsideKnownIssue(t *testing.T) {
+	kb := builtin.NewService(t.TempDir())
+
+	res := runWriteKBDoc(t, kb, `{"path":"faq/order-export-timeout.md","type":"faq","title":"订单导出超时","fix_state":"fixed","body_md":"超过 5 万行请改用异步导出。","reason":"新条目"}`)
+	if !res.IsError {
+		t.Fatalf("expected fix_state on a faq to be rejected, got %s", res.Output)
+	}
+	if _, _, err := kb.Read("ERP", "faq/order-export-timeout.md"); !errors.Is(err, builtin.ErrNotFound) {
+		t.Fatalf("expected no document after the rejected write, got err=%v", err)
+	}
+}
+
+func TestWriteKBDoc_UpdateKeepsExtensionFields(t *testing.T) {
+	kb := builtin.NewService(t.TempDir())
+	existing := "---\nid: kb_existing\ntype: known_issue\ntitle: 录音开录失败后卡住\ntags: [录音]\nstatus: active\nconfidence: high\nfix_state: fixed\nfirst_fixed_in: \"2.4.1\"\naffects: \"2.4.0 及之前\"\nowner: 客户端\nverified_at: \"2026-12-05\"\nsources: []\nauthor: human:admin\nupdated_at: \"2026-12-06\"\n---\n## 开录失败后卡住\n- 状态：已修复，首个版本 2.4.1\n- 处置：升级到 2.4.1 或更新即可。\n"
+	if _, err := kb.Write("ERP", "known-issues/fixed-recording-start.md", existing, "seed", "init"); err != nil {
+		t.Fatalf("seed kb: %v", err)
+	}
+
+	res := runWriteKBDoc(t, kb, `{"path":"known-issues/fixed-recording-start.md","type":"known_issue","title":"录音开录失败后卡住（2.4.1 起修复）","tags":["录音","开录"],"fix_state":"fixed","body_md":"## 开录失败后卡住\n- 状态：已修复，首个版本 2.4.1\n- 处置：升级到 2.4.1 或更新即可。\n\n## 录完再建笔录不弹录音确认\n- 状态：已修复，首个版本 2.4.1\n- 处置：升级到 2.4.1 或更新即可。\n","reason":"合并新条目"}`)
+	if res.IsError {
+		t.Fatalf("write_kb_doc returned an error: %s", res.Output)
+	}
+	raw, _, err := kb.Read("ERP", "known-issues/fixed-recording-start.md")
+	if err != nil {
+		t.Fatalf("read merged doc: %v", err)
+	}
+	got := strings.Join(headLines(t, raw), "\n")
+	want := "confidence: high\nfix_state: fixed\nfirst_fixed_in: \"2.4.1\"\naffects: \"2.4.0 及之前\"\nowner: 客户端\nverified_at: \"2026-12-05\"\nsources: ['import:job1']\nauthor: kb_migrator"
+	if !strings.Contains(got, want) {
+		t.Fatalf("expected the extension fields kept between fix_state and author, got:\n%s", got)
 	}
 }
 
