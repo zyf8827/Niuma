@@ -32,3 +32,6 @@ web/.vite/
 .aws/
 .codex/
 .agents/
+
+# Promo video workspace
+/promo-video/
