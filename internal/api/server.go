@@ -827,6 +827,15 @@ func (s *Server) handleCreateTicket(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "无法分配工单编号")
 		return
 	}
+	reporterName := strings.TrimSpace(body.ReporterName)
+	if reporterName == "" {
+		if u := auth.CurrentUser(r.Context()); u != nil {
+			reporterName = strings.TrimSpace(u.DisplayName)
+			if reporterName == "" {
+				reporterName = strings.TrimSpace(u.Username)
+			}
+		}
+	}
 	now := time.Now().UTC()
 	snapshots := s.snapshotProjectRepos(r.Context(), p)
 	tk := &domain.Ticket{
@@ -841,7 +850,7 @@ func (s *Server) handleCreateTicket(w http.ResponseWriter, r *http.Request) {
 		Priority:       body.Priority,
 		Category:       "unknown",
 		IssueKind:      domain.IssueKindNone,
-		ReporterName:   body.ReporterName,
+		ReporterName:   reporterName,
 		SourceChannel:  "web",
 		RepoSnapshots:  snapshots,
 		LastActivityAt: now,
@@ -866,7 +875,7 @@ func (s *Server) handleCreateTicket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.notifyProjectTicket(p, tk, notify.KindTicketCreated)
+	s.notifyProjectTicket(p, tk, notify.KindTicketCreated, "")
 	s.publishFlow(tk.ProjectID, "web", tk.ID)
 	writeJSON(w, http.StatusCreated, s.presentTicket(r.Context(), tk))
 }

@@ -79,11 +79,12 @@ Web 建单、重开、交回 AI 和补充材料会将工单变化及相应的时
 | `request_tech_assist` | 改工单 | 是 | 迁往 `waiting_tech_assist`，把问题写进 `tech_assist_prompt`，写 `tech_assist_requested` 事件 |
 | `submit_conclusion` | 改工单 | 是 | 提交标准化问题现象、提问人答复、排查结论、待确认项和可核对证据，并通过证据守卫；`issue_kind` 为 `bug` / `enhancement` 迁往 `confirmed_issue`，否则迁往 `answered`；写 `conclusion_set` 事件 |
 | `request_escalation` | 改工单 | 是 | 迁往 `escalated`（随即锁定人工模式），写 `agent_report` 事件 |
+| `dismiss_unrelated_supplement` | 改工单 | 条件让出 | 核验后确认新增补充材料发错工单或与本单完全无关时，写 `supplement_dismissed` 事件（公开页与后续历史隐藏该补充）；若记录了 `prev_status`（如 `waiting_info`、`answered`、`confirmed_issue`）则无副作用恢复原状态并回滚会话检查点，否则继续原排查 |
 
 注意：
 
 - 工单 Agent 仅返回普通文本时，Harness 提醒它用工具提交结论或明确后续动作。再次仅返回文本时记录未提交结论，工单保留待排查状态。
-- 四个终结工具都只改状态与时间线，**不调用通知服务**，也不会让调度 Agent 发言。
+- 终结工具都只改状态与时间线，**不调用通知服务**，也不会让调度 Agent 发言；`dismiss_unrelated_supplement` 恢复原状态时同样不重复发送追问或结论消息，保留原计时起点。
 - 终结工具直接调 `ticket.Transition`，状态机不允许的迁移会以工具错误的形式返回给模型（例如工单还在 `waiting_info` 时直接 `submit_conclusion`）。
 - `submit_conclusion` 已暴露 `category`、`verified_facts`、`affected_scope`、`solution_tech` 等结构化字段，仅在模型显式传入非空 `category` 时更新工单分类。
 - `profileName`（已解析的模型档位）与证据校验钩子由调用方负责传入；Web 工单 worker 从系统解析档位，并核对结论证据的引用来源及原文（`media` 证据若存在工作区受控识别原文，还会校对摘录内容）。
@@ -106,9 +107,12 @@ Web 建单、重开、交回 AI 和补充材料会将工单变化及相应的时
 
 项目专属调度规则在「角色记忆 → 调度 Agent」的人工置顶规则（Pinned）中维护。
 
-工具包括 `create_ticket`、`append_to_ticket`、`query_ticket`、`escalate_ticket`、`close_ticket`、`ignore_message` 和 `reply_duty`。每轮执行第一个有效处置动作。系统生成回执和进度，职责说明由独立的受限对话请求生成。调度主循环的自由文本只留在运行记录。没有有效动作时，先在本轮要求模型改用工具，仍未完成则走入站队列的重试。未配置调度模型档位或供应商凭证时，消息保留待处理，配置补齐后重试。
+工具包括 `create_ticket`、`append_to_ticket`、`query_ticket`、`escalate_ticket`、`close_ticket`、`ignore_message`、`reply_duty`、`clarify_pending_material`、`discard_pending_material` 和 `reassign_ticket_messages`。每轮执行第一个有效处置动作。系统生成回执和进度，职责说明由独立的受限对话请求生成。调度主循环的自由文本只留在运行记录。没有有效动作时，先在本轮要求模型改用工具，仍未完成则走入站队列的重试。未配置调度模型档位或供应商凭证时，消息保留待处理，配置补齐后重试。
 
-- 建单与显式补单的确认消息和工单变更同事务写入，发送确认后记录回执。人工模式的补充保持静默。群聊无 @ 的精确引用可静默补充到原工单。补充材料进入等待补充的工单后，工单恢复为排查中。
+- 单聊或主动 `@` 触发下的纯附件消息（无文本、无引用）入队时采用 12 秒滑动防抖窗口；同发送人后续连发附件会刷新窗口，后续文字消息到达则立即唤醒并将前序纯附件合并为 `context_only` 上下文，由同一轮调度一并处理。关联打分对纯附件不硬锁 `LinkedTicketID`，对显式「新工单 / 新问题」诉求优先退回 `unattributed` 走建单。
+- 防抖后仍为纯附件且无法高置信归并时，调度调用 `clarify_pending_material` 将材料记为 `pending_clarification`（不写入任何工单）并简短反问用户确认归属或现象；用户随后确认补充/建单时通过 `context_message_ids` 一并消费暂挂材料，说明发错时调用 `discard_pending_material` 清理。
+- 事后澄清误归并时，调度可调用 `reassign_ticket_messages`（或在 `create_ticket` 时传入 `reclaim_from_ticket_id`）将消息与已下载附件从原工单撤回或迁往目标工单；原工单仍处于 AI 排查且无后续新进展时，自动安全恢复 `prev_status`、递增版本号中止在跑排查并恢复预备份会话。
+- 建单与显式补单的确认消息和工单变更同事务写入，发送确认后记录回执。人工模式的补充保持静默。群聊无 @ 的精确引用可静默补充到原工单。补充材料进入等待补充的工单后，工单恢复为排查中（`im_message` 记录 `prev_status`）。
 - 建单时一并归入的会话消息（触发消息与上下文消息）按实际发送时间写入时间线，按对话先后排在受理之前；建单之后归入的补充仍按入单时间记录，因为工单 Agent 按时间线位置读取新增材料。公开工单页把受理当秒及更早的用户材料视为提问本身，不显示为「已收到补充」。
 - IM 工单的等待补充及已答复自动关单按当前追问或结论的确认发送时间计时。平台拒发或发送结果未知时工单保留，详情页显示投递异常。
 
@@ -156,7 +160,7 @@ DWS 拉取的消息先进入同项目、同 Bot、同群的上下文。关联任
 | S7 认领人 | 发送人是技术人员、候选处于 `human_handling` 且是其认领人 | +0.60 |
 | N1 多候选惩罚 | 发送人近期同时活跃于多个候选 | −0.20 |
 
-决策：最高分低于 0.40 判 `unattributed`；不低于项目的 `correlation.auto_attach_min_score`（默认 0.80）且领先第二名 0.20 以上判 `attach`；其余判 `llm_judge`（留给后续的 LLM 裁决，这部分未实现）。设计里的 S5 文件邻近与 S6 语义相似没有实现。
+决策：最高分低于 0.40 判 `unattributed`；不低于项目的 `correlation.auto_attach_min_score`（默认 0.80）且领先第二名 0.20 以上判 `attach`（纯附件无文本无引用时降级为 `llm_judge`，显式新工单诉求无工单号与引用时直接判 `unattributed`）；其余判 `llm_judge`（交给调度 Agent 结合看板与回溯窗口裁决）。设计里的 S5 文件邻近与 S6 语义相似没有实现。
 
 ## 6. 通知服务（`notify/service.go`）
 

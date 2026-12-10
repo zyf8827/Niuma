@@ -103,3 +103,23 @@ func TestProjectMilestones_WebQuestionIsNotASupplement(t *testing.T) {
 		t.Fatalf("milestones = %+v", items)
 	}
 }
+
+func TestProjectMilestones_HidesDismissedAndRetractedSupplements(t *testing.T) {
+	accept := time.Date(2026, 12, 10, 11, 0, 0, 0, time.UTC)
+	events := []*domain.TicketEvent{
+		{ID: "tevt_1", Type: "status_changed", Payload: []byte(`{"to":"investigating","reason":"im_dispatcher_created"}`), CreatedAt: accept},
+		{ID: "tevt_2", Type: "im_message", Payload: []byte(`{"text":"无关日志"}`), CreatedAt: accept.Add(time.Minute)},
+		{ID: "tevt_3", Type: "supplement_dismissed", Payload: []byte(`{"event_ids":["tevt_2"],"reason":"unrelated"}`), CreatedAt: accept.Add(2 * time.Minute)},
+		{ID: "tevt_4", Type: "im_message", Payload: []byte(`{"text":"发错工单的截图"}`), CreatedAt: accept.Add(3 * time.Minute)},
+		{ID: "tevt_5", Type: "material_reassigned", Payload: []byte(`{"event_ids":["tevt_4"],"to_ticket_id":"tkt_other","reason":"user clarified"}`), CreatedAt: accept.Add(4 * time.Minute)},
+		{ID: "tevt_6", Type: "im_message", Payload: []byte(`{"text":"有效的补充说明"}`), CreatedAt: accept.Add(5 * time.Minute)},
+	}
+	ignored := IgnoredSupplementEventIDs(events)
+	if !ignored["tevt_2"] || !ignored["tevt_4"] || ignored["tevt_6"] {
+		t.Fatalf("unexpected ignored set: %+v", ignored)
+	}
+	items := ProjectMilestones(events)
+	if len(items) != 2 || items[0].ID != "tevt_1" || items[1].ID != "tevt_6" {
+		t.Fatalf("expected only acceptance and valid supplement, got %+v", items)
+	}
+}

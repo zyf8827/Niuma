@@ -44,6 +44,18 @@ func TestCorrelator_Rules(t *testing.T) {
 	if d.Action != "unattributed" {
 		t.Fatalf("expected unattributed, got %+v", d)
 	}
+
+	// Explicit new ticket intent overrides S3+S4 heuristics unless a ticket number or reply-to is present
+	d = Evaluate(MessageInput{SenderID: "u1", Text: "新工单：石家庄客户的2台电脑屏幕不亮", SentAt: now}, []Candidate{c1, c2}, Config{})
+	if d.Action != "unattributed" {
+		t.Fatalf("expected unattributed for explicit new ticket intent, got %+v", d)
+	}
+
+	// Bare attachment without text or reply-to must downgrade from attach to llm_judge
+	d = Evaluate(MessageInput{SenderID: "u1", Text: "", SentAt: now, IsAttachment: true}, []Candidate{c1, c2}, Config{})
+	if d.Action != "llm_judge" {
+		t.Fatalf("expected llm_judge for bare attachment, got %+v", d)
+	}
 }
 
 func ptrTime(t time.Time) *time.Time { return &t }

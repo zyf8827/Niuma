@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -259,9 +261,12 @@ func (s *Server) attachIMMessageToTicket(ctx context.Context, ticketID string, m
 	}
 	keepAssist := tk.Status == domain.TicketStatusWaitingTechAssist
 	if !keepAssist && tk.Status == domain.TicketStatusWaitingInfo {
+		material["prev_status"] = string(tk.Status)
 		if err := ticket.Transition(tk, domain.TicketStatusInvestigating, now); err != nil {
 			return "", err
 		}
+		ev = newTicketEvent(tk.ID, "im_message", "im:"+msg.SenderID, material)
+		ev.SourceKey = msg.TicketSourceKey()
 	} else if !keepAssist {
 		tk.LastActivityAt = now
 		tk.UpdatedAt = now
@@ -301,6 +306,7 @@ func (s *Server) downloadDingTalkAttachmentsForTicket(ctx context.Context, _ *do
 	var dwsCli *dingtalk.DwsClient
 	recordDownload := func(msg channel.InboundMessage, att channel.InboundAttachment, name string) {
 		s.logger.Info("downloaded dingtalk attachment", "ticket_id", ticketID, "file", name)
+		recordTicketMessageAttachmentFile(dataDir, ticketID, msg.PlatformMsgID, name)
 		if initial && msg.SenderID == msgs[0].SenderID && att.Kind == "picture" {
 			if err := saveTicketSymptomImage(dataDir, ticketID, name); err != nil {
 				s.logger.Warn("save ticket symptom image failed", "ticket_id", ticketID, "error", err)
@@ -348,6 +354,128 @@ func (s *Server) downloadDingTalkAttachmentsForTicket(ctx context.Context, _ *do
 				}
 			}
 		}
+	}
+}
+
+func msgFilesManifestPath(dataDir, ticketID string) string {
+	return filepath.Join(dataDir, "attachments", ticketID, ".msg_files.json")
+}
+
+func loadMsgFilesManifest(path string) map[string][]string {
+	out := map[string][]string{}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return out
+	}
+	_ = json.Unmarshal(raw, &out)
+	return out
+}
+
+func saveMsgFilesManifest(path string, m map[string][]string) {
+	_ = os.MkdirAll(filepath.Dir(path), 0o755)
+	raw, err := json.Marshal(m)
+	if err != nil {
+		return
+	}
+	_ = os.WriteFile(path, raw, 0o600)
+}
+
+func recordTicketMessageAttachmentFile(dataDir, ticketID, platformMsgID, fileName string) {
+	if !validSinglePathName(ticketID) || strings.TrimSpace(platformMsgID) == "" || strings.TrimSpace(fileName) == "" {
+		return
+	}
+	path := msgFilesManifestPath(dataDir, ticketID)
+	manifest := loadMsgFilesManifest(path)
+	if !slices.Contains(manifest[platformMsgID], fileName) {
+		manifest[platformMsgID] = append(manifest[platformMsgID], fileName)
+		saveMsgFilesManifest(path, manifest)
+	}
+}
+
+func reassignTicketAttachments(dataDir, fromTicketID, toTicketID string, platformMsgIDs []string) {
+	if strings.TrimSpace(dataDir) == "" || !validSinglePathName(fromTicketID) || len(platformMsgIDs) == 0 {
+		return
+	}
+	if toTicketID != "" && !validSinglePathName(toTicketID) {
+		return
+	}
+	fromManifestPath := msgFilesManifestPath(dataDir, fromTicketID)
+	fromManifest := loadMsgFilesManifest(fromManifestPath)
+	if len(fromManifest) == 0 {
+		return
+	}
+	fromDir := filepath.Join(dataDir, "attachments", fromTicketID, "tech_assist")
+	var destDir string
+	var toManifestPath string
+	var toManifest map[string][]string
+	if toTicketID != "" {
+		destDir = filepath.Join(dataDir, "attachments", toTicketID, "tech_assist")
+		toManifestPath = msgFilesManifestPath(dataDir, toTicketID)
+		toManifest = loadMsgFilesManifest(toManifestPath)
+	} else {
+		destDir = filepath.Join(dataDir, "attachments", fromTicketID, ".retracted")
+	}
+
+	changed := false
+	for _, msgID := range platformMsgIDs {
+		names := fromManifest[msgID]
+		if len(names) == 0 {
+			continue
+		}
+		delete(fromManifest, msgID)
+		changed = true
+		_ = os.MkdirAll(destDir, 0o755)
+		for _, name := range names {
+			if !validSinglePathName(name) {
+				continue
+			}
+			src := filepath.Join(fromDir, name)
+			if _, err := os.Stat(src); err != nil {
+				continue
+			}
+			dstName := name
+			dst := filepath.Join(destDir, dstName)
+			if _, err := os.Stat(dst); err == nil {
+				dstName = msgID + "_" + name
+				dst = filepath.Join(destDir, dstName)
+			}
+			if err := os.Rename(src, dst); err == nil && toTicketID != "" {
+				if !slices.Contains(toManifest[msgID], dstName) {
+					toManifest[msgID] = append(toManifest[msgID], dstName)
+				}
+			}
+		}
+	}
+	if changed {
+		saveMsgFilesManifest(fromManifestPath, fromManifest)
+		if toTicketID != "" {
+			saveMsgFilesManifest(toManifestPath, toManifest)
+		}
+	}
+}
+
+func (s *Server) reassignTicketAttachmentsAndSession(ctx context.Context, fromTicketID, toTicketID string, platformMsgIDs []string, rolledBack bool) {
+	s.cfgMu.RLock()
+	dataDir := s.cfg.Storage.DataDir
+	s.cfgMu.RUnlock()
+	if strings.TrimSpace(dataDir) == "" {
+		return
+	}
+	reassignTicketAttachments(dataDir, fromTicketID, toTicketID, platformMsgIDs)
+	if !rolledBack || !validSinglePathName(fromTicketID) {
+		return
+	}
+	sessionPath := filepath.Join(dataDir, "agent_sessions", fromTicketID+".json")
+	backupPath := sessionPath + ".pre_supplement"
+	backup, err := loadTicketAgentSession(backupPath)
+	if err != nil || len(backup.Messages) == 0 {
+		return
+	}
+	if events, evErr := s.store.ListTicketEvents(ctx, fromTicketID); evErr == nil && len(events) > 0 {
+		backup.LastEventID = events[len(events)-1].ID
+	}
+	if err := saveTicketAgentSession(sessionPath, backup); err == nil {
+		_ = os.Remove(backupPath)
 	}
 }
 

@@ -17,11 +17,13 @@ import (
 	"niuma/internal/harness/llm"
 	"niuma/internal/notify"
 	"niuma/internal/store"
+	"niuma/internal/ticket"
 )
 
 var (
 	errDispatcherModelUnconfigured = errors.New("dispatcher model not configured")
 	errIMContextOnly               = errors.New("IM message retained as context")
+	errIMPendingClarification      = errors.New("IM message awaiting clarification")
 )
 
 func (s *Server) processIMMessage(ctx context.Context, msg channel.InboundMessage) error {
@@ -105,7 +107,8 @@ func (s *Server) processIMMessage(ctx context.Context, msg channel.InboundMessag
 	default:
 		decision = conversation.Evaluate(conversation.MessageInput{
 			PlatformMsgID: msg.PlatformMsgID, SenderID: msg.SenderID, Text: msg.Text,
-			ReplyToMsgID: msg.ReplyToMsgID, SentAt: msg.SentAt, IsAttachment: len(msg.Attachments) > 0,
+			ReplyToMsgID: msg.ReplyToMsgID, SentAt: msg.SentAt,
+			IsAttachment: len(msg.Attachments) > 0 || (msg.Kind != "" && msg.Kind != "text"),
 		}, candidates, conversation.Config{
 			AffinityWindow: time.Duration(prj.AgentConfig.Correlation.AffinityWindowMinutes) * time.Minute,
 			AnswerWindow:   time.Duration(prj.AgentConfig.Correlation.AnswerWindowMinutes) * time.Minute,
@@ -117,7 +120,10 @@ func (s *Server) processIMMessage(ctx context.Context, msg channel.InboundMessag
 	if ref.Platform == domain.IMDingTalk {
 		attachments = s.downloadDingTalkAttachmentsForTicket
 	}
-	_, _, err = s.runChannelDispatcher(ctx, prj, msg, reason, tickets, window, decision, false, sender, attachments)
+	action, _, err := s.runChannelDispatcher(ctx, prj, msg, reason, tickets, window, decision, false, sender, attachments)
+	if err == nil && sender.err == nil && action == "clarify" {
+		return errIMPendingClarification
+	}
 	return errors.Join(err, sender.err)
 }
 
@@ -155,7 +161,11 @@ func (s *Server) buildConversationCandidates(ctx context.Context, ref channel.Co
 				cand.ParticipantIDs[p.ID] = true
 			}
 		}
+		ignored := ticket.IgnoredSupplementEventIDs(events)
 		for _, ev := range events {
+			if ev == nil || ignored[ev.ID] {
+				continue
+			}
 			switch ev.Type {
 			case "im_message":
 				var p struct {
@@ -222,7 +232,7 @@ func (s *Server) runChannelDispatcher(ctx context.Context, prj *domain.Project, 
 	orch.OnSnapshotRepos = s.snapshotProjectRepos
 	orch.OnTicketClosed = func(ticketID string) { s.triggerCurateClosedTicket(ticketID, "dispatcher") }
 	orch.OnTicketCreated = func(prj *domain.Project, tk *domain.Ticket) {
-		s.notifyProjectTicket(prj, tk, notify.KindTicketCreated)
+		s.notifyProjectTicket(prj, tk, notify.KindTicketCreated, "")
 	}
 	orch.OnTicketEscalated = func(cbCtx context.Context, cbPrj *domain.Project, cbTk *domain.Ticket, reason string) {
 		s.NotifyTicket(cbCtx, cbPrj, cbTk, notify.KindEscalation, "initial", reason)
@@ -240,16 +250,48 @@ func (s *Server) runChannelDispatcher(ctx context.Context, prj *domain.Project, 
 	if dutyProfile == "" {
 		dutyProfile = resolved.ProfileName
 	}
+	ref := merged.ConversationRef()
+	var pendingMaterials []channel.InboundMessage
+	if rawPending, pErr := s.store.ListIMPendingClarification(ctx, ref.Key(), time.Now().UTC().Add(-60*time.Minute)); pErr == nil {
+		for _, raw := range rawPending {
+			var pm channel.InboundMessage
+			if json.Unmarshal(raw, &pm) == nil && pm.PlatformMsgID != "" && pm.PlatformMsgID != merged.PlatformMsgID {
+				pendingMaterials = append(pendingMaterials, pm)
+			}
+		}
+	}
+	ticketHints := make(map[string]dispatcher.TicketHint)
+	for _, tk := range openTickets {
+		if tk == nil || tk.Status != domain.TicketStatusWaitingInfo {
+			continue
+		}
+		if events, evErr := s.store.ListTicketEvents(ctx, tk.ID); evErr == nil {
+			if qs := waitingInfoQuestions(domain.IMStatusEvent(tk.Status, events)); len(qs) > 0 {
+				ticketHints[tk.ID] = dispatcher.TicketHint{WaitingQuestions: qs}
+			}
+		}
+	}
 	var action, affectedID string
 	s.publishFlow(prj.ID, imFlowNode(merged.AccountID, merged.Channel), "dispatcher")
 	_, _, runErr := orch.RunOnce(ctx, prj, merged.ConvPlatformID, resolved.ProfileName, triggerReason,
 		openTickets, windowCopy, merged, dispatcher.RunOptions{
-			MaxContext:      resolved.Profile.MaxContext,
-			Compaction:      s.harnessCompaction(resolved.Profile.MaxContext),
-			Publish:         s.sse.Publish,
-			SilentFollowUp:  silentFollowUp,
-			LinkedTicketID:  linkedTicketID,
-			DutyChatProfile: dutyProfile,
+			MaxContext:       resolved.Profile.MaxContext,
+			Compaction:       s.harnessCompaction(resolved.Profile.MaxContext),
+			Publish:          s.sse.Publish,
+			SilentFollowUp:   silentFollowUp,
+			LinkedTicketID:   linkedTicketID,
+			DutyChatProfile:  dutyProfile,
+			PendingMaterials: pendingMaterials,
+			TicketHints:      ticketHints,
+			OnMarkPending: func(cbCtx context.Context, msgIDs []string) {
+				_ = s.store.MarkIMPendingClarification(cbCtx, ref.Key(), msgIDs)
+			},
+			OnClearPending: func(cbCtx context.Context, msgIDs []string) {
+				_ = s.store.ClearIMPendingClarification(cbCtx, ref.Key(), msgIDs)
+			},
+			OnReassignAttachments: func(cbCtx context.Context, fromTicketID, toTicketID string, platformMsgIDs []string, rolledBack bool) {
+				s.reassignTicketAttachmentsAndSession(cbCtx, fromTicketID, toTicketID, platformMsgIDs, rolledBack)
+			},
 			OnAction: func(a, id string) {
 				if a == "replied" && action != "" {
 					return

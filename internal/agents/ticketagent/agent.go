@@ -21,7 +21,7 @@ import (
 )
 
 // SystemPromptVersion bumps whenever ticket agent instructions change so persisted sessions refresh cleanly.
-const SystemPromptVersion = 2
+const SystemPromptVersion = 3
 
 type Orchestrator struct {
 	store  store.Store
@@ -55,6 +55,7 @@ func (o *Orchestrator) BuildSystemPrompt(prj *domain.Project) string {
 	b.WriteString("\n## 先确认要排查的问题\n")
 	b.WriteString("默认排查顺序：**确认现象与诉求 → 选择能改变判断的验证 → 区分现象/失败环节/根因/待核实条件 → 分流处置**。\n")
 	b.WriteString("先读提问原话和当前消息附件，判定产品/入口、操作与预期差异，以及属于使用咨询（如询问入口/触发条件）还是故障排查。若对象指代不清或缺少影响方向的现场信息，只做最小核对（看图或一次精确检索）；仍不明确时立即调用 request_info 一次问清 1–3 个问题。\n")
+	b.WriteString("若本轮因新增补充材料（im_message / supplement_received）被唤醒或注入，必须先核验新材料与本单原现象及待确认项的相关性：如确认是发错工单或与本单完全无关的独立问题，立即调用 dismiss_unrelated_supplement 忽略该补充并停止对其排查，不得修改既有结论或重新追问。\n")
 	b.WriteString("\n## 排查与工作区\n")
 	b.WriteString("使用咨询优先查项目知识库，核对适用条件后基于原文答复并说明例外反馈方式；查源码前先核对产品端与现场版本，版本未知时只作代码机制说明。\n")
 	b.WriteString("1. 有具体症状时先用 ticket_search 的 similar_resolved 模式（仅作线索，需本单证据核验一致才填 duplicate_of）。已知文案或错误码时可在 /readonly/kb/ 用 grep 精确查找，或用 kb_search / kb_read。\n")
@@ -86,6 +87,7 @@ func (o *Orchestrator) BuildToolset(prj *domain.Project, tk *domain.Ticket, extr
 		&requestTechAssistTool{store: o.store, ticketID: tk.ID},
 		&submitConclusionTool{store: o.store, ticketID: tk.ID, seen: seenHistory},
 		&requestEscalationTool{store: o.store, ticketID: tk.ID},
+		&dismissUnrelatedSupplementTool{store: o.store, ticketID: tk.ID},
 	}
 	for _, t := range extra {
 		if t != nil {
@@ -618,6 +620,130 @@ func (t *requestEscalationTool) Run(ctx context.Context, args json.RawMessage, e
 		return tool.Result{}, err
 	}
 	return tool.Result{Output: "escalated to human; AI silenced", Yields: true}, nil
+}
+
+type dismissUnrelatedSupplementTool struct {
+	store    store.Store
+	ticketID string
+}
+
+func (t *dismissUnrelatedSupplementTool) Name() string { return "dismiss_unrelated_supplement" }
+func (t *dismissUnrelatedSupplementTool) Description() string {
+	return "核验后确认新增补充材料发错工单或与本单原问题完全无关时，忽略该补充并尽量无副作用恢复原工单状态，不再继续排查该材料"
+}
+func (t *dismissUnrelatedSupplementTool) Permission() tool.Permission { return tool.PermTicketMutate }
+func (t *dismissUnrelatedSupplementTool) Yields() bool                { return true }
+func (t *dismissUnrelatedSupplementTool) Schema() json.RawMessage {
+	return json.RawMessage(`{"type":"object","properties":{"event_ids":{"type":"array","minItems":1,"items":{"type":"string"},"description":"确认与本工单无关的补充事件 ID（来自本轮时间线或补充材料）"},"reason":{"type":"string","description":"简要说明为何判定与原工单无关"}},"required":["event_ids","reason"]}`)
+}
+func (t *dismissUnrelatedSupplementTool) Run(ctx context.Context, args json.RawMessage, env *tool.Env) (tool.Result, error) {
+	var in struct {
+		EventIDs []string `json:"event_ids"`
+		Reason   string   `json:"reason"`
+	}
+	if err := json.Unmarshal(args, &in); err != nil {
+		return tool.Result{Output: err.Error(), IsError: true}, nil
+	}
+	if len(in.EventIDs) == 0 || strings.TrimSpace(in.Reason) == "" {
+		return tool.Result{Output: "请提供要忽略的事件 ID 列表与判定理由", IsError: true}, nil
+	}
+	tk, err := activeTicket(ctx, t.store, t.ticketID, env)
+	if err != nil {
+		return tool.Result{Output: err.Error(), IsError: true}, nil
+	}
+	events, err := t.store.ListTicketEvents(ctx, t.ticketID)
+	if err != nil {
+		return tool.Result{}, err
+	}
+
+	acceptedIdx := -1
+	var acceptedAt time.Time
+	byID := make(map[string]int, len(events))
+	for i, ev := range events {
+		if ev == nil {
+			continue
+		}
+		byID[ev.ID] = i
+		if acceptedIdx == -1 && ev.Type == "status_changed" {
+			acceptedIdx = i
+			acceptedAt = ev.CreatedAt.Truncate(time.Second)
+		}
+	}
+
+	var restoreStatus domain.TicketStatus
+	seen := make(map[string]bool, len(in.EventIDs))
+	validIDs := make([]string, 0, len(in.EventIDs))
+	for _, rawID := range in.EventIDs {
+		id := strings.TrimSpace(rawID)
+		if id == "" || seen[id] {
+			continue
+		}
+		idx, ok := byID[id]
+		if !ok {
+			return tool.Result{Output: fmt.Sprintf("事件 %s 不属于当前工单", id), IsError: true}, nil
+		}
+		ev := events[idx]
+		if ev.Type != "im_message" && ev.Type != "supplement_received" {
+			return tool.Result{Output: fmt.Sprintf("事件 %s（%s）不是补充材料，不能忽略", id, ev.Type), IsError: true}, nil
+		}
+		if acceptedIdx >= 0 && (idx <= acceptedIdx || !ev.CreatedAt.Truncate(time.Second).After(acceptedAt)) {
+			return tool.Result{Output: fmt.Sprintf("事件 %s 属于工单原始提问，不能忽略", id), IsError: true}, nil
+		}
+		var payload struct {
+			PrevStatus string `json:"prev_status"`
+		}
+		if json.Unmarshal(ev.Payload, &payload) == nil && restoreStatus == "" {
+			switch domain.TicketStatus(payload.PrevStatus) {
+			case domain.TicketStatusWaitingInfo, domain.TicketStatusAnswered, domain.TicketStatusConfirmedIssue:
+				restoreStatus = domain.TicketStatus(payload.PrevStatus)
+			}
+		}
+		seen[id] = true
+		validIDs = append(validIDs, id)
+	}
+	if len(validIDs) == 0 {
+		return tool.Result{Output: "请提供有效的补充事件 ID", IsError: true}, nil
+	}
+
+	now := time.Now().UTC()
+	payloadMap := map[string]any{
+		"event_ids": validIDs,
+		"reason":    strings.TrimSpace(in.Reason),
+	}
+	if restoreStatus != "" && tk.Status != restoreStatus {
+		payloadMap["restored_status"] = string(restoreStatus)
+	}
+	payloadBytes, _ := json.Marshal(payloadMap)
+	ev := &domain.TicketEvent{
+		ID: domain.NewID("tevt"), TicketID: t.ticketID, Type: "supplement_dismissed",
+		Actor: "agent:ticket", Payload: payloadBytes, CreatedAt: now,
+	}
+
+	if restoreStatus != "" && tk.Status != restoreStatus {
+		prevAnsweredAt := tk.AnsweredAt
+		if err := ticket.Transition(tk, restoreStatus, now); err != nil {
+			return tool.Result{Output: err.Error(), IsError: true}, nil
+		}
+		if restoreStatus == domain.TicketStatusAnswered && prevAnsweredAt != nil {
+			tk.AnsweredAt = prevAnsweredAt
+		}
+		if err := t.store.UpdateTicket(ctx, tk, ev); err != nil {
+			return tool.Result{}, err
+		}
+		if env != nil && env.TicketRevision != nil {
+			atomic.StoreInt64(env.TicketRevision, tk.Revision)
+		}
+		return tool.Result{Output: fmt.Sprintf("unrelated supplement dismissed; ticket restored to %s", tk.Status), Yields: true}, nil
+	}
+
+	tk.UpdatedAt = now
+	if err := t.store.UpdateTicket(ctx, tk, ev); err != nil {
+		return tool.Result{}, err
+	}
+	if env != nil && env.TicketRevision != nil {
+		atomic.StoreInt64(env.TicketRevision, tk.Revision)
+	}
+	return tool.Result{Output: "unrelated supplement dismissed; continue original investigation", Yields: false}, nil
 }
 
 func activeTicket(ctx context.Context, st store.Store, ticketID string, env *tool.Env) (*domain.Ticket, error) {

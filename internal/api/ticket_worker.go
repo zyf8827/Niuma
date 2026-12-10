@@ -26,6 +26,7 @@ import (
 	"niuma/internal/media"
 	"niuma/internal/notify"
 	"niuma/internal/store"
+	"niuma/internal/ticket"
 )
 
 // DispatchTicketAgents starts ticket-agent runs up to the system-wide cap.
@@ -287,8 +288,9 @@ func (s *Server) processTicketAgentEvent(ctx context.Context, runFor time.Durati
 			}
 		}
 	}
+	ignoredSupplements := ticket.IgnoredSupplementEventIDs(timeline)
 	for idx, item := range timeline {
-		if pendingIDs[item.ID] {
+		if pendingIDs[item.ID] || ignoredSupplements[item.ID] {
 			continue
 		}
 		if idx >= historyStart || includeEarlier[item.ID] {
@@ -423,6 +425,11 @@ func (s *Server) processTicketAgentEvent(ctx context.Context, runFor time.Durati
 			return ""
 		},
 	}
+	preRunMessages := slices.Clone(session.Messages)
+	preSupplementBackup := sessionPath + ".pre_supplement"
+	if len(session.Messages) > 0 && ev.SteersTicketAgent() {
+		_ = saveTicketAgentSession(preSupplementBackup, session)
+	}
 	run, _, runErr := orchestrator.RunOnce(runCtx, prj, tk, resolved.ProfileName, ev.AgentTrigger, prompt, env, opts)
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -458,6 +465,12 @@ func (s *Server) processTicketAgentEvent(ctx context.Context, runFor time.Durati
 	}
 
 	if updated, getErr := s.store.GetTicket(ctx, tk.ID); getErr == nil && updated.Status != tk.Status {
+		if latestEvents, evErr := s.store.ListTicketEvents(ctx, tk.ID); evErr == nil && len(latestEvents) > 0 &&
+			latestEvents[len(latestEvents)-1].Type == "supplement_dismissed" {
+			session.Messages = preRunMessages
+			session.LastEventID = latestEvents[len(latestEvents)-1].ID
+			_ = saveTicketAgentSession(sessionPath, session)
+		}
 		switch updated.Status {
 		case domain.TicketStatusWaitingTechAssist:
 			s.NotifyTicket(ctx, prj, updated, notify.KindTechAssist, "initial", updated.TechAssistPrompt)
@@ -471,6 +484,7 @@ func (s *Server) processTicketAgentEvent(ctx context.Context, runFor time.Durati
 			s.NotifyTicket(ctx, prj, updated, notify.KindIssueConfirmed, "initial", reason)
 		}
 	}
+	_ = os.Remove(preSupplementBackup)
 	if runErr != nil {
 		steering.processed = nil
 	}

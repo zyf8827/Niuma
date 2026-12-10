@@ -260,6 +260,15 @@ func (s *Server) acceptAccountCallback(ctx context.Context, a domain.IMAccount, 
 	return s.acceptIMMessage(ctx, a, msg)
 }
 
+const imBareAttachmentDebounce = 12 * time.Second
+
+func isBareAttachmentMessage(msg channel.InboundMessage) bool {
+	if strings.TrimSpace(msg.Text) != "" || strings.TrimSpace(msg.ReplyToMsgID) != "" {
+		return false
+	}
+	return len(msg.Attachments) > 0 || (msg.Kind != "" && msg.Kind != "text")
+}
+
 func (s *Server) acceptIMMessage(ctx context.Context, a domain.IMAccount, msg channel.InboundMessage) error {
 	msg.ProjectID, msg.AccountID, msg.Channel = a.ProjectID, a.ID, a.Platform
 	if !imAccountAllows(a, msg) {
@@ -269,8 +278,13 @@ func (s *Server) acceptIMMessage(ctx context.Context, a domain.IMAccount, msg ch
 	if err != nil {
 		return err
 	}
+	now := time.Now().UTC()
+	nextAt := now
+	if (msg.ConvType == channel.ConvDirect || msg.MentionsBot) && isBareAttachmentMessage(msg) && !s.dingtalk.isSelfMessage(msg) {
+		nextAt = now.Add(imBareAttachmentDebounce)
+	}
 	in := domain.IMInbound{ID: domain.NewID("imi"), DedupeKey: msg.DedupeKey(), SessionKey: msg.ConversationRef().Key(),
-		Payload: payload, NextAt: time.Now().UTC()}
+		Payload: payload, NextAt: nextAt}
 	if msg.ConvType == channel.ConvGroup && msg.MentionsBot && !s.dingtalk.isSelfMessage(msg) {
 		in.GroupClaim = [4]string{a.ProjectID, imClaimConversation(msg), msg.PlatformMsgID, a.ID}
 	}

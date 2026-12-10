@@ -239,8 +239,35 @@ type Milestone struct {
 	Superseded bool      `json:"superseded"`
 }
 
+// IgnoredSupplementEventIDs collects supplement event IDs that were dismissed as unrelated,
+// retracted, or reassigned to another ticket.
+func IgnoredSupplementEventIDs(events []*domain.TicketEvent) map[string]bool {
+	ignored := map[string]bool{}
+	for _, ev := range events {
+		if ev == nil {
+			continue
+		}
+		if ev.Type != "supplement_dismissed" && ev.Type != "material_retracted" && ev.Type != "material_reassigned" {
+			continue
+		}
+		var payload struct {
+			EventIDs []string `json:"event_ids"`
+		}
+		if json.Unmarshal(ev.Payload, &payload) != nil {
+			continue
+		}
+		for _, id := range payload.EventIDs {
+			if id = strings.TrimSpace(id); id != "" {
+				ignored[id] = true
+			}
+		}
+	}
+	return ignored
+}
+
 // ProjectMilestones builds the visible timeline. Unknown events and raw payloads are omitted.
 func ProjectMilestones(events []*domain.TicketEvent) []Milestone {
+	ignored := IgnoredSupplementEventIDs(events)
 	superseded := map[string]bool{}
 	for _, ev := range events {
 		if ev == nil {
@@ -255,7 +282,7 @@ func ProjectMilestones(events []*domain.TicketEvent) []Milestone {
 	}
 	out := make([]Milestone, 0)
 	for _, ev := range events {
-		if ev == nil {
+		if ev == nil || ignored[ev.ID] {
 			continue
 		}
 		text, ok := milestoneText(ev)

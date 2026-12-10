@@ -27,6 +27,7 @@ func (m *MemoryStore) AcceptIMInbound(_ context.Context, in domain.IMInbound) er
 			if row.State == "context" && in.State != "context" {
 				row.State, row.Payload, row.NextAt = "pending", bytes.Clone(in.Payload), in.NextAt
 				m.imInbox[id] = row
+				m.adjustPendingDebounceLocked(row.SessionKey, row.NextAt)
 			} else if row.State == "done" && row.Result == domain.IMContextOnly && in.State == "context" && isDwsPayload(in.Payload) {
 				row.State, row.Payload, row.NextAt, row.Result, row.Attempts = "context", bytes.Clone(in.Payload), in.NextAt, "", 0
 				m.imInbox[id] = row
@@ -39,13 +40,42 @@ func (m *MemoryStore) AcceptIMInbound(_ context.Context, in domain.IMInbound) er
 	}
 	in.Payload = bytes.Clone(in.Payload)
 	m.imInbox[in.ID] = in
+	if in.State == "pending" {
+		m.adjustPendingDebounceLocked(in.SessionKey, in.NextAt)
+	}
 	return nil
+}
+
+// adjustPendingDebounceLocked wakes earlier debounced messages when an immediate message arrives,
+// or slides their debounce deadline forward when another delayed attachment arrives.
+func (m *MemoryStore) adjustPendingDebounceLocked(sessionKey string, nextAt time.Time) {
+	now := time.Now().UTC()
+	for id, row := range m.imInbox {
+		if row.SessionKey != sessionKey || row.State != "pending" || row.Attempts != 0 {
+			continue
+		}
+		if nextAt.Sub(now) <= time.Second {
+			if row.NextAt.After(nextAt) {
+				row.NextAt = nextAt
+				m.imInbox[id] = row
+			}
+		} else if row.NextAt.After(now) && row.NextAt.Before(nextAt) {
+			row.NextAt = nextAt
+			m.imInbox[id] = row
+		}
+	}
 }
 
 func (p *PostgresStore) AcceptIMInbound(ctx context.Context, in domain.IMInbound) error {
 	k := in.GroupClaim
 	if k[0] == "" {
-		return insertIMInbound(ctx, p.pool, in)
+		if err := insertIMInbound(ctx, p.pool, in); err != nil {
+			return err
+		}
+		if in.State != "context" {
+			return adjustPendingDebounce(ctx, p.pool, in.SessionKey, in.NextAt)
+		}
+		return nil
 	}
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
@@ -62,7 +92,26 @@ func (p *PostgresStore) AcceptIMInbound(ctx context.Context, in domain.IMInbound
 	if err := insertIMInbound(ctx, tx, in); err != nil {
 		return err
 	}
+	if in.State != "context" {
+		if err := adjustPendingDebounce(ctx, tx, in.SessionKey, in.NextAt); err != nil {
+			return err
+		}
+	}
 	return tx.Commit(ctx)
+}
+
+func adjustPendingDebounce(ctx context.Context, q imExecutor, sessionKey string, nextAt time.Time) error {
+	now := time.Now().UTC()
+	if nextAt.Sub(now) <= time.Second {
+		_, err := q.Exec(ctx, `UPDATE im_inbox SET next_at=$2
+			WHERE session_key=$1 AND state='pending' AND attempts=0 AND next_at>$2`,
+			sessionKey, nextAt)
+		return err
+	}
+	_, err := q.Exec(ctx, `UPDATE im_inbox SET next_at=$3
+		WHERE session_key=$1 AND state='pending' AND attempts=0 AND next_at>$2 AND next_at<$3`,
+		sessionKey, now, nextAt)
+	return err
 }
 
 type imExecutor interface {
@@ -164,6 +213,146 @@ func (p *PostgresStore) HasBlockedIMInbound(ctx context.Context, accountID strin
 	err := p.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM im_inbox
 		WHERE state='pending' AND result='model_unconfigured' AND payload->>'AccountID'=$1)`, accountID).Scan(&blocked)
 	return blocked, err
+}
+
+func imPayloadField(raw json.RawMessage) (platformMsgID, senderID string) {
+	var msg struct {
+		PlatformMsgID string `json:"PlatformMsgID"`
+		SenderID      string `json:"SenderID"`
+	}
+	_ = json.Unmarshal(raw, &msg)
+	return msg.PlatformMsgID, msg.SenderID
+}
+
+func (m *MemoryStore) HasLaterPendingIMInbound(_ context.Context, sessionKey, afterID, senderID string) (bool, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, row := range m.imInbox {
+		if row.SessionKey != sessionKey || row.State != "pending" || row.ID <= afterID {
+			continue
+		}
+		if senderID != "" {
+			_, msgSender := imPayloadField(row.Payload)
+			if msgSender != senderID {
+				continue
+			}
+		}
+		return true, nil
+	}
+	return false, nil
+}
+
+func (p *PostgresStore) HasLaterPendingIMInbound(ctx context.Context, sessionKey, afterID, senderID string) (bool, error) {
+	var exists bool
+	err := p.pool.QueryRow(ctx, `SELECT EXISTS(
+		SELECT 1 FROM im_inbox
+		WHERE session_key=$1 AND state='pending' AND id>$2
+		  AND ($3='' OR payload->>'SenderID'=$3)
+	)`, sessionKey, afterID, senderID).Scan(&exists)
+	return exists, err
+}
+
+func (m *MemoryStore) MarkIMPendingClarification(_ context.Context, sessionKey string, platformMsgIDs []string) error {
+	if len(platformMsgIDs) == 0 {
+		return nil
+	}
+	want := make(map[string]bool, len(platformMsgIDs))
+	for _, id := range platformMsgIDs {
+		if id = strings.TrimSpace(id); id != "" {
+			want[id] = true
+		}
+	}
+	if len(want) == 0 {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for id, row := range m.imInbox {
+		if row.SessionKey != sessionKey || (row.State != "done" && row.State != "running" && row.State != "context") {
+			continue
+		}
+		msgID, _ := imPayloadField(row.Payload)
+		if want[msgID] {
+			row.Result = domain.IMPendingClarification
+			m.imInbox[id] = row
+		}
+	}
+	return nil
+}
+
+func (p *PostgresStore) MarkIMPendingClarification(ctx context.Context, sessionKey string, platformMsgIDs []string) error {
+	if len(platformMsgIDs) == 0 {
+		return nil
+	}
+	_, err := p.pool.Exec(ctx, `UPDATE im_inbox SET result=$3
+		WHERE session_key=$1 AND state IN ('done','running','context')
+		  AND payload->>'PlatformMsgID' = ANY($2)`, sessionKey, platformMsgIDs, domain.IMPendingClarification)
+	return err
+}
+
+func (m *MemoryStore) ListIMPendingClarification(_ context.Context, sessionKey string, since time.Time) ([]json.RawMessage, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	rows := slices.SortedFunc(maps.Values(m.imInbox), func(a, b domain.IMInbound) int { return strings.Compare(a.ID, b.ID) })
+	var out []json.RawMessage
+	for _, row := range rows {
+		if row.SessionKey == sessionKey && row.Result == domain.IMPendingClarification && !row.NextAt.Before(since) {
+			out = append(out, bytes.Clone(row.Payload))
+		}
+	}
+	return out, nil
+}
+
+func (p *PostgresStore) ListIMPendingClarification(ctx context.Context, sessionKey string, since time.Time) ([]json.RawMessage, error) {
+	rows, err := p.pool.Query(ctx, `SELECT payload FROM im_inbox
+		WHERE session_key=$1 AND result=$2 AND next_at>=$3
+		ORDER BY id ASC`, sessionKey, domain.IMPendingClarification, since)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[json.RawMessage])
+}
+
+func (m *MemoryStore) ClearIMPendingClarification(_ context.Context, sessionKey string, platformMsgIDs []string) error {
+	want := make(map[string]bool, len(platformMsgIDs))
+	for _, id := range platformMsgIDs {
+		if id = strings.TrimSpace(id); id != "" {
+			want[id] = true
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for id, row := range m.imInbox {
+		if row.SessionKey != sessionKey || row.Result != domain.IMPendingClarification {
+			continue
+		}
+		if len(want) > 0 {
+			msgID, _ := imPayloadField(row.Payload)
+			if !want[msgID] {
+				continue
+			}
+		}
+		if row.State == "context" {
+			row.Result = domain.IMContextOnly
+		} else {
+			row.Result = ""
+		}
+		m.imInbox[id] = row
+	}
+	return nil
+}
+
+func (p *PostgresStore) ClearIMPendingClarification(ctx context.Context, sessionKey string, platformMsgIDs []string) error {
+	if len(platformMsgIDs) > 0 {
+		_, err := p.pool.Exec(ctx, `UPDATE im_inbox SET result=CASE WHEN state='context' THEN $4 ELSE '' END
+			WHERE session_key=$1 AND result=$2 AND payload->>'PlatformMsgID' = ANY($3)`,
+			sessionKey, domain.IMPendingClarification, platformMsgIDs, domain.IMContextOnly)
+		return err
+	}
+	_, err := p.pool.Exec(ctx, `UPDATE im_inbox SET result=CASE WHEN state='context' THEN $3 ELSE '' END
+		WHERE session_key=$1 AND result=$2`,
+		sessionKey, domain.IMPendingClarification, domain.IMContextOnly)
+	return err
 }
 
 // Only the private persistence record includes address, content and actor.

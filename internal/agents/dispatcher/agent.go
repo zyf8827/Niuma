@@ -49,12 +49,15 @@ func BuildSystemPrompt(prj *domain.Project, mem *memory.Manager) string {
 	b.WriteString("     * 群聊未 @ 机器人（上下文智能监听）：直接调用 ignore_message 静默结束。\n")
 	b.WriteString("     * 私聊或群聊主动 @ 机器人（且非关联 handling_mode=human 工单）：严禁建单、严禁静默忽略；调用 reply_duty，由系统简短说明本职工作。\n")
 	b.WriteString("   - 业务诉求（一律建单，不区分使用咨询、异常上报还是需求反馈）：使用咨询（如“扫码激活入口在哪”）、异常上报和需求反馈都调用 create_ticket，由工单 Agent 核对知识库后在单内答复或追问。调度不直接给出产品操作答案，也不在建单前追问已明确提出的业务诉求。把同一事项的前序文字和附件消息 ID 写入 context_message_ids。\n")
-	b.WriteString("3. 单聊归并规则（当前会话为 1 对 1 单聊时适用）：只处理当前提问人自己的工单，绝不跨人合并工单；若属于当前用户已有进行中工单的新线索或补充信息，调用 append_to_ticket；若是独立业务诉求，调用 create_ticket。系统会发送适用的受理确认。\n")
-	b.WriteString("4. 群聊归并规则（当前会话为群聊时适用，优先于建新单）：结合近期回溯窗口（含 [图片]/[视频]/[文件]、引用链与多人接力发言）与工单看板综合判断：若当前消息提供了与看板中某张进行中工单属于同一问题的新线索或补充信息（即便是不同人发送、未引用、未带工单号，或先发图/视频后补文字），优先调用 append_to_ticket 合并到该工单并传入相关 participant_ids；主动 @ 时由系统确认归并，未 @ 时静默归并。\n")
-	b.WriteString("5. 群聊新问题建单（当前会话为群聊时适用）：独立业务诉求直接调用 create_ticket（汇总上下文并把共同讨论人写入 participant_ids；建单后由系统在群内确认受理）。\n")
-	b.WriteString("6. 上下文智能监听补充规则（群聊未 @ 机器人时适用）：\n")
-	b.WriteString("   - 纯闲聊、寒暄、内部无关讨论、或无新诉求的“好的/收到/谢谢” → 务必调用 ignore_message 静默结束。\n")
-	b.WriteString("   - 仅单独发了图片/视频/文件且无文字说明，且无法确定属于已有工单 → 先调用 ignore_message 静默等待后续文字说明，等后续文字到达再结合窗口一并处理。\n\n")
+	b.WriteString("   - 显式新工单信号优先建单：若消息明确提出“新工单/新建工单/新问题/另一个问题/另开一单”且未指定已有工单号或引用旧消息，优先调用 create_ticket 建新单，不要强行合并到旧单；若用户在刚刚误归并了前序附件后才发出此类新单说明，可在 create_ticket 中传入 reclaim_from_ticket_id 与 reclaim_message_ids 将误归并的消息与附件收回至新单。\n")
+	b.WriteString("3. 单聊归并规则（当前会话为 1 对 1 单聊时适用）：只处理当前提问人自己的工单，绝不跨人合并工单；若明确属于当前用户已有进行中工单的新线索或补充信息，调用 append_to_ticket（可传 context_message_ids 带上同批暂挂或前序附件）；若是独立业务诉求，调用 create_ticket。系统会发送适用的受理确认。\n")
+	b.WriteString("4. 群聊归并规则（当前会话为群聊时适用，优先于建新单）：结合近期回溯窗口（含 [图片]/[视频]/[文件] 与文件名、引用链与多人接力发言）与工单看板综合判断：若当前消息提供了与看板中某张进行中工单属于同一问题的新线索或补充信息（即便是不同人发送、未引用、未带工单号，或先发图/视频后补文字），优先调用 append_to_ticket 合并到该工单并传入相关 participant_ids；主动 @ 时由系统确认归并，未 @ 时静默归并。\n")
+	b.WriteString("5. 纯附件或归属不明消息处理（仅限消歧，严禁用于业务追问）：\n")
+	b.WriteString("   - 群聊未 @ 机器人时：仅单独发了图片/视频/文件且无文字说明，且无法确定属于已有工单 → 先调用 ignore_message 静默等待后续文字说明。\n")
+	b.WriteString("   - 单聊或群聊主动 @ 机器人时：若仅收到图片/视频/文件且无文字说明、且没有高置信度依据（无引用、非正在等待同类材料的唯一待补单）确认它属于哪张工单 → 严禁盲目调用 append_to_ticket！请调用 clarify_pending_material 暂挂该文件并简短反问用户确认（点名候选工单号和标题，询问是补充对应工单还是新问题；若无进行中工单则请对方补充问题现象）。\n")
+	b.WriteString("   - 当看板下方存在「待用户确认归属的暂挂材料」时：用户回复确认补充旧单则调用 append_to_ticket 并带上暂挂消息 ID；用户说明是新问题则调用 create_ticket 并带上暂挂消息 ID；用户说明发错了/不用管则调用 discard_pending_material 清理。\n")
+	b.WriteString("6. 事后纠偏与回滚：若用户明确澄清之前的消息或附件关联错了工单（如“刚才的日志不是 TJ-4 的，放到 TJ-7”或“撤回刚才错发到 TJ-4 的文件”），调用 reassign_ticket_messages 完成迁移或撤回，系统会安全处理附件并回滚受影响的工单状态。\n")
+	b.WriteString("7. 群聊新问题建单（当前会话为群聊时适用）：独立业务诉求直接调用 create_ticket（汇总上下文并把共同讨论人写入 participant_ids；建单后由系统在群内确认受理）。\n\n")
 	if prj != nil && prj.ProfileMD != "" {
 		b.WriteString("## Project 档案\n" + prj.ProfileMD + "\n\n")
 	}
@@ -68,9 +71,18 @@ func BuildSystemPrompt(prj *domain.Project, mem *memory.Manager) string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
+// TicketHint carries optional per-ticket summary hints for the Dispatcher workbench snapshot.
+type TicketHint struct {
+	WaitingQuestions []string
+}
+
 // BuildWorkbenchInput builds the per-event dynamic workbench snapshot placed in the user message.
 // Active tickets are sorted stably by CreatedAt ASC, ID ASC so updates do not shuffle earlier entries.
 func BuildWorkbenchInput(activeTickets []*domain.Ticket, windowMessages []channel.InboundMessage, convType channel.ConvType, trigger string) string {
+	return buildWorkbenchInput(activeTickets, windowMessages, convType, trigger, nil, nil)
+}
+
+func buildWorkbenchInput(activeTickets []*domain.Ticket, windowMessages []channel.InboundMessage, convType channel.ConvType, trigger string, pendingMaterials []channel.InboundMessage, hints map[string]TicketHint) string {
 	var b strings.Builder
 	if convType == channel.ConvDirect {
 		b.WriteString("当前会话类型：1 对 1 单聊（用户主动私聊机器人）。\n")
@@ -101,10 +113,26 @@ func BuildWorkbenchInput(activeTickets []*domain.Ticket, windowMessages []channe
 		for _, t := range ordered {
 			srcLabel := t.SourceLabel()
 			fmt.Fprintf(&b, "- %s (ID:%s) | 来源:%s | 状态:%s | 模式:%s | 上报人:%s", t.Number, t.ID, srcLabel, t.Status, t.HandlingMode, t.ReporterName)
+			if !t.LastActivityAt.IsZero() {
+				fmt.Fprintf(&b, " | 最近活跃:%s", t.LastActivityAt.Local().Format("15:04"))
+			}
 			if participants := formatTicketParticipants(t); participants != "" {
 				fmt.Fprintf(&b, " | 相关人:%s", participants)
 			}
 			fmt.Fprintf(&b, " | %s", t.Title)
+			if summary := truncateRunes(strings.TrimSpace(t.Summary), 80); summary != "" && summary != strings.TrimSpace(t.Title) {
+				fmt.Fprintf(&b, "（摘要:%s）", summary)
+			}
+			if hint, ok := hints[t.ID]; ok && len(hint.WaitingQuestions) > 0 {
+				fmt.Fprintf(&b, " | 待补充:%s", truncateRunes(strings.Join(hint.WaitingQuestions, "；"), 100))
+			}
+			b.WriteByte('\n')
+		}
+	}
+	if len(pendingMaterials) > 0 {
+		b.WriteString("\n## 待用户确认归属的暂挂材料（尚未归入任何工单）\n")
+		for _, m := range pendingMaterials {
+			b.WriteString(formatWindowMessage(m))
 			b.WriteByte('\n')
 		}
 	}
@@ -118,6 +146,17 @@ func BuildWorkbenchInput(activeTickets []*domain.Ticket, windowMessages []channe
 		b.WriteByte('\n')
 	}
 	return b.String()
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 || s == "" {
+		return ""
+	}
+	r := []rune(s)
+	if len(r) <= maxRunes {
+		return s
+	}
+	return string(r[:maxRunes]) + "..."
 }
 
 // BuildWorkbenchContext assembles a bounded per-event context for the Dispatcher Agent (02-architecture §4.2)
@@ -155,12 +194,34 @@ func formatMessageKindTag(kind string) string {
 	}
 }
 
+func formatAttachmentSummary(m channel.InboundMessage) string {
+	tag := formatMessageKindTag(m.Kind)
+	if tag == "" && len(m.Attachments) > 0 {
+		tag = formatMessageKindTag(m.Attachments[0].Kind)
+		if tag == "" {
+			tag = "[附件]"
+		}
+	}
+	var names []string
+	for _, att := range m.Attachments {
+		if name := strings.TrimSpace(att.FileName); name != "" {
+			names = append(names, name)
+		}
+	}
+	if len(names) > 0 && tag != "" {
+		inner := strings.TrimSuffix(strings.TrimPrefix(tag, "["), "]")
+		return fmt.Sprintf("[%s: %s]", inner, strings.Join(names, ", "))
+	}
+	return tag
+}
+
 func formatWindowMessage(m channel.InboundMessage) string {
 	var flags []string
 	if m.MentionsBot {
 		flags = append(flags, "[@BOT]")
 	}
-	if kindTag := formatMessageKindTag(m.Kind); kindTag != "" {
+	kindTag := formatAttachmentSummary(m)
+	if kindTag != "" {
 		flags = append(flags, kindTag)
 	}
 	if strings.TrimSpace(m.ReplyToMsgID) != "" {
@@ -183,7 +244,7 @@ func formatWindowMessage(m channel.InboundMessage) string {
 		flagPart = " " + strings.Join(flags, " ")
 	}
 	body := strings.TrimSpace(m.Text)
-	if body == "" && formatMessageKindTag(m.Kind) != "" {
+	if body == "" && kindTag != "" {
 		body = "(仅附件，无文字说明)"
 	}
 	return fmt.Sprintf("- [%s%s] %s%s: %s", m.SentAt.Format("15:04:05"), msgIDPart, senderLabel, flagPart, body)
@@ -221,13 +282,18 @@ func formatTicketParticipants(t *domain.Ticket) string {
 }
 
 type RunOptions struct {
-	MaxContext      int
-	Compaction      runtime.CompactionConfig
-	Publish         runtime.EventSink
-	OnAction        func(action, ticketID string)
-	SilentFollowUp  bool
-	LinkedTicketID  string
-	DutyChatProfile string
+	MaxContext            int
+	Compaction            runtime.CompactionConfig
+	Publish               runtime.EventSink
+	OnAction              func(action, ticketID string)
+	SilentFollowUp        bool
+	LinkedTicketID        string
+	DutyChatProfile       string
+	PendingMaterials      []channel.InboundMessage
+	TicketHints           map[string]TicketHint
+	OnMarkPending         func(ctx context.Context, msgIDs []string)
+	OnClearPending        func(ctx context.Context, msgIDs []string)
+	OnReassignAttachments func(ctx context.Context, fromTicketID, toTicketID string, platformMsgIDs []string, rolledBack bool)
 }
 
 type Orchestrator struct {
@@ -285,7 +351,8 @@ func (o *Orchestrator) RunOnce(
 	}
 
 	explicitTrigger := isExplicitTrigger(inbound.ConvType, inbound.MentionsBot, trigger)
-	var action, ticketID string
+	var action, ticketID, replyOverride string
+	var replyTicket *domain.Ticket
 	var ticketWriteErr error
 	onWriteError := func(err error) { ticketWriteErr = err }
 	record := func(nextAction, id string) {
@@ -294,6 +361,7 @@ func (o *Orchestrator) RunOnce(
 			opts.OnAction(action, ticketID)
 		}
 	}
+	allWindow := mergeWindowMessages(opts.PendingMaterials, windowMessages)
 
 	acceptsTicket := func(t *domain.Ticket) bool { return t != nil && t.SourceAccountID == "" && t.ProjectID == prj.ID }
 	if inbound.AccountID != "" {
@@ -321,8 +389,8 @@ func (o *Orchestrator) RunOnce(
 		return closeCandidateCount <= 1
 	}
 	reg := tool.NewRegistry(
-		&createTicketTool{orch: o, prj: prj, convID: convID, inbound: inbound, window: windowMessages, record: record, onWriteError: onWriteError},
-		&appendToTicketTool{orch: o, prj: prj, convID: convID, inbound: inbound, window: windowMessages, explicitTrigger: explicitTrigger, silentFollowUp: opts.SilentFollowUp, linkedTicketID: opts.LinkedTicketID, record: record, onWriteError: onWriteError},
+		&createTicketTool{orch: o, prj: prj, convID: convID, inbound: inbound, window: allWindow, acceptsTicket: acceptsTicket, onClearPending: opts.OnClearPending, onReassignAttachments: opts.OnReassignAttachments, record: record, onWriteError: onWriteError},
+		&appendToTicketTool{orch: o, prj: prj, convID: convID, inbound: inbound, window: allWindow, explicitTrigger: explicitTrigger, silentFollowUp: opts.SilentFollowUp, linkedTicketID: opts.LinkedTicketID, onClearPending: opts.OnClearPending, record: record, onWriteError: onWriteError},
 		&queryTicketTool{store: o.store, projectID: prj.ID, record: record, acceptsTicket: acceptsTicket},
 		&escalateTicketTool{orch: o, prj: prj, record: record, acceptsTicket: acceptsTicket},
 		&closeTicketTool{orch: o, record: record, acceptsTicket: acceptsResolution, senderID: inbound.SenderID, explicit: explicitTrigger},
@@ -337,6 +405,9 @@ func (o *Orchestrator) RunOnce(
 			return err == nil && acceptsTicket(tk) && errors.Is(o.guard.Check(tk, "", false), channel.ErrHumanModeSilenced)
 		}},
 		&replyDutyTool{record: record},
+		&clarifyPendingMaterialTool{orch: o, inbound: inbound, window: allWindow, explicitTrigger: explicitTrigger, silentFollowUp: opts.SilentFollowUp, linkedTicketID: opts.LinkedTicketID, onMarkPending: opts.OnMarkPending, setReply: func(text string) { replyOverride = text }, record: record},
+		&discardPendingMaterialTool{inbound: inbound, hasPending: len(opts.PendingMaterials) > 0, explicitTrigger: explicitTrigger, onClearPending: opts.OnClearPending, setReply: func(text string) { replyOverride = text }, record: record},
+		&reassignTicketMessagesTool{orch: o, prj: prj, convID: convID, inbound: inbound, acceptsTicket: acceptsTicket, onReassignAttachments: opts.OnReassignAttachments, setReply: func(tk *domain.Ticket, text string) { replyTicket, replyOverride = tk, text }, record: record},
 	)
 	limits := prj.AgentConfig.Dispatcher.Resolved()
 
@@ -345,7 +416,7 @@ func (o *Orchestrator) RunOnce(
 		convLabel = "单聊"
 	}
 	msgBody := strings.TrimSpace(inbound.Text)
-	if kindTag := formatMessageKindTag(inbound.Kind); kindTag != "" {
+	if kindTag := formatAttachmentSummary(inbound); kindTag != "" {
 		if msgBody == "" {
 			msgBody = kindTag + " (仅附件，无文字说明)"
 		} else {
@@ -398,12 +469,18 @@ func (o *Orchestrator) RunOnce(
 		if name == "reply_duty" && !explicitTrigger {
 			return "群聊未主动触发，请按上下文规则处理"
 		}
+		if name == "clarify_pending_material" && (!explicitTrigger || opts.SilentFollowUp || opts.LinkedTicketID != "") {
+			return "当前场景不支持暂挂反问，请按归并或忽略规则处理"
+		}
+		if name == "discard_pending_material" && (!explicitTrigger || len(opts.PendingMaterials) == 0) {
+			return "当前没有待处理的暂挂材料"
+		}
 		if opts.LinkedTicketID != "" && (name == "create_ticket" || name == "reply_duty") {
 			return "当前消息已关联工单，请按原工单处理"
 		}
 		return ""
 	}
-	workbenchInput := BuildWorkbenchInput(activeTickets, windowMessages, inbound.ConvType, trigger)
+	workbenchInput := buildWorkbenchInput(activeTickets, windowMessages, inbound.ConvType, trigger, opts.PendingMaterials, opts.TicketHints)
 	res, err := o.runner.Run(ctx, runtime.RunRequest{
 		RunID:       run.ID,
 		ProfileName: profileName,
@@ -436,8 +513,10 @@ func (o *Orchestrator) RunOnce(
 			var dutyText string
 			if action == "duty" {
 				dutyText = o.dutyReply(replyCtx, opts.DutyChatProfile, prj, inbound.Text)
+			} else if replyOverride != "" {
+				dutyText = replyOverride
 			}
-			sent, replyErr := o.replyToAction(ctx, convID, inbound, action, ticketID, explicitTrigger, acceptsTicket, dutyText)
+			sent, replyErr := o.replyToAction(ctx, convID, inbound, action, ticketID, explicitTrigger, acceptsTicket, dutyText, replyTicket)
 			err = replyErr
 			if sent && opts.OnAction != nil {
 				opts.OnAction("replied", ticketID)
@@ -467,13 +546,16 @@ func (o *Orchestrator) RunOnce(
 var errMissingDispatchAction = errors.New("dispatcher did not complete a disposition action")
 
 type createTicketTool struct {
-	orch         *Orchestrator
-	prj          *domain.Project
-	convID       string
-	inbound      channel.InboundMessage
-	window       []channel.InboundMessage
-	record       func(action, ticketID string)
-	onWriteError func(error)
+	orch                  *Orchestrator
+	prj                   *domain.Project
+	convID                string
+	inbound               channel.InboundMessage
+	window                []channel.InboundMessage
+	acceptsTicket         func(*domain.Ticket) bool
+	onClearPending        func(ctx context.Context, msgIDs []string)
+	onReassignAttachments func(ctx context.Context, fromTicketID, toTicketID string, platformMsgIDs []string, rolledBack bool)
+	record                func(action, ticketID string)
+	onWriteError          func(error)
 }
 
 func (t *createTicketTool) Name() string { return "create_ticket" }
@@ -483,17 +565,19 @@ func (t *createTicketTool) Description() string {
 func (t *createTicketTool) Permission() tool.Permission { return tool.PermTicketMutate }
 func (t *createTicketTool) Yields() bool                { return true }
 func (t *createTicketTool) Schema() json.RawMessage {
-	return json.RawMessage(`{"type":"object","properties":{"title":{"type":"string"},"summary":{"type":"string"},"context_message_ids":{"type":"array","maxItems":6,"items":{"type":"string"},"description":"同一问题的必要上下文消息 ID"},"symptom_text":{"type":"string","description":"可公开的现象原话，只写已观察到的事实。来源由服务端记录，不要传事件 ID"},"priority":{"type":"string","enum":["P1","P2","P3","P4"],"description":"P1 生产不可用或错误正在扩散；P2 核心功能受损但有临时绕过；P3 个别功能异常且主流程可用，拿不准用 P3；P4 体验、咨询或可排期改进"},"kind":{"type":"string"},"participant_ids":{"type":"array","items":{"type":"string"},"description":"群聊中共同讨论该问题的成员平台 ID（单聊忽略）"}},"required":["title"]}`)
+	return json.RawMessage(`{"type":"object","properties":{"title":{"type":"string"},"summary":{"type":"string"},"context_message_ids":{"type":"array","maxItems":6,"items":{"type":"string"},"description":"同一问题的必要上下文消息或暂挂附件 ID"},"symptom_text":{"type":"string","description":"可公开的现象原话，只写已观察到的事实。来源由服务端记录，不要传事件 ID"},"priority":{"type":"string","enum":["P1","P2","P3","P4"],"description":"P1 生产不可用或错误正在扩散；P2 核心功能受损但有临时绕过；P3 个别功能异常且主流程可用，拿不准用 P3；P4 体验、咨询或可排期改进"},"kind":{"type":"string"},"participant_ids":{"type":"array","items":{"type":"string"},"description":"群聊中共同讨论该问题的成员平台 ID（单聊忽略）"},"reclaim_from_ticket_id":{"type":"string","description":"可选：若前序附件刚被误归并到旧工单，填入该旧工单 ID 以同时回收迁移到新单"},"reclaim_message_ids":{"type":"array","items":{"type":"string"},"description":"可选：要从旧工单回收的平台消息 ID（留空时自动匹配近期误归并的补充）"}},"required":["title"]}`)
 }
 func (t *createTicketTool) Run(ctx context.Context, args json.RawMessage, _ *tool.Env) (tool.Result, error) {
 	var in struct {
-		Title          string   `json:"title"`
-		Summary        string   `json:"summary"`
-		SymptomText    string   `json:"symptom_text"`
-		ContextIDs     []string `json:"context_message_ids"`
-		Priority       string   `json:"priority"`
-		Kind           string   `json:"kind"`
-		ParticipantIDs []string `json:"participant_ids"`
+		Title               string   `json:"title"`
+		Summary             string   `json:"summary"`
+		SymptomText         string   `json:"symptom_text"`
+		ContextIDs          []string `json:"context_message_ids"`
+		Priority            string   `json:"priority"`
+		Kind                string   `json:"kind"`
+		ParticipantIDs      []string `json:"participant_ids"`
+		ReclaimFromTicketID string   `json:"reclaim_from_ticket_id"`
+		ReclaimMessageIDs   []string `json:"reclaim_message_ids"`
 	}
 	if err := json.Unmarshal(args, &in); err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
@@ -557,6 +641,7 @@ func (t *createTicketTool) Run(ctx context.Context, args json.RawMessage, _ *too
 	related := relatedMessages(t.inbound, t.window, contextIDs)
 	seen := map[string]bool{t.inbound.PlatformMsgID: true}
 	linked := []channel.InboundMessage{t.inbound}
+	var consumedIDs []string
 	// The linked conversation is stamped with when each message was sent, so the ticket
 	// opens in the order things happened: earlier context, the message that raised it, the ticket.
 	var material []*domain.TicketEvent
@@ -567,6 +652,7 @@ func (t *createTicketTool) Run(ctx context.Context, args json.RawMessage, _ *too
 		seen[msg.PlatformMsgID] = true
 		material = append(material, imMaterialEvent(tk.ID, t.convID, msg, "", materialTime(msg, now)))
 		linked = append(linked, msg)
+		consumedIDs = append(consumedIDs, msg.PlatformMsgID)
 	}
 	material = append(material, imMaterialEvent(tk.ID, t.convID, t.inbound, "", materialTime(t.inbound, now)))
 	sort.SliceStable(material, func(i, j int) bool { return material[i].CreatedAt.Before(material[j].CreatedAt) })
@@ -582,6 +668,9 @@ func (t *createTicketTool) Run(ctx context.Context, args json.RawMessage, _ *too
 		}
 		return tool.Result{}, err
 	}
+	if t.onClearPending != nil && len(consumedIDs) > 0 {
+		t.onClearPending(ctx, consumedIDs)
+	}
 	if t.orch.OnTicketCreated != nil {
 		t.orch.OnTicketCreated(t.prj, tk)
 	}
@@ -590,6 +679,9 @@ func (t *createTicketTool) Run(ctx context.Context, args json.RawMessage, _ *too
 	}
 	if t.orch.OnTicketMessageLinked != nil {
 		t.orch.OnTicketMessageLinked(ctx, t.prj, tk.ID, true, linked)
+	}
+	if fromID := strings.TrimSpace(in.ReclaimFromTicketID); fromID != "" && fromID != tk.ID {
+		_, _ = reassignMessages(ctx, t.orch, t.prj, t.convID, t.inbound, t.acceptsTicket, t.onReassignAttachments, fromID, tk.ID, in.ReclaimMessageIDs, "用户澄清为新工单，回收误归并材料")
 	}
 	t.record("created", tk.ID)
 
@@ -609,6 +701,7 @@ type appendToTicketTool struct {
 	explicitTrigger bool
 	silentFollowUp  bool
 	linkedTicketID  string
+	onClearPending  func(ctx context.Context, msgIDs []string)
 	record          func(action, ticketID string)
 	onWriteError    func(error)
 }
@@ -620,12 +713,13 @@ func (t *appendToTicketTool) Description() string {
 func (t *appendToTicketTool) Permission() tool.Permission { return tool.PermTicketMutate }
 func (t *appendToTicketTool) Yields() bool                { return true }
 func (t *appendToTicketTool) Schema() json.RawMessage {
-	return json.RawMessage(`{"type":"object","properties":{"ticket_id":{"type":"string"},"text":{"type":"string"},"participant_ids":{"type":"array","items":{"type":"string"},"description":"群聊中本次一并关联的其他讨论人 ID（单聊忽略）"}},"required":["ticket_id"]}`)
+	return json.RawMessage(`{"type":"object","properties":{"ticket_id":{"type":"string"},"text":{"type":"string"},"context_message_ids":{"type":"array","maxItems":6,"items":{"type":"string"},"description":"本次一并归入的暂挂或前序附件消息 ID"},"participant_ids":{"type":"array","items":{"type":"string"},"description":"群聊中本次一并关联的其他讨论人 ID（单聊忽略）"}},"required":["ticket_id"]}`)
 }
 func (t *appendToTicketTool) Run(ctx context.Context, args json.RawMessage, _ *tool.Env) (tool.Result, error) {
 	var in struct {
 		TicketID       string   `json:"ticket_id"`
 		Text           string   `json:"text"`
+		ContextIDs     []string `json:"context_message_ids"`
 		ParticipantIDs []string `json:"participant_ids"`
 	}
 	if err := json.Unmarshal(args, &in); err != nil {
@@ -667,28 +761,57 @@ func (t *appendToTicketTool) Run(ctx context.Context, args json.RawMessage, _ *t
 			}
 		}
 	}
-	ev := imMaterialEvent(tk.ID, t.convID, t.inbound, in.Text, now)
+	contextIDs := in.ContextIDs[:min(6, len(in.ContextIDs))]
+	related := relatedMessages(t.inbound, t.window, contextIDs)
+	seen := map[string]bool{t.inbound.PlatformMsgID: true}
+	var linked []channel.InboundMessage
+	var consumedIDs []string
+	var events []*domain.TicketEvent
+	for _, msg := range related {
+		if seen[msg.PlatformMsgID] || (t.inbound.ConvType == channel.ConvDirect && msg.SenderID != t.inbound.SenderID) {
+			continue
+		}
+		seen[msg.PlatformMsgID] = true
+		linked = append(linked, msg)
+		consumedIDs = append(consumedIDs, msg.PlatformMsgID)
+	}
+	linked = append(linked, t.inbound)
+
 	if tk.HandlingMode == domain.HandlingModeHuman {
-		if participantsChanged {
+		for _, msg := range linked {
+			summary := ""
+			if msg.PlatformMsgID == t.inbound.PlatformMsgID {
+				summary = in.Text
+			}
+			events = append(events, imMaterialEvent(tk.ID, t.convID, msg, summary, now))
+		}
+		for i, id := range domain.NewIDs("tevt", len(events)) {
+			events[i].ID = id
+		}
+		if participantsChanged || len(events) > 1 {
 			tk.LastActivityAt = now
 			tk.UpdatedAt = now
-			if err := t.orch.store.UpdateTicket(ctx, tk, ev); err != nil {
+			if err := t.orch.store.UpdateTicket(ctx, tk, events...); err != nil {
 				if errors.Is(err, store.ErrDuplicate) {
 					t.record("appended_silent", tk.ID)
 					return tool.Result{Output: "材料已收到"}, nil
 				}
 				return tool.Result{Output: err.Error(), IsError: true}, nil
 			}
-		} else if err := t.orch.store.AppendTicketEvent(ctx, ev); err != nil {
+		} else if err := t.orch.store.AppendTicketEvent(ctx, events[0]); err != nil {
 			if errors.Is(err, store.ErrDuplicate) {
 				t.record("appended_silent", tk.ID)
 				return tool.Result{Output: "材料已收到"}, nil
 			}
 			return tool.Result{Output: err.Error(), IsError: true}, nil
 		}
+		if t.onClearPending != nil && len(consumedIDs) > 0 {
+			t.onClearPending(ctx, consumedIDs)
+		}
 		t.record("appended_silent", tk.ID)
 		return tool.Result{Output: "appended silently; ticket is in human handling mode (DO NOT reply)"}, nil
 	}
+	prevStatus := tk.Status
 	keepAssist := tk.Status == domain.TicketStatusWaitingTechAssist
 	if !keepAssist && tk.Status == domain.TicketStatusWaitingInfo {
 		if err := ticket.Transition(tk, domain.TicketStatusInvestigating, now); err != nil {
@@ -700,17 +823,31 @@ func (t *appendToTicketTool) Run(ctx context.Context, args json.RawMessage, _ *t
 	} else {
 		tk.UpdatedAt = now
 	}
-	if t.orch.OnTicketMessageLinked != nil {
-		t.orch.OnTicketMessageLinked(ctx, t.prj, tk.ID, false, []channel.InboundMessage{t.inbound})
+	for _, msg := range linked {
+		summary := ""
+		if msg.PlatformMsgID == t.inbound.PlatformMsgID {
+			summary = in.Text
+		}
+		ev := imMaterialEvent(tk.ID, t.convID, msg, summary, now)
+		if prevStatus != domain.TicketStatusInvestigating && prevStatus != tk.Status {
+			ev = withPrevStatusPayload(ev, prevStatus)
+		}
+		if !keepAssist {
+			ev.AgentTrigger = "ticket.message_appended"
+		}
+		events = append(events, ev)
 	}
-	if !keepAssist {
-		ev.AgentTrigger = "ticket.message_appended"
+	for i, id := range domain.NewIDs("tevt", len(events)) {
+		events[i].ID = id
+	}
+	if t.orch.OnTicketMessageLinked != nil {
+		t.orch.OnTicketMessageLinked(ctx, t.prj, tk.ID, false, linked)
 	}
 	ackQueued := t.explicitTrigger && !t.silentFollowUp && tk.Status != domain.TicketStatusClosed && store.IMInboundContext(ctx).ID != ""
 	if ackQueued {
 		ctx = store.WithIMAppendAcknowledgement(ctx)
 	}
-	if err := t.orch.store.UpdateTicket(ctx, tk, ev); err != nil {
+	if err := t.orch.store.UpdateTicket(ctx, tk, events...); err != nil {
 		if errors.Is(err, store.ErrDuplicate) {
 			t.record("appended_silent", tk.ID)
 			return tool.Result{Output: "材料已收到"}, nil
@@ -720,7 +857,10 @@ func (t *appendToTicketTool) Run(ctx context.Context, args json.RawMessage, _ *t
 		}
 		return tool.Result{}, err
 	}
-	if ev.AgentTrigger != "" && t.orch.OnHandoff != nil {
+	if t.onClearPending != nil && len(consumedIDs) > 0 {
+		t.onClearPending(ctx, consumedIDs)
+	}
+	if !keepAssist && t.orch.OnHandoff != nil {
 		t.orch.OnHandoff("dispatcher", tk.ID)
 	}
 	t.record("appended", tk.ID)
@@ -1123,9 +1263,484 @@ func (t *replyDutyTool) Run(_ context.Context, args json.RawMessage, _ *tool.Env
 	return tool.Result{Output: "duty reply selected"}, nil
 }
 
-func (o *Orchestrator) replyToAction(ctx context.Context, convID string, inbound channel.InboundMessage, action, ticketID string, explicitTrigger bool, acceptsTicket func(*domain.Ticket) bool, dutyText string) (bool, error) {
-	if action == "duty" {
-		err := o.sendReply(ctx, convID, inbound, nil, dutyText)
+type clarifyPendingMaterialTool struct {
+	orch            *Orchestrator
+	inbound         channel.InboundMessage
+	window          []channel.InboundMessage
+	explicitTrigger bool
+	silentFollowUp  bool
+	linkedTicketID  string
+	onMarkPending   func(ctx context.Context, msgIDs []string)
+	setReply        func(text string)
+	record          func(action, ticketID string)
+}
+
+func (t *clarifyPendingMaterialTool) Name() string { return "clarify_pending_material" }
+func (t *clarifyPendingMaterialTool) Description() string {
+	return "当收到纯附件或归属不明消息且无法高置信确定属于已有工单时，暂挂材料（不写入任何工单）并简短反问用户确认归属或问题现象"
+}
+func (t *clarifyPendingMaterialTool) Permission() tool.Permission { return tool.PermIMSend }
+func (t *clarifyPendingMaterialTool) Yields() bool                { return true }
+func (t *clarifyPendingMaterialTool) Schema() json.RawMessage {
+	return json.RawMessage(`{"type":"object","properties":{"message_ids":{"type":"array","items":{"type":"string"},"description":"本次需要暂挂的平台消息 ID（当前消息会自动包含）"},"question":{"type":"string","description":"给用户的简短澄清问题（非技术口径，列出候选工单号和标题，询问补充哪张单或新问题）"}},"required":["question"]}`)
+}
+func (t *clarifyPendingMaterialTool) Run(ctx context.Context, args json.RawMessage, _ *tool.Env) (tool.Result, error) {
+	var in struct {
+		MessageIDs []string `json:"message_ids"`
+		Question   string   `json:"question"`
+	}
+	if err := json.Unmarshal(args, &in); err != nil {
+		return tool.Result{Output: err.Error(), IsError: true}, nil
+	}
+	if !t.explicitTrigger || t.silentFollowUp || t.linkedTicketID != "" {
+		return tool.Result{Output: "当前场景不支持暂挂反问，请按归并或忽略规则处理", IsError: true}, nil
+	}
+	question := strings.TrimSpace(in.Question)
+	if question == "" {
+		return tool.Result{Output: "question is required", IsError: true}, nil
+	}
+	if err := t.orch.guard.Check(nil, question, false); err != nil {
+		return tool.Result{Output: err.Error(), IsError: true}, nil
+	}
+	seen := map[string]bool{}
+	var pendingIDs []string
+	addID := func(id string) {
+		id = strings.TrimSpace(id)
+		if id == "" || seen[id] {
+			return
+		}
+		seen[id] = true
+		pendingIDs = append(pendingIDs, id)
+	}
+	addID(t.inbound.PlatformMsgID)
+	for _, id := range in.MessageIDs {
+		for _, m := range t.window {
+			if m.PlatformMsgID == id && (t.inbound.ConvType != channel.ConvDirect || m.SenderID == t.inbound.SenderID) {
+				addID(id)
+			}
+		}
+	}
+	if t.onMarkPending != nil && len(pendingIDs) > 0 {
+		t.onMarkPending(ctx, pendingIDs)
+	}
+	t.setReply(question)
+	t.record("clarify", "")
+	return tool.Result{Output: "pending material held and clarification question queued"}, nil
+}
+
+type discardPendingMaterialTool struct {
+	inbound         channel.InboundMessage
+	hasPending      bool
+	explicitTrigger bool
+	onClearPending  func(ctx context.Context, msgIDs []string)
+	setReply        func(text string)
+	record          func(action, ticketID string)
+}
+
+func (t *discardPendingMaterialTool) Name() string { return "discard_pending_material" }
+func (t *discardPendingMaterialTool) Description() string {
+	return "当用户说明刚才发送的暂挂附件发错了或不需要处理时，清理暂挂记录且不改动任何工单"
+}
+func (t *discardPendingMaterialTool) Permission() tool.Permission { return tool.PermIMSend }
+func (t *discardPendingMaterialTool) Yields() bool                { return true }
+func (t *discardPendingMaterialTool) Schema() json.RawMessage {
+	return json.RawMessage(`{"type":"object","properties":{"reason":{"type":"string"}},"required":["reason"]}`)
+}
+func (t *discardPendingMaterialTool) Run(ctx context.Context, args json.RawMessage, _ *tool.Env) (tool.Result, error) {
+	var in struct {
+		Reason string `json:"reason"`
+	}
+	if err := json.Unmarshal(args, &in); err != nil {
+		return tool.Result{Output: err.Error(), IsError: true}, nil
+	}
+	if !t.explicitTrigger || !t.hasPending {
+		return tool.Result{Output: "当前没有待清理的暂挂材料", IsError: true}, nil
+	}
+	if t.onClearPending != nil {
+		t.onClearPending(ctx, nil)
+	}
+	t.setReply("好的，已忽略刚才发送的文件，不影响已有工单。")
+	t.record("discarded", "")
+	return tool.Result{Output: "pending material discarded: " + strings.TrimSpace(in.Reason)}, nil
+}
+
+type reassignTicketMessagesTool struct {
+	orch                  *Orchestrator
+	prj                   *domain.Project
+	convID                string
+	inbound               channel.InboundMessage
+	acceptsTicket         func(*domain.Ticket) bool
+	onReassignAttachments func(ctx context.Context, fromTicketID, toTicketID string, platformMsgIDs []string, rolledBack bool)
+	setReply              func(tk *domain.Ticket, text string)
+	record                func(action, ticketID string)
+}
+
+func (t *reassignTicketMessagesTool) Name() string { return "reassign_ticket_messages" }
+func (t *reassignTicketMessagesTool) Description() string {
+	return "当用户澄清之前的消息或附件关联错了工单时，从原工单撤回或迁移到目标工单，并在安全条件下恢复原工单状态"
+}
+func (t *reassignTicketMessagesTool) Permission() tool.Permission { return tool.PermTicketMutate }
+func (t *reassignTicketMessagesTool) Yields() bool                { return true }
+func (t *reassignTicketMessagesTool) Schema() json.RawMessage {
+	return json.RawMessage(`{"type":"object","properties":{"from_ticket_id":{"type":"string","description":"误归并的原工单 ID"},"to_ticket_id":{"type":"string","description":"可选：要迁往的目标工单 ID；留空表示仅从原工单撤回"},"platform_msg_ids":{"type":"array","items":{"type":"string"},"description":"可选：需迁移或撤回的平台消息 ID；留空时自动匹配近期补充批次"},"reason":{"type":"string"}},"required":["from_ticket_id","reason"]}`)
+}
+func (t *reassignTicketMessagesTool) Run(ctx context.Context, args json.RawMessage, _ *tool.Env) (tool.Result, error) {
+	var in struct {
+		FromTicketID   string   `json:"from_ticket_id"`
+		ToTicketID     string   `json:"to_ticket_id"`
+		PlatformMsgIDs []string `json:"platform_msg_ids"`
+		Reason         string   `json:"reason"`
+	}
+	if err := json.Unmarshal(args, &in); err != nil {
+		return tool.Result{Output: err.Error(), IsError: true}, nil
+	}
+	res, err := reassignMessages(ctx, t.orch, t.prj, t.convID, t.inbound, t.acceptsTicket, t.onReassignAttachments, in.FromTicketID, in.ToTicketID, in.PlatformMsgIDs, in.Reason)
+	if err != nil {
+		return tool.Result{Output: err.Error(), IsError: true}, nil
+	}
+	if res.ToTicket != nil {
+		t.setReply(res.ToTicket, fmt.Sprintf("已将相关补充材料从工单 %s 撤回，并关联至工单 %s。", res.FromTicket.Number, res.ToTicket.Number))
+		t.record("reassigned", res.ToTicket.ID)
+		return tool.Result{Output: fmt.Sprintf("reassigned %d message(s) from %s to %s (rolled_back=%v)", len(res.MovedMsgIDs), res.FromTicket.Number, res.ToTicket.Number, res.RolledBack)}, nil
+	}
+	t.setReply(nil, fmt.Sprintf("已从工单 %s 撤回相关误发材料。", res.FromTicket.Number))
+	t.record("retracted", res.FromTicket.ID)
+	return tool.Result{Output: fmt.Sprintf("retracted %d message(s) from %s (rolled_back=%v)", len(res.MovedMsgIDs), res.FromTicket.Number, res.RolledBack)}, nil
+}
+
+type reassignResult struct {
+	FromTicket  *domain.Ticket
+	ToTicket    *domain.Ticket
+	MovedMsgIDs []string
+	RolledBack  bool
+}
+
+func reassignMessages(
+	ctx context.Context,
+	orch *Orchestrator,
+	prj *domain.Project,
+	convID string,
+	inbound channel.InboundMessage,
+	acceptsTicket func(*domain.Ticket) bool,
+	onReassignAttachments func(ctx context.Context, fromTicketID, toTicketID string, platformMsgIDs []string, rolledBack bool),
+	fromTicketID, toTicketID string,
+	platformMsgIDs []string,
+	reason string,
+) (*reassignResult, error) {
+	fromTicketID = strings.TrimSpace(fromTicketID)
+	toTicketID = strings.TrimSpace(toTicketID)
+	if fromTicketID == "" {
+		return nil, errors.New("from_ticket_id is required")
+	}
+	if toTicketID == fromTicketID {
+		return nil, errors.New("目标工单与原工单不能相同")
+	}
+	fromTk, err := orch.store.GetTicket(ctx, fromTicketID)
+	if err != nil {
+		return nil, err
+	}
+	if acceptsTicket != nil && !acceptsTicket(fromTk) {
+		return nil, errors.New("原工单不属于当前会话")
+	}
+	if prj != nil && fromTk.ProjectID != prj.ID {
+		return nil, errors.New("from_ticket belongs to another project")
+	}
+
+	var toTk *domain.Ticket
+	if toTicketID != "" {
+		toTk, err = orch.store.GetTicket(ctx, toTicketID)
+		if err != nil {
+			return nil, err
+		}
+		if toTk.Status == domain.TicketStatusClosed {
+			return nil, errors.New("目标工单已关闭")
+		}
+		if acceptsTicket != nil && !acceptsTicket(toTk) {
+			return nil, errors.New("目标工单不属于当前会话")
+		}
+		if prj != nil && toTk.ProjectID != prj.ID {
+			return nil, errors.New("to_ticket belongs to another project")
+		}
+		if (inbound.ConvType == channel.ConvDirect || toTk.ConversationType == string(channel.ConvDirect)) &&
+			inbound.SenderID != "" && toTk.ReporterID != "" && toTk.ReporterID != inbound.SenderID {
+			return nil, errors.New("cannot move direct chat messages into another user's ticket")
+		}
+	}
+
+	fromEvents, err := orch.store.ListTicketEvents(ctx, fromTk.ID)
+	if err != nil {
+		return nil, err
+	}
+	ignored := ticket.IgnoredSupplementEventIDs(fromEvents)
+	acceptedIdx := -1
+	var acceptedAt time.Time
+	for i, ev := range fromEvents {
+		if ev != nil && ev.Type == "status_changed" {
+			acceptedIdx = i
+			acceptedAt = ev.CreatedAt.Truncate(time.Second)
+			break
+		}
+	}
+
+	wantMsgID := map[string]bool{}
+	for _, id := range platformMsgIDs {
+		if id = strings.TrimSpace(id); id != "" {
+			wantMsgID[id] = true
+		}
+	}
+
+	type candidateMsg struct {
+		idx           int
+		ev            *domain.TicketEvent
+		platformMsgID string
+		senderID      string
+		prevStatus    domain.TicketStatus
+	}
+	var pool []candidateMsg
+	for i, ev := range fromEvents {
+		if ev == nil || ev.Type != "im_message" || ignored[ev.ID] {
+			continue
+		}
+		if acceptedIdx >= 0 && (i <= acceptedIdx || !ev.CreatedAt.Truncate(time.Second).After(acceptedAt)) {
+			continue
+		}
+		var payload struct {
+			PlatformMsgID string `json:"platform_msg_id"`
+			SenderID      string `json:"sender_id"`
+			PrevStatus    string `json:"prev_status"`
+		}
+		if json.Unmarshal(ev.Payload, &payload) != nil || payload.PlatformMsgID == "" {
+			continue
+		}
+		if len(wantMsgID) > 0 && !wantMsgID[payload.PlatformMsgID] {
+			continue
+		}
+		pool = append(pool, candidateMsg{
+			idx:           i,
+			ev:            ev,
+			platformMsgID: payload.PlatformMsgID,
+			senderID:      payload.SenderID,
+			prevStatus:    domain.TicketStatus(payload.PrevStatus),
+		})
+	}
+	if len(wantMsgID) == 0 && len(pool) > 0 {
+		now := time.Now().UTC()
+		var latest *candidateMsg
+		for i := len(pool) - 1; i >= 0; i-- {
+			if inbound.SenderID != "" && pool[i].senderID != inbound.SenderID {
+				continue
+			}
+			if now.Sub(pool[i].ev.CreatedAt) > 30*time.Minute {
+				continue
+			}
+			latest = &pool[i]
+			break
+		}
+		if latest == nil {
+			pool = nil
+		} else {
+			var batch []candidateMsg
+			for _, item := range pool {
+				if item.senderID == latest.senderID && latest.ev.CreatedAt.Sub(item.ev.CreatedAt) <= 2*time.Minute && !item.ev.CreatedAt.After(latest.ev.CreatedAt) {
+					batch = append(batch, item)
+				}
+			}
+			pool = batch
+		}
+	}
+	if len(pool) == 0 {
+		return nil, errors.New("未找到可撤回或迁移的近期补充消息")
+	}
+
+	targetSet := map[string]bool{}
+	var eventIDs, movedMsgIDs []string
+	var restoreStatus domain.TicketStatus
+	minIdx := pool[0].idx
+	for _, item := range pool {
+		targetSet[item.ev.ID] = true
+		eventIDs = append(eventIDs, item.ev.ID)
+		movedMsgIDs = append(movedMsgIDs, item.platformMsgID)
+		if restoreStatus == "" && isRollbackTargetStatus(item.prevStatus) {
+			restoreStatus = item.prevStatus
+		}
+	}
+
+	canRollback := fromTk.HandlingMode == domain.HandlingModeAI &&
+		fromTk.Status == domain.TicketStatusInvestigating &&
+		restoreStatus != ""
+	if canRollback {
+		for i := minIdx + 1; i < len(fromEvents); i++ {
+			ev := fromEvents[i]
+			if ev == nil || targetSet[ev.ID] || ignored[ev.ID] {
+				continue
+			}
+			switch ev.Type {
+			case "im_message", "supplement_received", "tech_assist_replied", "agent_report", "conclusion_set", "status_changed":
+				canRollback = false
+			}
+			if !canRollback {
+				break
+			}
+		}
+	}
+
+	now := time.Now().UTC()
+	retractType := "material_retracted"
+	if toTk != nil {
+		retractType = "material_reassigned"
+	}
+	retractPayloadMap := map[string]any{
+		"event_ids":        eventIDs,
+		"platform_msg_ids": movedMsgIDs,
+		"reason":           strings.TrimSpace(reason),
+	}
+	if toTk != nil {
+		retractPayloadMap["to_ticket_id"] = toTk.ID
+	}
+	if canRollback {
+		retractPayloadMap["restored_status"] = string(restoreStatus)
+	}
+	retractPayload, _ := json.Marshal(retractPayloadMap)
+	retractEv := &domain.TicketEvent{
+		ID: domain.NewID("tevt"), TicketID: fromTk.ID, Type: retractType,
+		Actor: "agent:dispatcher", Payload: retractPayload, CreatedAt: now,
+	}
+
+	if canRollback {
+		prevAnsweredAt := fromTk.AnsweredAt
+		if err := ticket.Transition(fromTk, restoreStatus, now); err != nil {
+			canRollback = false
+		} else if restoreStatus == domain.TicketStatusAnswered && prevAnsweredAt != nil {
+			fromTk.AnsweredAt = prevAnsweredAt
+		}
+	}
+	if fromTk.Status == domain.TicketStatusClosed || fromTk.HandlingMode == domain.HandlingModeHuman {
+		if err := orch.store.AppendTicketEvent(ctx, retractEv); err != nil {
+			return nil, err
+		}
+	} else {
+		fromTk.UpdatedAt = now
+		if err := orch.store.UpdateTicket(ctx, fromTk, retractEv); err != nil {
+			return nil, err
+		}
+	}
+
+	if toTk != nil {
+		toPrevStatus := toTk.Status
+		toKeepAssist := toTk.Status == domain.TicketStatusWaitingTechAssist
+		if toTk.HandlingMode != domain.HandlingModeHuman {
+			if !toKeepAssist && toTk.Status == domain.TicketStatusWaitingInfo {
+				if err := ticket.Transition(toTk, domain.TicketStatusInvestigating, now); err != nil {
+					return nil, err
+				}
+			} else if !toKeepAssist {
+				toTk.LastActivityAt = now
+				toTk.UpdatedAt = now
+			} else {
+				toTk.UpdatedAt = now
+			}
+		} else {
+			toTk.LastActivityAt = now
+			toTk.UpdatedAt = now
+		}
+
+		var copied []*domain.TicketEvent
+		for _, item := range pool {
+			var raw map[string]any
+			if json.Unmarshal(item.ev.Payload, &raw) != nil {
+				raw = map[string]any{}
+			}
+			delete(raw, "prev_status")
+			if toTk.HandlingMode != domain.HandlingModeHuman && toPrevStatus != domain.TicketStatusInvestigating && toPrevStatus != toTk.Status {
+				raw["prev_status"] = string(toPrevStatus)
+			}
+			raw["reassigned_from_ticket_id"] = fromTk.ID
+			b, _ := json.Marshal(raw)
+			ev := &domain.TicketEvent{
+				TicketID: toTk.ID, Type: "im_message", Actor: item.ev.Actor,
+				Payload: b, CreatedAt: now, SourceKey: item.ev.SourceKey,
+			}
+			if toTk.HandlingMode != domain.HandlingModeHuman && !toKeepAssist {
+				ev.AgentTrigger = "ticket.message_appended"
+			}
+			copied = append(copied, ev)
+		}
+		for i, id := range domain.NewIDs("tevt", len(copied)) {
+			copied[i].ID = id
+		}
+		if err := orch.store.UpdateTicket(ctx, toTk, copied...); err != nil && !errors.Is(err, store.ErrDuplicate) {
+			return nil, err
+		}
+		if toTk.HandlingMode != domain.HandlingModeHuman && !toKeepAssist && orch.OnHandoff != nil {
+			orch.OnHandoff("dispatcher", toTk.ID)
+		}
+	}
+
+	if onReassignAttachments != nil {
+		toID := ""
+		if toTk != nil {
+			toID = toTk.ID
+		}
+		onReassignAttachments(ctx, fromTk.ID, toID, movedMsgIDs, canRollback)
+	}
+	return &reassignResult{
+		FromTicket:  fromTk,
+		ToTicket:    toTk,
+		MovedMsgIDs: movedMsgIDs,
+		RolledBack:  canRollback,
+	}, nil
+}
+
+func isRollbackTargetStatus(s domain.TicketStatus) bool {
+	return s == domain.TicketStatusWaitingInfo || s == domain.TicketStatusAnswered || s == domain.TicketStatusConfirmedIssue
+}
+
+func withPrevStatusPayload(ev *domain.TicketEvent, prev domain.TicketStatus) *domain.TicketEvent {
+	var raw map[string]any
+	if json.Unmarshal(ev.Payload, &raw) != nil {
+		raw = map[string]any{}
+	}
+	raw["prev_status"] = string(prev)
+	ev.Payload, _ = json.Marshal(raw)
+	return ev
+}
+
+func mergeWindowMessages(pending, window []channel.InboundMessage) []channel.InboundMessage {
+	if len(pending) == 0 {
+		return window
+	}
+	seen := make(map[string]bool, len(pending)+len(window))
+	out := make([]channel.InboundMessage, 0, len(pending)+len(window))
+	for _, m := range pending {
+		if m.PlatformMsgID != "" {
+			if seen[m.PlatformMsgID] {
+				continue
+			}
+			seen[m.PlatformMsgID] = true
+		}
+		out = append(out, m)
+	}
+	for _, m := range window {
+		if m.PlatformMsgID != "" && seen[m.PlatformMsgID] {
+			continue
+		}
+		if m.PlatformMsgID != "" {
+			seen[m.PlatformMsgID] = true
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+func (o *Orchestrator) replyToAction(ctx context.Context, convID string, inbound channel.InboundMessage, action, ticketID string, explicitTrigger bool, acceptsTicket func(*domain.Ticket) bool, dutyText string, overrideTicket *domain.Ticket) (bool, error) {
+	if action == "duty" || action == "clarify" || action == "discarded" || action == "reassigned" || action == "retracted" {
+		if !explicitTrigger {
+			return false, nil
+		}
+		err := o.sendReply(ctx, convID, inbound, overrideTicket, dutyText)
+		if errors.Is(err, channel.ErrHumanModeSilenced) {
+			return false, nil
+		}
 		return err == nil, err
 	}
 	if action != "created" && !(explicitTrigger && (action == "appended" || action == "queried" || action == "closed")) {

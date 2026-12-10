@@ -21,43 +21,60 @@ import (
 var errIMRouteUnavailable = errors.New("原会话接入账号或发送方式不可用")
 
 func (s *Server) ProcessIMInbound(ctx context.Context) error {
-	now := time.Now().UTC()
-	in, err := s.store.ClaimIMInbound(ctx, now, now.Add(16*time.Minute), domain.NewID("ilease"))
-	if errors.Is(err, store.ErrNotFound) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	in.State, in.Result = "done", ""
-	var msg dwsInbound
-	if err := json.Unmarshal(in.Payload, &msg); err != nil {
-		in.State, in.Result = "failed", "invalid_payload"
-	} else if in.TicketID == "" && in.ReplyID == "" {
-		runCtx, cancel := context.WithTimeout(store.WithIMInbound(ctx, in), 15*time.Minute)
-		if msg.DwsTicketID != "" {
-			err = s.processDwsFollowup(runCtx, msg)
-		} else {
-			err = s.processIMMessage(runCtx, msg.InboundMessage)
+	for range 20 {
+		now := time.Now().UTC()
+		in, err := s.store.ClaimIMInbound(ctx, now, now.Add(16*time.Minute), domain.NewID("ilease"))
+		if errors.Is(err, store.ErrNotFound) {
+			return nil
 		}
-		cancel()
-		if errors.Is(err, errIMContextOnly) {
-			in.Result = domain.IMContextOnly
-		} else if errors.Is(err, errDispatcherModelUnconfigured) {
-			in.State, in.Result = "pending", "model_unconfigured"
-			in.NextAt = time.Now().UTC().Add(15 * time.Second)
-		} else if err != nil {
-			in.State, in.Result = "failed", "dispatch_failed"
-			if in.Attempts < 4 {
-				in.State = "pending"
-				in.NextAt = time.Now().UTC().Add([]time.Duration{2 * time.Second, 10 * time.Second, 30 * time.Second}[in.Attempts-1])
+		if err != nil {
+			return err
+		}
+		in.State, in.Result = "done", ""
+		var msg dwsInbound
+		coalesced := false
+		if err := json.Unmarshal(in.Payload, &msg); err != nil {
+			in.State, in.Result = "failed", "invalid_payload"
+		} else if in.TicketID == "" && in.ReplyID == "" {
+			if msg.DwsTicketID == "" && isBareAttachmentMessage(msg.InboundMessage) {
+				if hasLater, checkErr := s.store.HasLaterPendingIMInbound(ctx, in.SessionKey, in.ID, msg.SenderID); checkErr == nil && hasLater {
+					in.Result = domain.IMContextOnly
+					coalesced = true
+				}
 			}
-			s.logger.Warn("IM inbox processing failed", "inbox_id", in.ID, "attempt", in.Attempts)
+			if !coalesced {
+				runCtx, cancel := context.WithTimeout(store.WithIMInbound(ctx, in), 15*time.Minute)
+				if msg.DwsTicketID != "" {
+					err = s.processDwsFollowup(runCtx, msg)
+				} else {
+					err = s.processIMMessage(runCtx, msg.InboundMessage)
+				}
+				cancel()
+				if errors.Is(err, errIMContextOnly) {
+					in.Result = domain.IMContextOnly
+				} else if errors.Is(err, errIMPendingClarification) {
+					in.Result = domain.IMPendingClarification
+				} else if errors.Is(err, errDispatcherModelUnconfigured) {
+					in.State, in.Result = "pending", "model_unconfigured"
+					in.NextAt = time.Now().UTC().Add(15 * time.Second)
+				} else if err != nil {
+					in.State, in.Result = "failed", "dispatch_failed"
+					if in.Attempts < 4 {
+						in.State = "pending"
+						in.NextAt = time.Now().UTC().Add([]time.Duration{2 * time.Second, 10 * time.Second, 30 * time.Second}[in.Attempts-1])
+					}
+					s.logger.Warn("IM inbox processing failed", "inbox_id", in.ID, "attempt", in.Attempts)
+				}
+			}
+		}
+		finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		finishErr := s.store.FinishIMInbound(finishCtx, in)
+		cancel()
+		if finishErr != nil || !coalesced {
+			return finishErr
 		}
 	}
-	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	return s.store.FinishIMInbound(finishCtx, in)
+	return nil
 }
 
 func (s *Server) ProcessIMDelivery(ctx context.Context) error {

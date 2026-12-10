@@ -901,7 +901,11 @@ func TestOrchestrator_StableSystemAndToolsAcrossTriggersAndSilentFollowUp(t *tes
 		}
 	}
 	// Routing only: the dispatcher classifies and routes, it has no knowledge tool of its own.
-	wantTools := []string{"create_ticket", "append_to_ticket", "query_ticket", "escalate_ticket", "close_ticket", "ignore_message", "reply_duty"}
+	wantTools := []string{
+		"create_ticket", "append_to_ticket", "query_ticket", "escalate_ticket",
+		"close_ticket", "ignore_message", "reply_duty",
+		"clarify_pending_material", "discard_pending_material", "reassign_ticket_messages",
+	}
 	if !reflect.DeepEqual(captured[0].toolNames, wantTools) {
 		t.Fatalf("dispatcher tools = %v, want %v", captured[0].toolNames, wantTools)
 	}

@@ -119,7 +119,16 @@ func TestSend_ProjectTicketChannels(t *testing.T) {
 	}()
 
 	svc := NewService(SMTPConfig{Host: "127.0.0.1", Port: listener.Addr().(*net.TCPAddr).Port, From: "niuma@corp.com"}, time.Minute)
-	msg := Message{Kind: KindTicketCreated, TicketID: "tkt_1", TicketNumber: "ERP-1", WebURL: "https://niuma.example.com/tickets/tkt_1"}
+	msg := Message{
+		Kind:         KindTicketCreated,
+		TicketID:     "tkt_1",
+		TicketNumber: "ERP-1",
+		Title:        "导出报表超时",
+		Priority:     "P2",
+		Source:       "钉钉群聊",
+		Reporter:     "张云飞",
+		WebURL:       "https://niuma.example.com/tickets/tkt_1",
+	}
 	svc.httpClient.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		var payload struct {
 			Markdown struct{ Title, Text string }
@@ -127,8 +136,8 @@ func TestSend_ProjectTicketChannels(t *testing.T) {
 		if err := json.NewDecoder(req.Body).Decode(&payload); err != nil {
 			t.Fatal(err)
 		}
-		if payload.Markdown.Title != "[新建工单] ERP-1" || !strings.Contains(payload.Markdown.Text, msg.WebURL) ||
-			!strings.HasPrefix(payload.Markdown.Text, "工单通知") || req.URL.Query().Get("sign") == "" {
+		if payload.Markdown.Title != "[新建工单] ERP-1 · 导出报表超时" || !strings.Contains(payload.Markdown.Text, "钉钉群聊（张云飞）") ||
+			!strings.Contains(payload.Markdown.Text, msg.WebURL) || !strings.HasPrefix(payload.Markdown.Text, "工单通知") || req.URL.Query().Get("sign") == "" {
 			t.Fatalf("unexpected DingTalk notification: %+v", payload)
 		}
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"errcode":0}`))}, nil
@@ -146,5 +155,51 @@ func TestSend_ProjectTicketChannels(t *testing.T) {
 	if result.err != nil || !slices.Contains(result.commands, "RCPT TO:<ops@corp.com>") ||
 		!slices.Contains(result.commands, "RCPT TO:<lead@corp.com>") || !strings.Contains(result.body, msg.WebURL) {
 		t.Fatalf("unexpected SMTP delivery: %+v", result)
+	}
+}
+
+func TestNotify_FormatTitleAndMarkdown(t *testing.T) {
+	withTitle := Message{
+		Kind:         KindTicketCreated,
+		TicketNumber: "TJ-8",
+		Title:        "导出报表\n超时",
+		Priority:     "P1",
+		Source:       "钉钉群聊",
+		Reporter:     "张云飞",
+		Summary:      "导出报表\n超时",
+		WebURL:       "https://niuma.example.com/tickets/tkt_8",
+	}
+	if got := FormatTitle(withTitle); got != "[新建工单] TJ-8 · 导出报表 超时" {
+		t.Fatalf("unexpected title with subject: %q", got)
+	}
+	withoutTitle := Message{Kind: KindTicketCreated, TicketNumber: "TJ-8"}
+	if got := FormatTitle(withoutTitle); got != "[新建工单] TJ-8" {
+		t.Fatalf("unexpected title without subject: %q", got)
+	}
+
+	md := dingTalkMarkdown(withTitle)
+	if !strings.Contains(md, "### [新建工单] TJ-8 · 导出报表 超时") ||
+		!strings.Contains(md, "\n- **来源**：钉钉群聊（张云飞）") ||
+		!strings.Contains(md, "\n- **优先级**：P1") ||
+		!strings.Contains(md, "\n- [点击前往 Web 处理](https://niuma.example.com/tickets/tkt_8)") {
+		t.Fatalf("unexpected markdown for full message: %s", md)
+	}
+	if strings.Contains(md, "**摘要**") {
+		t.Fatalf("markdown should omit summary when identical to title: %s", md)
+	}
+
+	withTitle.Summary = "点击导出按钮 30 秒后报 504"
+	if got := dingTalkMarkdown(withTitle); !strings.Contains(got, "\n- **摘要**：点击导出按钮 30 秒后报 504") {
+		t.Fatalf("markdown should include distinct summary: %s", got)
+	}
+
+	sourceOnly := dingTalkMarkdown(Message{Kind: KindTicketCreated, TicketNumber: "TJ-9", Title: "登录异常", Source: "Web"})
+	if !strings.Contains(sourceOnly, "\n- **来源**：Web") {
+		t.Fatalf("expected source-only label, got %s", sourceOnly)
+	}
+
+	reporterOnly := dingTalkMarkdown(Message{Kind: KindTicketCreated, TicketNumber: "TJ-10", Title: "登录异常", Reporter: "张三"})
+	if !strings.Contains(reporterOnly, "\n- **来源**：张三") {
+		t.Fatalf("expected reporter-only label, got %s", reporterOnly)
 	}
 }

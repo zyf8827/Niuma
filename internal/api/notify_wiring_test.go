@@ -208,7 +208,8 @@ func TestNotifyWiring_TicketTransitionsTimeoutsAndMarkFixed(t *testing.T) {
 	if len(received) != 5 {
 		t.Fatalf("expected 5 webhook deliveries (tech_assist, remind, timeout escalate, bug confirmed, fixed), got %d: %+v", len(received), received)
 	}
-	if received[0].Message.Kind != notify.KindTechAssist || received[0].Message.WebURL != "https://niuma.example.com/tickets/"+tk1.ID {
+	if received[0].Message.Kind != notify.KindTechAssist || received[0].Message.WebURL != "https://niuma.example.com/tickets/"+tk1.ID ||
+		received[0].Message.Title != "需要协助" || received[0].Message.Source != "Web" || received[0].Message.Reporter != "Admin" {
 		t.Fatalf("unexpected first notification: %+v", received[0])
 	}
 	if received[1].Message.Kind != notify.KindTechAssist || received[1].Message.Reason != "tech_assist_timeout_remind" {
@@ -217,7 +218,8 @@ func TestNotifyWiring_TicketTransitionsTimeoutsAndMarkFixed(t *testing.T) {
 	if received[2].Message.Kind != notify.KindEscalation || received[2].Message.Reason != "tech_assist_timeout" {
 		t.Fatalf("unexpected escalation notification: %+v", received[2])
 	}
-	if received[3].Message.Kind != notify.KindIssueConfirmed || received[4].Message.Kind != notify.KindIssueConfirmed {
+	if received[3].Message.Kind != notify.KindIssueConfirmed || received[4].Message.Kind != notify.KindIssueConfirmed ||
+		received[3].Message.Title != "确认缺陷" || received[3].Message.Source != "Web" || received[3].Message.Reporter != "Admin" {
 		t.Fatalf("unexpected confirmed/fixed notifications: %+v", received[3:])
 	}
 }

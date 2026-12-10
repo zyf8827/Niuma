@@ -63,7 +63,7 @@ func splitNotifyEmails(raw string) []string {
 	return emails
 }
 
-func (s *Server) notifyProjectTicket(prj *domain.Project, tk *domain.Ticket, kind notify.Kind) {
+func (s *Server) notifyProjectTicket(prj *domain.Project, tk *domain.Ticket, kind notify.Kind, reason string) {
 	policy := prj.AgentConfig.NotifyPolicy
 	var targets []notify.Target
 	if emails := splitNotifyEmails(policy.TicketEventEmails); len(emails) > 0 {
@@ -79,8 +79,17 @@ func (s *Server) notifyProjectTicket(prj *domain.Project, tk *domain.Ticket, kin
 		return
 	}
 	msg := notify.Message{
-		Kind: kind, TicketID: tk.ID, TicketNumber: tk.Number,
-		WebURL: config.PublicTicketURL(s.publicBaseURL(), tk.ID),
+		Kind:         kind,
+		TicketID:     tk.ID,
+		TicketNumber: tk.Number,
+		Title:        strings.TrimSpace(tk.Title),
+		Priority:     strings.TrimSpace(tk.Priority),
+		Source:       tk.SourceLabel(),
+		Reporter:     strings.TrimSpace(tk.ReporterName),
+		Summary:      strings.TrimSpace(tk.Summary),
+		Reason:       strings.TrimSpace(reason),
+		WebURL:       config.PublicTicketURL(s.publicBaseURL(), tk.ID),
+		Timestamp:    time.Now().UTC(),
 	}
 	// shortcut: delivery is process-local, use a durable queue if restart recovery is required.
 	go s.sendTicketNotification(context.Background(), "project", targets, msg)
@@ -92,7 +101,7 @@ func (s *Server) NotifyTicket(ctx context.Context, prj *domain.Project, tk *doma
 		return
 	}
 	if kind == notify.KindEscalation && level == "initial" {
-		s.notifyProjectTicket(prj, tk, kind)
+		s.notifyProjectTicket(prj, tk, kind, reason)
 	}
 	if kind == notify.KindTechAssist && prj.AgentConfig.NotifyPolicy.TechAssistTargets != nil {
 		if err := s.enqueueAssistNotification(ctx, prj, tk, level); err != nil {
@@ -128,6 +137,8 @@ func (s *Server) NotifyTicket(ctx context.Context, prj *domain.Project, tk *doma
 		TicketNumber: tk.Number,
 		Title:        tk.Title,
 		Priority:     tk.Priority,
+		Source:       tk.SourceLabel(),
+		Reporter:     strings.TrimSpace(tk.ReporterName),
 		Summary:      summary,
 		Reason:       reason,
 		WebURL:       webURL,

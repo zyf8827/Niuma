@@ -88,6 +88,10 @@ type Store interface {
 	ApplyDwsReviews(ctx context.Context, reviews []domain.DwsReview) error
 	ListIMContext(ctx context.Context, session string, before time.Time, limit int, includeDws bool) ([]json.RawMessage, error)
 	ClaimIMInbound(ctx context.Context, now, until time.Time, token string) (domain.IMInbound, error)
+	HasLaterPendingIMInbound(ctx context.Context, sessionKey, afterID, senderID string) (bool, error)
+	MarkIMPendingClarification(ctx context.Context, sessionKey string, platformMsgIDs []string) error
+	ListIMPendingClarification(ctx context.Context, sessionKey string, since time.Time) ([]json.RawMessage, error)
+	ClearIMPendingClarification(ctx context.Context, sessionKey string, platformMsgIDs []string) error
 	HasBlockedIMInbound(ctx context.Context, accountID string) (bool, error)
 	FinishIMInbound(ctx context.Context, in domain.IMInbound) error
 	QueueIMDelivery(ctx context.Context, out domain.IMDelivery) (string, error)

@@ -57,6 +57,33 @@ type Decision struct {
 
 var ticketNumRe = regexp.MustCompile(`\b[A-Z0-9][A-Z0-9_-]*-\d+\b`)
 
+var explicitNewTicketPhrases = []string{
+	"新工单",
+	"新建工单",
+	"开个新工单",
+	"开新工单",
+	"新问题",
+	"另一个问题",
+	"另外一个问题",
+	"报个新问题",
+	"另开一单",
+	"提个新问题",
+}
+
+// HasExplicitNewTicketIntent reports whether the message explicitly asks to open a new ticket or issue.
+func HasExplicitNewTicketIntent(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return false
+	}
+	for _, phrase := range explicitNewTicketPhrases {
+		if strings.Contains(trimmed, phrase) {
+			return true
+		}
+	}
+	return false
+}
+
 func MentionedTicketNumbers(text string) []string {
 	return ticketNumRe.FindAllString(strings.ToUpper(text), -1)
 }
@@ -76,6 +103,9 @@ func Evaluate(msg MessageInput, candidates []Candidate, cfg Config) Decision {
 	explicit := make(map[string]bool)
 	for _, m := range MentionedTicketNumbers(msg.Text) {
 		explicit[m] = true
+	}
+	if len(explicit) == 0 && strings.TrimSpace(msg.ReplyToMsgID) == "" && HasExplicitNewTicketIntent(msg.Text) {
+		return Decision{Action: "unattributed"}
 	}
 
 	// Count how many candidates this sender recently interacted with (for N1 ambiguity penalty).
@@ -146,6 +176,11 @@ func Evaluate(msg MessageInput, candidates []Candidate, cfg Config) Decision {
 		lead = scores[0].Score - scores[1].Score
 	}
 	best := scores[0]
+	if msg.IsAttachment && strings.TrimSpace(msg.Text) == "" && strings.TrimSpace(msg.ReplyToMsgID) == "" {
+		// Bare attachments without text or reply context must not hard-lock an existing ticket;
+		// hand them to the Dispatcher to attach, clarify, or wait for follow-up.
+		return Decision{Action: "llm_judge", Best: &best, Candidates: scores}
+	}
 	if best.Score >= cfg.AttachMinScore && lead >= 0.20 {
 		return Decision{Action: "attach", Best: &best, Candidates: scores}
 	}

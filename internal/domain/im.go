@@ -29,7 +29,10 @@ type IMAccount struct {
 	Revision       int64    `json:"revision"`
 }
 
-const IMContextOnly = "context_only"
+const (
+	IMContextOnly          = "context_only"
+	IMPendingClarification = "pending_clarification"
+)
 
 type DwsReview struct {
 	ID          string

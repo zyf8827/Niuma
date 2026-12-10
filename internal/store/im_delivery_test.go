@@ -231,3 +231,109 @@ func checkDwsGroupAssignments(t *testing.T, st Store, bot domain.IMAccount) {
 		t.Fatalf("same dws group should only be pulled once: %v", err)
 	}
 }
+
+func TestIMInbound_DebounceAndPendingClarification_Memory(t *testing.T) {
+	checkIMInboundDebounceAndClarification(t, NewMemoryStore())
+}
+
+func TestIMInbound_DebounceAndPendingClarification_Postgres(t *testing.T) {
+	dsn := os.Getenv("NIUMA_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("NIUMA_TEST_DATABASE_URL is unset")
+	}
+	st, err := NewPostgresStore(t.Context(), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	checkIMInboundDebounceAndClarification(t, st)
+}
+
+func checkIMInboundDebounceAndClarification(t *testing.T, st Store) {
+	t.Helper()
+	ctx := t.Context()
+	session := domain.NewID("sess")
+	now := time.Now().UTC()
+
+	// Delayed bare attachment #1, then #2 slides deadline, then immediate text wakes both.
+	ids := domain.NewIDs("imi", 3)
+	in1 := domain.IMInbound{
+		ID: ids[0], DedupeKey: session + ":1", SessionKey: session,
+		Payload: []byte(`{"PlatformMsgID":"m1","SenderID":"u1"}`), NextAt: now.Add(10 * time.Second),
+	}
+	if err := st.AcceptIMInbound(ctx, in1); err != nil {
+		t.Fatal(err)
+	}
+	in2 := domain.IMInbound{
+		ID: ids[1], DedupeKey: session + ":2", SessionKey: session,
+		Payload: []byte(`{"PlatformMsgID":"m2","SenderID":"u1"}`), NextAt: now.Add(15 * time.Second),
+	}
+	if err := st.AcceptIMInbound(ctx, in2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ClaimIMInbound(ctx, now.Add(11*time.Second), now.Add(20*time.Second), "too-early"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected slid debounce to still wait at +11s, got %v", err)
+	}
+	in3 := domain.IMInbound{
+		ID: ids[2], DedupeKey: session + ":3", SessionKey: session,
+		Payload: []byte(`{"PlatformMsgID":"m3","SenderID":"u1"}`), NextAt: now,
+	}
+	if err := st.AcceptIMInbound(ctx, in3); err != nil {
+		t.Fatal(err)
+	}
+	claimed1, err := st.ClaimIMInbound(ctx, now, now.Add(time.Minute), "tok1")
+	if err != nil || claimed1.ID != in1.ID {
+		t.Fatalf("expected immediate wake of first attachment, got %+v err=%v", claimed1, err)
+	}
+	hasLater, err := st.HasLaterPendingIMInbound(ctx, session, claimed1.ID, "u1")
+	if err != nil || !hasLater {
+		t.Fatalf("expected HasLaterPendingIMInbound=true, got %v err=%v", hasLater, err)
+	}
+	claimed1.State, claimed1.Result = "done", domain.IMContextOnly
+	if err := st.FinishIMInbound(ctx, claimed1); err != nil {
+		t.Fatal(err)
+	}
+	claimed2, err := st.ClaimIMInbound(ctx, now, now.Add(time.Minute), "tok2")
+	if err != nil || claimed2.ID != in2.ID {
+		t.Fatalf("expected second attachment, got %+v err=%v", claimed2, err)
+	}
+	claimed2.State, claimed2.Result = "done", domain.IMContextOnly
+	if err := st.FinishIMInbound(ctx, claimed2); err != nil {
+		t.Fatal(err)
+	}
+	claimed3, err := st.ClaimIMInbound(ctx, now, now.Add(time.Minute), "tok3")
+	if err != nil || claimed3.ID != in3.ID {
+		t.Fatalf("expected text message, got %+v err=%v", claimed3, err)
+	}
+	hasLater, err = st.HasLaterPendingIMInbound(ctx, session, claimed3.ID, "u1")
+	if err != nil || hasLater {
+		t.Fatalf("expected HasLaterPendingIMInbound=false on latest msg, got %v err=%v", hasLater, err)
+	}
+	claimed3.State, claimed3.Result = "done", ""
+	if err := st.FinishIMInbound(ctx, claimed3); err != nil {
+		t.Fatal(err)
+	}
+
+	// Mark m1, m2 pending clarification, list, then clear m1 and clear remaining.
+	if err := st.MarkIMPendingClarification(ctx, session, []string{"m1", "m2"}); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := st.ListIMPendingClarification(ctx, session, now.Add(-time.Minute))
+	if err != nil || len(pending) != 2 {
+		t.Fatalf("expected 2 pending materials, got %d err=%v", len(pending), err)
+	}
+	if err := st.ClearIMPendingClarification(ctx, session, []string{"m1"}); err != nil {
+		t.Fatal(err)
+	}
+	pending, err = st.ListIMPendingClarification(ctx, session, now.Add(-time.Minute))
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("expected 1 pending material left, got %d err=%v", len(pending), err)
+	}
+	if err := st.ClearIMPendingClarification(ctx, session, nil); err != nil {
+		t.Fatal(err)
+	}
+	pending, err = st.ListIMPendingClarification(ctx, session, now.Add(-time.Minute))
+	if err != nil || len(pending) != 0 {
+		t.Fatalf("expected 0 pending materials after clear all, got %d err=%v", len(pending), err)
+	}
+}

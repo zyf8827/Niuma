@@ -49,6 +49,8 @@ type Message struct {
 	TicketNumber string    `json:"ticket_number"`
 	Title        string    `json:"title"`
 	Priority     string    `json:"priority"`
+	Source       string    `json:"source,omitempty"`
+	Reporter     string    `json:"reporter,omitempty"`
 	Summary      string    `json:"summary"`
 	Reason       string    `json:"reason,omitempty"`
 	WebURL       string    `json:"web_url,omitempty"`
@@ -84,19 +86,20 @@ func NewService(smtpCfg SMTPConfig, dedupeWindow time.Duration) *Service {
 }
 
 func FormatTitle(m Message) string {
+	title := strings.TrimSpace(strings.NewReplacer("\r", " ", "\n", " ").Replace(m.Title))
+	prefix := "[转人工接管]"
 	switch m.Kind {
 	case KindTicketCreated:
-		return "[新建工单] " + m.TicketNumber
+		prefix = "[新建工单]"
 	case KindTechAssist:
-		return fmt.Sprintf("[技术协助 HITL] %s · %s", m.TicketNumber, m.Title)
+		prefix = "[技术协助 HITL]"
 	case KindIssueConfirmed:
-		return fmt.Sprintf("[已确认缺陷] %s · %s", m.TicketNumber, m.Title)
-	default:
-		if m.Title == "" {
-			return "[转人工接管] " + m.TicketNumber
-		}
-		return fmt.Sprintf("[转人工接管] %s · %s", m.TicketNumber, m.Title)
+		prefix = "[已确认缺陷]"
 	}
+	if title == "" {
+		return prefix + " " + m.TicketNumber
+	}
+	return fmt.Sprintf("%s %s · %s", prefix, m.TicketNumber, title)
 }
 
 // Send dispatches a notification to all targets with deduplication by (ticket, kind, level).
@@ -175,16 +178,34 @@ func (s *Service) sendWebhook(ctx context.Context, t Target, msg Message) error 
 	return nil
 }
 
+func formatSource(msg Message) string {
+	source := strings.TrimSpace(msg.Source)
+	reporter := strings.TrimSpace(msg.Reporter)
+	switch {
+	case source != "" && reporter != "":
+		return fmt.Sprintf("%s（%s）", source, reporter)
+	case source != "":
+		return source
+	case reporter != "":
+		return reporter
+	default:
+		return ""
+	}
+}
+
 func dingTalkMarkdown(msg Message) string {
 	md := "### " + FormatTitle(msg)
-	if msg.Priority != "" {
-		md += "\n- **优先级**：" + msg.Priority
+	if src := formatSource(msg); src != "" {
+		md += "\n- **来源**：" + src
 	}
-	if msg.Summary != "" {
-		md += "\n- **摘要**：" + msg.Summary
+	if p := strings.TrimSpace(msg.Priority); p != "" {
+		md += "\n- **优先级**：" + p
 	}
-	if msg.Reason != "" {
-		md += "\n- **原因**：" + msg.Reason
+	if summary := strings.TrimSpace(msg.Summary); summary != "" && summary != strings.TrimSpace(msg.Title) {
+		md += "\n- **摘要**：" + summary
+	}
+	if reason := strings.TrimSpace(msg.Reason); reason != "" {
+		md += "\n- **原因**：" + reason
 	}
 	if msg.WebURL != "" {
 		md += fmt.Sprintf("\n- [点击前往 Web 处理](%s)", msg.WebURL)
@@ -195,6 +216,9 @@ func dingTalkMarkdown(msg Message) string {
 func emailBody(from string, emails []string, msg Message) string {
 	body := fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: %s\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n",
 		from, strings.Join(emails, ","), mime.QEncoding.Encode("UTF-8", FormatTitle(msg)))
+	if src := formatSource(msg); src != "" {
+		body += "来源: " + src + "\n"
+	}
 	if msg.Summary != "" {
 		body += msg.Summary + "\n\n"
 	}

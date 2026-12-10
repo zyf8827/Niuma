@@ -218,6 +218,7 @@ func (s *Server) deliverAssist(ctx context.Context, item domain.AssistDelivery) 
 	sendCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	msg := notify.Message{Kind: notify.KindTechAssist, TicketID: tk.ID, TicketNumber: tk.Number, Title: tk.Title, Priority: tk.Priority,
+		Source: tk.SourceLabel(), Reporter: strings.TrimSpace(tk.ReporterName),
 		Summary: tk.TechAssistPrompt, Reason: "需要技术人员协助验证", WebURL: config.PublicTicketURL(s.publicBaseURL(), tk.ID), Timestamp: time.Now().UTC()}
 	return s.sendAssistTarget(sendCtx, notifier, prj, target, msg)
 }
