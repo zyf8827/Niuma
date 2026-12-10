@@ -74,6 +74,8 @@ type Server struct {
 	ticketMu       sync.Mutex
 	ticketRunning  int
 	ticketProjects map[string]int
+
+	memoryReflections sync.Map
 }
 
 func (s *Server) SetScheduler(sched ScheduleLookup) {
@@ -315,9 +317,7 @@ func publicProject(p *domain.Project) domain.Project {
 	public.AgentConfig.Dispatcher = p.AgentConfig.Dispatcher.Resolved()
 	policy := &public.AgentConfig.NotifyPolicy
 	policy.TechAssistTargets = redactedAssistTargets(policy.TechAssistTargets)
-	policy.HasTicketEventWebhook = policy.TicketEventWebhookURL != ""
-	policy.HasTicketEventSignSecret = policy.TicketEventSignSecret != ""
-	policy.TicketEventWebhookURL, policy.TicketEventSignSecret = "", ""
+	// 工单通知的钉钉 Webhook 与加签密钥按产品要求明文回显（见 AGENTS.md 凭证例外）；其余 Webhook 仍只写不回显。
 	policy.EscalationWebhookURL = ""
 	policy.TechAssistWebhookURL = ""
 	policy.IssueConfirmedWebhookURL = ""
@@ -481,7 +481,6 @@ func (s *Server) handleUpdateAgentConfig(w http.ResponseWriter, r *http.Request)
 	notification.TicketEventWebhookURL = strings.TrimSpace(notification.TicketEventWebhookURL)
 	notification.TicketEventSignSecret = strings.TrimSpace(notification.TicketEventSignSecret)
 	notification.TicketEventKeyword = strings.TrimSpace(notification.TicketEventKeyword)
-	notification.HasTicketEventWebhook, notification.HasTicketEventSignSecret = false, false
 	if notification.TicketEventWebhookURL != "" {
 		if _, err := notify.ParseDingTalkWebhookURL(notification.TicketEventWebhookURL); err != nil {
 			writeErr(w, http.StatusBadRequest, "请填写钉钉群机器人 HTTPS Webhook")
@@ -715,18 +714,12 @@ func (s *Server) handleTriggerMemoryReflect(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	samples, err := s.store.ListTickets(r.Context(), store.TicketFilter{ProjectID: p.ID})
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "无法读取工单样本")
-		return
-	}
-	if len(samples) == 0 {
-		writeErr(w, http.StatusConflict, "当前项目没有可供反思的工单")
-		return
-	}
-	const maxSamples = 20
 	c := curator.New(s.store, s.kb, s.mem, s.llmGateway(llmCfg))
-	commit, err := s.reflectRoleMemory(r.Context(), c, p, role, samples[:min(len(samples), maxSamples)], resolved.ProfileName)
+	commit, err := s.reflectRoleMemory(r.Context(), c, p, role, resolved.ProfileName)
+	if errors.Is(err, store.ErrConflict) {
+		writeErr(w, http.StatusConflict, "该角色正在反思，请稍后重试")
+		return
+	}
 	if errors.Is(err, memory.ErrMemoryChanged) {
 		writeErr(w, http.StatusConflict, "反思期间记忆已被修改，请重试")
 		return
@@ -736,8 +729,12 @@ func (s *Server) handleTriggerMemoryReflect(w http.ResponseWriter, r *http.Reque
 		writeErr(w, http.StatusInternalServerError, "记忆反思失败，请检查模型和记忆变更记录")
 		return
 	}
+	message := "记忆反思已完成"
+	if commit == "" {
+		message = "本轮没有可写入的新经验，记忆未更新"
+	}
 	writeJSON(w, http.StatusOK, map[string]string{
-		"status": "completed", "git_commit": commit, "message": "记忆反思已完成",
+		"status": "completed", "git_commit": commit, "message": message,
 	})
 }
 

@@ -60,13 +60,14 @@ type Tool interface {
 收件箱和工具守卫：
 
 - **收件箱双模式**（借鉴 pi）：`steer` 在下一步 LLM 调用前插入；`follow_up` 只在 Agent 本要停下时触发新一轮。工单 Agent 从持久队列读取 `steer` 批次。正在执行的工具批次完成后，在下一步读取新材料。
+- **停滞守卫**（`EnableStallGuard`）：工单 Agent 运行时启用轻量停滞检测，对连续重复或无命中检索、同一工具连续 3 次出错、`bash` 多次 `sleep` 轮询以及耗时过半未收束等情况通过 `steer` 注入一次去重提醒。
 - **`BeforeToolCall` 钩子**：返回非空原因即拒绝执行，结果为 `blocked by hook: ...`。
 
 工单 Agent 按工单持久化会话。每次唤醒恢复已完成的对话、工具调用及结果，再追加新增时间线和资料位置。检查点放在沙箱外的 `<data_dir>/agent_sessions/<工单 ID>.json`，保存对话和已并入对话的补充事件 ID。模型成功处理上下文且运行正常结束后，worker 随主任务确认收到的补充事件。运行中断时，持久队列和检查点用于续接。运行预算和工单状态仍决定何时暂停及唤醒。
 
 ## 3. 上下文压缩（`runtime/compaction.go`）
 
-- 触发条件：估算上下文超过 `MaxContextTokens` 的 70%。估算优先用最近一次真实用量，加上其后消息的估算值（约 3 字节折 1 token）。
+- 触发条件：估算上下文超过 `MaxContextTokens` 的 70%。估算优先用最近一次真实用量，加上其后消息的估算值（约 3 字节折 1 token）。此外，当模型因上下文超长返回 `ErrContextLengthExceeded`（HTTP 400）时，`Runner` 会调用 `ForceCompact` 强制压缩旧前缀并重试当前步一次。
 - 保留尾部 `KeepRecentTokens`（默认 20000）的消息原文，且不让保留段以工具结果开头；其余前缀交给模型生成结构化检查点（`Goal / Verified Facts / Progress / Next Steps`），并附上 `<read-files>`、`<modified-files>` 两份文件清单。
 - 压缩结果是一条 `user` 消息，包在 `<summary>` 里，替换掉原前缀；系统提示词始终保留。
 - 迁移和工单 Agent 已按模型档位的 `max_context` 传入 `CompactionConfig`（`ticketagent.RunOnce` 经 `opts.MaxContext`、`kbmigrator` 经 `req.MaxContextTokens`）；未传 `MaxContextTokens` 的调用方不会触发压缩。
@@ -76,7 +77,7 @@ type Tool interface {
 对 `domain.Conclusion` 逐条校验，任何一条不过即拒绝：
 
 1. `evidence` 不能为空。
-2. `user_advice` 必填（面向提问人的非技术建议）。
+2. `summary` 和 `user_advice` 必填（排查结果和面向提问人的非技术建议）。仅填「口径核对中」「排查中」等已知进度占位语时拒绝提交。
 3. `confidence=high` 时 `unverified_gaps` 必须为空。
 4. `confidence=low` 直接拒绝——低置信结论不能作为答复发出。
 5. 每条证据按类型校验：
@@ -149,9 +150,9 @@ type Tool interface {
 - 备用档位按项目场景、项目角色、系统场景、系统角色、全局通用备用档位、主档位的 `fallback` 依次查找，采用第一组可用档位。项目留空时继承全局配置。一个运行内切换至备用档位后，后续调用（含上下文压缩、并入本轮的补充材料和工单超时交接）从该备用档位继续，失败时可使用列表中的下一档，下一次唤醒重新尝试主档位。档位保留各自的参数、输入模态和供应商凭证。
 - 百炼按 `Arrearage` 和额度提示区分欠费与临时限流。方舟区分欠费 `403 AccountOverdueError` 与请求频率或突发流量触发的 429。DeepSeek 用 402 表示余额不足，用 429 和 503 表示限流与过载。 [百炼错误码](https://www.alibabacloud.com/help/en/model-studio/error-code) · [方舟错误码](https://docs.volcengine.com/docs/ark/error-codes?lang=zh) · [DeepSeek 错误码](https://api-docs.deepseek.com/zh-cn/quick_start/error_codes/)
 - MiMo 的 429 既可能是限流也可能是 Token Plan 已耗尽。GLM 的 429 以业务码区分，如 `1302` 和 `1305` 可重试，`1113`、`1308` 和 `1310` 切换档位。Kimi Code 的 429 根据消息区分周期额度和临时过载。无法从响应确认额度耗尽时按临时限流处理。 [MiMo 错误码](https://mimo.mi.com/docs/zh-CN/api/guidance/error-codes) · [智谱错误码](https://docs.bigmodel.cn/cn/faq/api-code) · [Kimi Code 错误参考](https://www.kimi.com/code/docs/en/kimi-code/error-reference)
-- `Chat` 按档位的 `thinking_replay` 从 SSE 或 JSON 保留 `reasoning_content`，也接收 vLLM 的 `reasoning`，与正文分开保存。历史消息只向原供应商、端点和模型回传，工单检查点也保存这些字段。工具消息始终发送 `content`，包括空输出。上下文压缩保留尾部消息中的思考内容，摘要只使用正文和工具记录。百炼摘要模式下保存并原样回传 `encrypted_content`。带思考内容的请求若收到 HTTP 错误，只记录状态码，避免错误响应回显历史思考。配置与自动策略见[本地运行与配置](本地运行与配置.md#模型思考内容回传)。
-- 带工具的工单对话按主档位和每个降级档位的输入模态独立组装请求。图片使用 `image_url`（JPEG、PNG、WebP、GIF），音频使用 `input_audio`（WAV、MP3），视频使用 `video_url`（MP4、MOV、WebM）。从当前工单的普通附件和技术协助附件中优先选最近更新的文件，每次最多 8 个、合计 16 MiB 原始数据。附件字节仅进入对话请求，工单检查点保存文本和工具记录。
-- 支持图片、音频或视频的档位分别省去 `ocr_parse`、`audio_transcribe` 或 `video_extract_frames`。语音转写工具需要配置 ASR 档位，单个音频上限为 24 MiB。扫描件 PDF 由提供 `ocr_parse` 的档位处理。`visual_similar_search` 始终提供。
+- `Chat` 按档位的 `thinking_replay` 从 SSE 或 JSON 保留 `reasoning_content`，也接收 vLLM 的 `reasoning`，与正文分开保存。历史消息只向原供应商、端点和模型回传，工单检查点也保存这些字段。工具消息始终发送 `content`，包括空输出。上下文压缩保留尾部消息中的思考内容，摘要只使用正文和工具记录。百炼摘要模式下保存并原样回传 `encrypted_content`。非思考请求收到 HTTP 错误时在错误中保留脱敏后的 `code`/`param`/`message` 摘要；带思考内容的请求收到 HTTP 错误时不回显错误响应 `message` 正文（仍保留结构化 `code`/`type`/`param` 并识别超长错误）。配置与自动策略见[本地运行与配置](本地运行与配置.md#模型思考内容回传)。
+- 带工具的工单对话按主档位和每个降级档位的输入模态独立组装请求。图片使用 `image_url`（JPEG、PNG、WebP、GIF），音频使用 `input_audio`（WAV、MP3），视频使用 `video_url`（MP4、MOV、WebM）。从当前工单的普通附件和技术协助附件中优先选最近更新的文件，每次最多 8 个、合计 16 MiB 原始数据。配置了专用 OCR 档位时，不再在每轮对话预塞原始图片，改由 `ocr_parse` 按需识别。附件字节仅进入对话请求，工单检查点保存文本和工具记录。
+- 支持音频或视频的档位分别省去 `audio_transcribe` 或 `video_extract_frames`。`ocr_parse` 始终暴露给模型，并支持 `mode=ocr`（专用 OCR → 当前激活对话模型视觉 → 沙箱离线 RapidOCR 自动降级，扫描件 PDF 自动跳过纯图像远端分支）与 `mode=vision`（优先当前对话模型视觉理解界面布局）；`video_extract_frames` 默认按场景变化抽取关键帧并登记带时间戳的受控 `frame_id` 到 `<workspace>/.media/manifest.json`，结果在工作区内缓存并记录识别原文供证据核验。语音转写工具需要配置 ASR 档位，单个音频上限为 24 MiB。`visual_similar_search` 始终提供。
 - `Redactor` 是预留的出站脱敏钩子，目前只有空实现。
 - 模型档位解析 `ResolveModel(role, projectModels, systemLLM)` 是四级继承：**Project 角色 > Project 默认 > 系统角色默认 > 系统全局默认**。档位名不存在或一路为空都返回错误。支持 `dispatcher / ticket / curator / memory_reflect / dws_correlation / kb_migrator`；其中 `kb_migrator` 优先使用项目知识库迁移档位，其次使用系统知识库迁移档位，均留空时沿用 `curator` 的解析结果。
 - 档位与 provider 只在系统配置里定义；Project 的 `models` 只能填已有档位名或留空。

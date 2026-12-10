@@ -1,5 +1,5 @@
 import { DownOutlined, ExpandAltOutlined, RightOutlined, ShrinkOutlined } from '@ant-design/icons';
-import { Button, Space, Tag, Timeline, Typography } from 'antd';
+import { Button, Card, Space, Tag, Timeline, Typography } from 'antd';
 import { useMemo, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { projectSectionPath } from '../layouts/projectSections';
@@ -749,6 +749,24 @@ function describeEvent(ev: TicketEvent, projectId: string): Description {
     default:
       return { ...base, summary: <Quote>{truncateLine(JSON.stringify(ev.payload), 200)}</Quote> };
   }
+}
+
+export function TicketHandoffCard({ event }: { event: TicketEvent }) {
+  const result = textOf(event.payload.result);
+  const gaps = textOf(event.payload.gaps);
+  const nextStep = textOf(event.payload.next_step);
+  const status = handoffStatusLabels[textOf(event.payload.handoff_status)];
+  if (!result && !gaps && !nextStep) return null;
+  return (
+    <Card title="排查阶段结论与交接" extra={formatTimelineTime(event.created_at)}>
+      <Space direction="vertical" size={12} style={{ width: '100%' }}>
+        {status && <Typography.Text type="secondary">{status}</Typography.Text>}
+        {result && <Field label="阶段性结论">{result}</Field>}
+        {gaps && <Field label="待核对事项">{gaps}</Field>}
+        {nextStep && <Field label="接手后优先处理">{nextStep}</Field>}
+      </Space>
+    </Card>
+  );
 }
 
 export function TicketTimeline({ events, projectId }: { events: TicketEvent[]; projectId: string }) {

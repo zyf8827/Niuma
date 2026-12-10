@@ -805,7 +805,7 @@ export function ProjectDetailPage() {
           extra={
             isSuperAdmin ? (
               <Button icon={<SyncOutlined />} loading={reflectMut.isPending} onClick={() => reflectMut.mutate()}>
-                立即反思更新
+                立即反思
               </Button>
             ) : undefined
           }

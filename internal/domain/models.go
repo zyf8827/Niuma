@@ -326,8 +326,6 @@ type ProjectNotifyPolicy struct {
 	TicketEventWebhookURL    string              `json:"ticket_event_webhook_url,omitempty"`
 	TicketEventSignSecret    string              `json:"ticket_event_sign_secret,omitempty"`
 	TicketEventKeyword       string              `json:"ticket_event_keyword,omitempty"`
-	HasTicketEventWebhook    bool                `json:"has_ticket_event_webhook,omitempty"`
-	HasTicketEventSignSecret bool                `json:"has_ticket_event_sign_secret,omitempty"`
 	TechAssistTargets        *[]TechAssistTarget `json:"tech_assist_targets,omitempty"`
 	TechAssistTimeoutMinutes int                 `json:"tech_assist_timeout_minutes"`
 	TechAssistOnTimeout      string              `json:"tech_assist_on_timeout"` // remind_only | escalate
@@ -443,6 +441,7 @@ type TicketParticipant struct {
 }
 
 type Ticket struct {
+	StatusRevision    int64               `json:"-"`
 	Revision          int64               `json:"-"`
 	ID                string              `json:"id"`
 	ProjectID         string              `json:"project_id"`

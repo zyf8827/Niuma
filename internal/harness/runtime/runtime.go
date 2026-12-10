@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -54,6 +55,7 @@ type RunRequest struct {
 	LoadSteering       func(context.Context) (string, error) // Optional source of a batch of steering input.
 	BeforeToolCall     BeforeToolCallHook                    // Optional pre-execution hook
 	OnEvent            EventSink
+	EnableStallGuard   bool
 }
 
 type RunResult struct {
@@ -142,6 +144,7 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (*RunResult, error) {
 	remindedToYield := false
 	lastUsageTokens := 0
 	lastUsageMsgIdx := -1
+	stall := newStallDetector(req.EnableStallGuard, started, req.Limits.MaxElapsed)
 	appendInbox := func(item InboxMessage) {
 		messages = append(messages, llm.Message{Role: "user", Content: item.Content})
 		emit("inbox_message", map[string]string{"mode": string(item.Mode), "content": item.Content})
@@ -244,13 +247,32 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (*RunResult, error) {
 		}
 
 		res.Steps = step
-		emit("llm_request", map[string]any{"step": step, "profile": req.ProfileName, "message_count": len(messages)})
-
-		resp, err := r.provider.Chat(ctx, llm.ChatRequest{
-			ProfileName: req.ProfileName,
-			Messages:    messages,
-			Tools:       toolDefs,
-		})
+		var resp *llm.ChatResponse
+		var err error
+		for attempt := 0; attempt < 2; attempt++ {
+			emit("llm_request", map[string]any{"step": step, "profile": req.ProfileName, "message_count": len(messages)})
+			resp, err = r.provider.Chat(ctx, llm.ChatRequest{
+				ProfileName: req.ProfileName,
+				Messages:    messages,
+				Tools:       toolDefs,
+			})
+			if err == nil || attempt > 0 || !errors.Is(err, llm.ErrContextLengthExceeded) {
+				break
+			}
+			compacted, didCompact, cerr := ForceCompact(ctx, r.provider, req.ProfileName, messages, req.Compaction)
+			if cerr != nil || !didCompact {
+				break
+			}
+			oldCount := len(messages)
+			messages = compacted
+			lastUsageTokens = 0
+			lastUsageMsgIdx = -1
+			res.Compactions++
+			emit("compaction", map[string]any{"before_messages": oldCount, "after_messages": len(messages), "emergency": true})
+			if saveErr := saveHistory(); saveErr != nil {
+				return res, saveErr
+			}
+		}
 		if err != nil {
 			emit("error", map[string]string{"step": fmt.Sprintf("%d", step), "error": err.Error()})
 			res.StopReason = "error"
@@ -340,6 +362,10 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (*RunResult, error) {
 		if shouldYield {
 			res.StopReason = "yield"
 			return res, nil
+		}
+		if hint := stall.observeBatch(resp.Message.ToolCalls, results); hint != "" {
+			appendInbox(InboxMessage{Mode: InboxSteer, Content: hint})
+			dirty = true
 		}
 	}
 }

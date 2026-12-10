@@ -100,7 +100,7 @@ func TestTicketWorker_UsesEachModelsNativeMediaAndFallbackTools(t *testing.T) {
 
 		switch req.Model {
 		case "vision":
-			if seen["ocr_parse"] || seen["video_extract_frames"] || !seen["audio_transcribe"] ||
+			if !seen["ocr_parse"] || seen["video_extract_frames"] || !seen["audio_transcribe"] ||
 				!strings.Contains(body, `"url":"data:image/png;base64,aW1hZ2UgZml4dHVyZQ=="`) ||
 				!strings.Contains(body, `"url":"data:video/mp4;base64,dmlkZW8gZml4dHVyZQ=="`) ||
 				!strings.Contains(body, "tech_assist/error.png") || strings.Contains(body, "ignored.png") ||
@@ -171,5 +171,80 @@ func TestTicketWorker_UsesEachModelsNativeMediaAndFallbackTools(t *testing.T) {
 	defer modelsMu.Unlock()
 	if got := strings.Join(models, ","); got != firstRun+",vision,audio,text" {
 		t.Fatalf("expected a new wake to retry the primary, got %s", got)
+	}
+}
+
+func TestTicketWorker_DedicatedOCRSkipsPreloadingImagesAndUsesOCRProfile(t *testing.T) {
+	ctx := t.Context()
+	st := store.NewMemoryStore()
+	project := &domain.Project{ID: "p_ocr", Key: "OCRTEST", Name: "OCR Test"}
+	if err := st.CreateProject(ctx, project); err != nil {
+		t.Fatal(err)
+	}
+	tk := &domain.Ticket{
+		ID: "tkt_ocr_first", ProjectID: project.ID, Number: "OCRTEST-1", Title: "截图报错",
+		Status: domain.TicketStatusInvestigating, HandlingMode: domain.HandlingModeAI,
+	}
+	created := newTicketEvent(tk.ID, "status_changed", "system", nil)
+	created.AgentTrigger = "ticket.created"
+	if err := st.CreateTicket(ctx, tk, created); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.Default()
+	cfg.Storage.DataDir = t.TempDir()
+	dir := filepath.Join(cfg.Storage.DataDir, "attachments", tk.ID)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "shot.png"), []byte("png-data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var usedOCR, sawPreloadedImage bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Model    string               `json:"model"`
+			Messages json.RawMessage      `json:"messages"`
+			Tools    []llm.ToolDefinition `json:"tools"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Model == "dedicated-ocr" {
+			usedOCR = true
+			_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"错误码 E_CERT_403"}}]}`)
+			return
+		}
+		body := string(req.Messages)
+		if strings.Contains(body, `"type":"image_url"`) {
+			sawPreloadedImage = true
+		}
+		if strings.Contains(body, "E_CERT_403") {
+			_, _ = io.WriteString(w, `{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"done","type":"function","function":{"name":"submit_conclusion","arguments":"{\"problem_phenomenon\":\"截图报错 E_CERT_403\",\"summary\":\"证书权限错误\",\"user_advice\":\"请检查证书配置\",\"confidence\":\"high\",\"evidence\":[{\"type\":\"media\",\"file_id\":\"shot.png\",\"excerpt\":\"E_CERT_403\"}]}"}}]}}]}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"ocr1","type":"function","function":{"name":"ocr_parse","arguments":"{\"file_id\":\"shot.png\"}"}}]}}]}`)
+	}))
+	defer srv.Close()
+
+	cfg.LLM.Providers["test"] = config.ProviderConfig{BaseURL: srv.URL, APIKey: "k"}
+	cfg.LLM.DefaultModelProfile = "main_vl"
+	cfg.LLM.ModelProfiles["main_vl"] = config.ModelProfile{
+		Provider: "test", Model: "main-vl", InputModalities: []config.InputModality{config.InputImage},
+	}
+	cfg.LLM.ModelProfiles["ocr_prof"] = config.ModelProfile{
+		Kind: config.ModelKindOCR, Provider: "test", Model: "dedicated-ocr",
+	}
+	cfg.LLM.RoleDefaultProfiles["ocr"] = "ocr_prof"
+
+	s := NewServer(cfg, st, nil, nil, nil, nil, slog.Default())
+	if err := s.ProcessTicketAgentEvent(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !usedOCR || sawPreloadedImage {
+		t.Fatalf("expected dedicated OCR without preloading images into chat, usedOCR=%v sawPreloadedImage=%v", usedOCR, sawPreloadedImage)
+	}
+	updated, err := st.GetTicket(ctx, tk.ID)
+	if err != nil || updated.Status != domain.TicketStatusAnswered {
+		t.Fatalf("expected answered ticket, got %+v err=%v", updated, err)
 	}
 }

@@ -43,7 +43,7 @@
 | `PATCH /projects/{id}` | 仅超管。用 `{name}` 修改项目显示名称，项目代号与链接保持原样 |
 | `DELETE /projects/{id}` | 仅超管。请求体 `{confirmation}` 必须与当前「项目代号/项目名称」完全一致，不符返回 `409`。删除项目、工单、IM 记录、运行记录与配置。磁盘上的知识库、记忆文件和历史模型用量保留，项目代号不可复用 |
 | `PUT /projects/{id}/profile` | 更新项目档案 `profile_md` |
-| `PUT /projects/{id}/agent-config` | **整体替换** `agent_config`；模型字段（含 `models.kb_migrator` 和 `models.role_fallback_profiles`）必须是系统已定义且类型匹配的档位名或留空，`memory.reflect_cron` 必须是合法的五段式 Cron（可带 `TZ=` 前缀，留空按 `0 3 * * *`），否则 400。通知 Webhook、外部源 `dsn` / `headers` 只写不回显，省略原字段时保留已有值。工单通知使用 `notify_policy.ticket_event_emails`（逗号分隔）、`ticket_event_webhook_url`、`ticket_event_sign_secret`、`ticket_event_keyword`。Webhook 和加签密钥的配置状态通过 `has_ticket_event_webhook` 和 `has_ticket_event_sign_secret` 返回，传空字符串清除对应值 |
+| `PUT /projects/{id}/agent-config` | **整体替换** `agent_config`；模型字段（含 `models.kb_migrator` 和 `models.role_fallback_profiles`）必须是系统已定义且类型匹配的档位名或留空，`memory.reflect_cron` 必须是合法的五段式 Cron（可带 `TZ=` 前缀，留空按 `0 3 * * *`），否则 400。升级/技术协助/缺陷确认通知 Webhook、外部源 `dsn` / `headers` 只写不回显，省略原字段时保留已有值。工单通知使用 `notify_policy.ticket_event_emails`（逗号分隔）、`ticket_event_webhook_url`、`ticket_event_sign_secret`、`ticket_event_keyword`；其中 Webhook 与加签密钥在项目响应中明文回显，保存按提交值写入，传空字符串清除对应值，省略则保留原值 |
 | `POST /projects/{id}/external-sources/test` | 仅超管。测试项目外部知识源（MCP / 只读 SQL / 钉钉文档）连通性，返回 `ok` 与耗时 |
 | `GET /projects/{id}/repos` | 已登录可读。列出项目配置的代码仓库（含 `has_secret`、`last_synced_at` 与脱敏后的 `last_sync_error`，不含 `secret`） |
 | `POST /projects/{id}/repos`、`PUT`、`DELETE /projects/{id}/repos/{repo_id}` | 仅管理员。新增、更新、删除项目代码仓库；更新时 `secret` 留空保留原值，传 `clear_secret=true` 清除 |
@@ -52,7 +52,7 @@
 | `GET`、`PUT /projects/{id}/agent-memory/{role}` | 读取、人工编辑私有记忆（写 Git 提交与变更记录） |
 | `GET /projects/{id}/agent-memory/{role}/changes` | 记忆变更记录，按时间倒序分页。`limit` 默认 10、最大 100，`offset` 默认 0；返回 `items`（空页为 `[]`）与 `total` |
 | `GET /projects/{id}/agent-memory/{role}/changes/{commit}/diff` | 指定提交对该角色 `MEMORY.md` 的统一 diff：`commit`、`date`、`author`、`message`、`diff`（该提交未改动文件时为空串）。`commit` 不是十六进制对象名返回 `400`，提交不存在返回 `404` |
-| `POST /projects/{id}/agent-memory/{role}/reflect` | 仅超管。同步反思当前项目最近 20 张工单，成功返回 `200`、`status=completed`、`git_commit` 与 `message`。无样本或记忆并发修改返回 `409` |
+| `POST /projects/{id}/agent-memory/{role}/reflect` | 仅超管。同步反思该角色最多 20 张待评估状态变化的工单，成功返回 `200`、`status=completed`、`git_commit` 与 `message`。无新经验时 `git_commit` 为空。同角色已有反思在运行或记忆并发修改时返回 `409` |
 | `POST /projects/{id}/agent-memory/{role}/rollback` | `git revert` 指定提交 |
 | `GET /projects/{id}/kb/tree` | 知识库目录（含 frontmatter） |
 | `GET`、`PUT`、`DELETE /projects/{id}/kb/file` | 读、写、删知识条目；读与删用查询参数 `path`，写带 `path`、`content`、`reason` |
@@ -157,10 +157,11 @@ web/src/
 - 表格用固定列宽（`tableLayout="fixed"` 加数值 `scroll.x`），让一列弹性伸缩并截断；窄屏下整表横向滚动，操作列用 `fixed: 'right'` 保持可见。不要用 `scroll={{ x: 'max-content' }}`，列宽会退化成最小宽度，小屏上把操作列挤出视口。卡片里带工具栏的表格（工单表）加 `niuma-table-card--with-toolbar`，单元格左右内边距 16px，与工具栏、分页对齐；其它表格保持 antd 小号表格的 8px。列宽要把内边距算进去。
 - 工单详情的「问题描述」默认展示正文，未关闭的工单可点「编辑」更新。「问题研判」由 AI 发布，有已发布记录时只读展示。附件列表中的图片可点「预览」打开。
 - 工单详情的「工单时间线」默认只显示事件类型、操作者、时间与可读摘要（`TicketTimeline`）；点击单条或「全部展开」才渲染结构化详情和原始 payload。事件按发生时间先后排列，建单时一并归入的 IM 消息显示其实际发送时间，因此排在受理之前。
+- 工单因排查达到上限转人工后，登录详情在答复上方直接显示最近一次排查阶段结论、待核对事项和接手动作。完整检查过程和证据仍可从时间线展开。
 - 项目详情「角色记忆」的「变更历史」（`MemoryChangeHistory`）默认显示最近 10 条，每条带提交号、摘要、操作者与时间。超过 10 条时底部出现「查看更多（还有 N 条）」，每点一次向后端取 10 条；切换角色或离开页面后回到前 10 条。点「查看变更」在抽屉里按行显示该提交对 `MEMORY.md` 的 diff，新增行绿底、删除行红底。
 - 界面文案中文，全局 `ConfigProvider locale={zhCN}`。
 - `web/` 没有 ESLint / Prettier 配置，质量门禁只有 `tsc -b`（`noUnusedLocals` 与 `noUnusedParameters` 开启，未使用的变量会让构建失败）。
-- IM 机器人回复和钉钉结论卡片打开 `/public/tickets/{id}/{signature}`。公开页只读，使用响应式布局，优先显示答复。列表与详情使用同一套来源显示规则。内部页优先显示问题现象，随后显示同一份答复和技术结论，工单关联位于侧栏。持有链接即可查看，签名使用存储目录中的 `ticket-link.key`，部署时需持久化该目录，多实例需共用签名密钥。
+- IM 机器人回复和钉钉结论卡片打开 `/public/tickets/{id}/{signature}`。公开页只读，使用响应式布局，优先显示答复。列表与详情使用同一套来源显示规则。内部页优先显示问题现象，随后显示同一份答复和技术结论，工单关联位于侧栏。持有链接即可查看，签名使用存储目录中的 `ticket-link.key`，部署时需持久化该目录，多实例需共用签名密钥。校验签名前会把 URL 末尾签名合法字符集（base64url 字母表）之外的尾部标点截掉，避免 IM 把 markdown 链接的右括号并进链接导致打不开。
 - 已登录页面通过 `GET /live` 在状态变化时刷新运行拓扑、工单列表和工单详情。打开「运行状态」时卡片淡入。所有运行中的 Agent 卡片高亮并显示流动边缘，记忆反思采用实际运行记录。光球由 `flow` 事件触发，从源卡片飞向目标卡片。未关闭工单保留卡片，以显示结束后的结果交接。系统设置为减少动态效果时停用这些动画。工单详情在最近一次运行进入 `running` 时另订阅该运行的步骤 SSE。
 - 登录页的演示账号文案只在 Vite 开发服务器渲染，并且 `GET /auth/login-options` 的 `dev_seed` 为 true。生产构建会把这段文案编译掉。
 

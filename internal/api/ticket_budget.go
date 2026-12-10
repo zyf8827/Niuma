@@ -25,7 +25,7 @@ const ticketHandoffPrompt = `你正在编写工单的内部排查阶段结论，
 - phenomenon：原始现象、用户想确认什么、已知版本、入口或操作及实际与预期差异。只写资料已给的细节，标明仍有歧义的对象。
 - checks：按顺序简述实际做过的关键步骤。每项写「检查对象/操作 → 观察到的结果」，保留便于复核的文件、日志或知识条目。区分无命中、工具失败、源码核对与现场复现。
 - evidence：最多 5 条支持阶段性结论的关键摘录，每条用 {"type":"code|kb|log|tech_assist","repo":"","path":"","file_id":"","source":"","excerpt":""}。优先选能证明条件、差异或失败的原文。代码路径使用仓库相对路径，excerpt 使用连续原文，不附工具行号。没有可引用原文时返回 []。
-- result：阶段性结论或排查结果。逐项写清已确认的事实、排除项及适用条件，将代码层面的可能性与现场已验证结果区分开。未能确认根因时明确写明。
+- result：阶段性结论或排查结果。逐项写清已确认的事实、排除项及适用条件，区分提问人口述、截图或录屏实际显示、工具结果与代码层面的可能性。不要用未经核验的口述或工具推测排除现场故障。未能确认根因时明确写明。
 - gaps：仍待核对的事项及缺少的现场材料，有候选解释时标为待验证。
 - next_step：给接班人的 1–3 项可执行动作，说明向谁取什么信息、拿到后核对什么。
 只输出 JSON。缺材料时说明缺口，避免根据猜测定性。`
@@ -254,10 +254,19 @@ func (s *Server) escalateTicketBudget(ctx context.Context, prj *domain.Project, 
 		return err
 	}
 	report["message"] = "自动排查达到上限，已转人工，待接手"
+	notifySummary := "自动排查达到预算上限"
+	switch stopReason, _ := report["stop_reason"].(string); stopReason {
+	case "missing_outcome":
+		report["message"] = "智能体本轮未提交处理结论，已保存阶段交接并转人工，待接手"
+		notifySummary = "智能体本轮未提交处理结论，已转人工"
+	case "error":
+		report["message"] = "自动排查异常中断，已保存阶段交接并转人工，待接手"
+		notifySummary = "自动排查异常中断，已转人工"
+	}
 	event := newTicketEvent(tk.ID, "agent_budget_exhausted", "system", report)
 	if err := s.store.UpdateTicket(ctx, tk, event); err != nil {
 		return err
 	}
-	s.NotifyTicket(ctx, prj, tk, notify.KindEscalation, "initial", "自动排查达到预算上限")
+	s.NotifyTicket(ctx, prj, tk, notify.KindEscalation, "initial", notifySummary)
 	return nil
 }

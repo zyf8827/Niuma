@@ -8,7 +8,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -93,6 +95,8 @@ func BuildSceneKeyframeArgs(videoPath, outPattern string, sceneThreshold float64
 	}
 }
 
+const rangeFrameLimit = 40
+
 // BuildRangeFrameArgs extracts dense frames in [startSec, endSec] at fps (capped at 5 fps) for Agent deep-dive.
 func BuildRangeFrameArgs(videoPath, outPattern string, startSec, endSec, fps float64) []string {
 	if startSec < 0 {
@@ -116,9 +120,44 @@ func BuildRangeFrameArgs(videoPath, outPattern string, startSec, endSec, fps flo
 		"-to", fmt.Sprintf("%.2f", endSec),
 		"-i", videoPath,
 		"-vf", fmt.Sprintf("fps=%.2f,scale='min(1280,iw)':-2", fps),
-		"-frames:v", "40",
+		"-frames:v", fmt.Sprint(rangeFrameLimit),
 		outPattern,
 	}
+}
+
+var showinfoPTSTimeRe = regexp.MustCompile(`pts_time:([0-9]+(?:\.[0-9]+)?)`)
+
+// WithShowinfo enables info logging and appends showinfo so ffmpeg prints frame pts_time values.
+func WithShowinfo(args []string) []string {
+	out := make([]string, len(args))
+	copy(out, args)
+	for i := 0; i < len(out)-1; i++ {
+		if out[i] == "-loglevel" {
+			out[i+1] = "info"
+		}
+		if out[i] == "-vf" {
+			out[i+1] += ",showinfo"
+		}
+	}
+	return out
+}
+
+// ParseShowinfoTimes extracts pts_time seconds from ffmpeg showinfo output lines.
+func ParseShowinfoTimes(ffmpegOutput string) []float64 {
+	var times []float64
+	for _, line := range strings.Split(ffmpegOutput, "\n") {
+		if !strings.Contains(line, "showinfo") {
+			continue
+		}
+		m := showinfoPTSTimeRe.FindStringSubmatch(line)
+		if len(m) != 2 {
+			continue
+		}
+		if v, err := strconv.ParseFloat(m[1], 64); err == nil {
+			times = append(times, v)
+		}
+	}
+	return times
 }
 
 type ASRClient interface {

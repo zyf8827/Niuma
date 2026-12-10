@@ -68,4 +68,12 @@ func TestGateway_MultimodalEndpoints(t *testing.T) {
 	if err != nil || !strings.Contains(ocrText, "ERR_5021") {
 		t.Fatalf("OCRImage failed: out=%q err=%v", ocrText, err)
 	}
+	profileText, err := gw.OCRImageProfile(ctx, config.ModelProfile{
+		Provider:        "vllm",
+		Model:           "qwen-vl-chat",
+		InputModalities: []config.InputModality{config.InputImage},
+	}, "AAAA", "image/png", "描述界面")
+	if err != nil || !strings.Contains(profileText, "ERR_5021") {
+		t.Fatalf("OCRImageProfile failed: out=%q err=%v", profileText, err)
+	}
 }

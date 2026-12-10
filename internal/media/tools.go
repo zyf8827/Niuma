@@ -1,21 +1,25 @@
 package media
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
 	"niuma/internal/config"
 	"niuma/internal/harness/llm"
+	"niuma/internal/harness/sandbox"
 	"niuma/internal/harness/tool"
 )
 
@@ -23,18 +27,23 @@ import (
 // ten rendered PDF pages.
 const SandboxOCRTimeout = 3 * time.Minute
 
+// DefaultRemoteOCRTimeout bounds a single remote OCR or vision model call inside ocr_parse.
+const DefaultRemoteOCRTimeout = 60 * time.Second
+
 // sandboxOCRScript runs inside the agent sandbox image; see ocr_offline.py.
 //
 //go:embed ocr_offline.py
 var sandboxOCRScript string
 
 type ToolDeps struct {
-	Gateway      *llm.OpenAICompatGateway
-	MediaIndex   *MediaVectorIndex
-	OCRProfile   string
-	ASRProfile   string
-	ResolveFile  func(fileID string) (hostPath string, err error)
-	WorkspaceDir string
+	Gateway           *llm.OpenAICompatGateway
+	MediaIndex        *MediaVectorIndex
+	OCRProfile        string
+	ASRProfile        string
+	ActiveChatProfile func(ctx context.Context) (config.ModelProfile, bool)
+	RemoteOCRTimeout  time.Duration
+	ResolveFile       func(fileID string) (hostPath string, err error)
+	WorkspaceDir      string
 	// SandboxExec runs one bash command inside the agent sandbox and returns its combined output.
 	// nil means the run has no container, so ocr_parse cannot fall back to offline OCR.
 	SandboxExec func(ctx context.Context, command string) (output string, err error)
@@ -60,79 +69,296 @@ type ocrParseTool struct{ deps ToolDeps }
 const offlineOCRNote = "[离线 OCR] 未配置远端 OCR 模型，以下文字由沙箱内的离线 RapidOCR 识别：按阅读顺序排列，同一行相距较远的文本用 | 分隔，低置信片段单独列出。" +
 	"它不按 prompt 描述界面或表格结构，数字、字母和形近字可能识别有误，引用前请结合上下文复核。\n"
 
-func (t *ocrParseTool) Name() string                      { return "ocr_parse" }
-func (t *ocrParseTool) FallbackFor() config.InputModality { return config.InputImage }
+func (t *ocrParseTool) Name() string { return "ocr_parse" }
 func (t *ocrParseTool) Description() string {
-	return "识别图片（模糊拍屏、报错弹窗、复杂表格）和扫描件 PDF 中的文字。配置了远端视觉 OCR 模型时由它按 prompt 识别；" +
-		"未配置时自动改用沙箱内的离线 RapidOCR，只返回按阅读顺序排列的文字并标出低置信片段，不能按 prompt 描述界面。" +
-		"必须手动处理裁剪图片时，沙箱安装的是 rapidocr 3.x，可用 from rapidocr import RapidOCR。"
+	return "按受控路由识别工单图片、扫描件 PDF 或 video_extract_frames 登记的 frame_id。" +
+		"mode=ocr（默认）按「专用 OCR 模型 → 当前对话模型图片理解 → 沙箱离线 OCR」依次路由并在失败时自动降级，适合报错弹窗、错误码与表格文字；" +
+		"mode=vision 优先使用当前多模态大模型理解界面布局、白屏或按钮状态。禁止传入未登记的 /workspace 路径。"
 }
 
-// Permission is write_workspace whenever the tool will execute the offline OCR script in the
-// sandbox: like bash it runs a command there, so the runtime serialises it instead of starting
-// several CPU-bound OCR processes at once.
+// Permission is write_workspace whenever the tool can only run offline OCR in the sandbox,
+// so the runtime serializes CPU-bound offline OCR processes.
 func (t *ocrParseTool) Permission() tool.Permission {
-	if t.usesSandbox() {
+	if !t.hasAnyRemoteRoute() && t.usesSandbox() {
 		return tool.PermWriteWorkspace
 	}
 	return tool.PermReadOnly
 }
 func (t *ocrParseTool) Yields() bool { return false }
 func (t *ocrParseTool) Schema() json.RawMessage {
-	return json.RawMessage(`{"type":"object","properties":{"file_id":{"type":"string"},"prompt":{"type":"string"}},"required":["file_id"]}`)
+	return json.RawMessage(`{"type":"object","properties":{"file_id":{"type":"string","description":"工单附件相对路径，或 video_extract_frames 返回的 frame_id"},"mode":{"type":"string","enum":["ocr","vision"],"description":"ocr（默认）优先提取文字与错误码；vision 优先理解界面布局与视觉状态"},"prompt":{"type":"string"}},"required":["file_id"]}`)
 }
+
+func (t *ocrParseTool) hasAnyRemoteRoute() bool {
+	return t.deps.Gateway != nil && (t.deps.OCRProfile != "" || t.deps.ActiveChatProfile != nil)
+}
+
+func (t *ocrParseTool) usesSandbox() bool {
+	return (t.deps.Gateway == nil || t.deps.OCRProfile == "") && t.deps.SandboxExec != nil && t.deps.ResolveSandboxFile != nil
+}
+
+func (t *ocrParseTool) canRunSandbox(isFrame bool) bool {
+	return t.deps.SandboxExec != nil && (isFrame || t.deps.ResolveSandboxFile != nil)
+}
+
+type mediaTarget struct {
+	key         string
+	isFrame     bool
+	frame       FrameEntry
+	hostPath    string
+	sandboxPath string
+}
+
+func (t *ocrParseTool) resolveTarget(fileID string) (mediaTarget, error) {
+	trimmed := strings.TrimSpace(fileID)
+	if trimmed == "" {
+		return mediaTarget{}, errors.New("file_id 不能为空")
+	}
+	if frame, hostPath, containerPath, ok := LookupFrame(t.deps.WorkspaceDir, trimmed); ok {
+		return mediaTarget{
+			key:         frame.FrameID,
+			isFrame:     true,
+			frame:       frame,
+			hostPath:    hostPath,
+			sandboxPath: containerPath,
+		}, nil
+	}
+	if strings.HasPrefix(trimmed, "/workspace") || strings.HasPrefix(trimmed, "video-frames-") {
+		return mediaTarget{}, fmt.Errorf("未登记的工作区媒体路径 %q：请传工单附件 file_id 或 video_extract_frames 返回的 frame_id", trimmed)
+	}
+	return mediaTarget{key: trimmed}, nil
+}
+
 func (t *ocrParseTool) Run(ctx context.Context, args json.RawMessage, _ *tool.Env) (tool.Result, error) {
 	var in struct {
 		FileID string `json:"file_id"`
+		Mode   string `json:"mode"`
 		Prompt string `json:"prompt"`
 	}
 	if err := json.Unmarshal(args, &in); err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
 	}
-	if t.usesSandbox() {
-		return t.runOffline(ctx, in.FileID)
+	mode := strings.ToLower(strings.TrimSpace(in.Mode))
+	if mode != "vision" {
+		mode = "ocr"
 	}
-	if t.deps.Gateway == nil || t.deps.OCRProfile == "" {
-		return tool.Result{Output: "未配置远端 OCR 模型，且当前运行没有可用的沙箱容器，无法识别图片文字", IsError: true}, nil
-	}
-	p, err := t.deps.ResolveFile(in.FileID)
+
+	target, err := t.resolveTarget(in.FileID)
 	if err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
 	}
-	raw, err := os.ReadFile(p)
-	if err != nil {
-		return tool.Result{Output: err.Error(), IsError: true}, nil
+	if cached, ok := LoadMediaCache(t.deps.WorkspaceDir, target.key, mode, in.Prompt); ok {
+		return tool.Result{Output: cached}, nil
 	}
-	mt := mime.TypeByExtension(filepath.Ext(p))
-	if mt == "" {
-		mt = "image/png"
+
+	// Preserve direct sandbox-only fast path without calling host ResolveFile when no remote route exists.
+	if !t.hasAnyRemoteRoute() {
+		if !t.canRunSandbox(target.isFrame) {
+			return tool.Result{Output: "未配置远端 OCR 模型，且当前运行没有可用的沙箱容器，无法识别图片文字", IsError: true}, nil
+		}
+		res := t.runSandboxRoute(ctx, target, mode, nil)
+		if !res.IsError {
+			SaveMediaCache(t.deps.WorkspaceDir, target.key, mode, in.Prompt, res.Output)
+			t.recordTranscript(target, res.Output)
+		}
+		return res, nil
 	}
-	out, err := t.deps.Gateway.OCRImage(ctx, t.deps.OCRProfile, base64.StdEncoding.EncodeToString(raw), mt, in.Prompt)
-	if err != nil {
-		return tool.Result{Output: err.Error(), IsError: true}, nil
+
+	routes := []string{"ocr_profile", "chat_vision", "sandbox_ocr"}
+	if mode == "vision" {
+		routes = []string{"chat_vision", "ocr_profile", "sandbox_ocr"}
 	}
-	return tool.Result{Output: out}, nil
+
+	var rawBytes []byte
+	var mediaMIME string
+	var isPDF bool
+	hostResolved := target.isFrame
+	loadHostBytes := func() error {
+		if rawBytes != nil {
+			return nil
+		}
+		if !hostResolved {
+			if t.deps.ResolveFile == nil {
+				return errors.New("附件路径解析未启用")
+			}
+			p, resolveErr := t.deps.ResolveFile(target.key)
+			if resolveErr != nil {
+				return resolveErr
+			}
+			target.hostPath = p
+			hostResolved = true
+		}
+		data, readErr := os.ReadFile(target.hostPath)
+		if readErr != nil {
+			return readErr
+		}
+		rawBytes = data
+		isPDF = bytes.HasPrefix(data, []byte("%PDF-")) || strings.EqualFold(filepath.Ext(target.hostPath), ".pdf")
+		mediaMIME = mime.TypeByExtension(filepath.Ext(target.hostPath))
+		if mediaMIME == "" {
+			mediaMIME = "image/png"
+		}
+		return nil
+	}
+
+	remoteTimeout := t.deps.RemoteOCRTimeout
+	if remoteTimeout <= 0 {
+		remoteTimeout = DefaultRemoteOCRTimeout
+	}
+
+	var failures []string
+	for _, route := range routes {
+		if ctx.Err() != nil {
+			return tool.Result{Output: fmt.Sprintf("识别已取消: %v", ctx.Err()), IsError: true}, nil
+		}
+		switch route {
+		case "ocr_profile":
+			if t.deps.Gateway == nil || t.deps.OCRProfile == "" {
+				continue
+			}
+			if err := loadHostBytes(); err != nil {
+				failures = append(failures, "专用OCR读取失败: "+err.Error())
+				continue
+			}
+			if isPDF {
+				failures = append(failures, "专用OCR跳过PDF原文件(需沙箱渲染页面)")
+				continue
+			}
+			subCtx, cancel := context.WithTimeout(ctx, remoteTimeout)
+			out, callErr := t.deps.Gateway.OCRImage(subCtx, t.deps.OCRProfile, base64.StdEncoding.EncodeToString(rawBytes), mediaMIME, in.Prompt)
+			cancel()
+			if callErr != nil {
+				failures = append(failures, "专用OCR失败: "+callErr.Error())
+				continue
+			}
+			if strings.TrimSpace(out) == "" {
+				failures = append(failures, "专用OCR返回空结果")
+				continue
+			}
+			formatted := formatMediaOutput(target, mode, route, failures, out)
+			SaveMediaCache(t.deps.WorkspaceDir, target.key, mode, in.Prompt, formatted)
+			t.recordTranscript(target, out)
+			return tool.Result{Output: formatted}, nil
+
+		case "chat_vision":
+			if t.deps.Gateway == nil || t.deps.ActiveChatProfile == nil {
+				continue
+			}
+			prof, ok := t.deps.ActiveChatProfile(ctx)
+			if !ok || !prof.SupportsInput(config.InputImage) {
+				continue
+			}
+			if err := loadHostBytes(); err != nil {
+				failures = append(failures, "对话模型识图读取失败: "+err.Error())
+				continue
+			}
+			if isPDF {
+				failures = append(failures, "对话模型识图跳过PDF原文件(需沙箱渲染页面)")
+				continue
+			}
+			prompt := strings.TrimSpace(in.Prompt)
+			if prompt == "" && mode == "vision" {
+				prompt = "请描述这张界面截图中的页面区域、控件状态、异常提示及完整报错文字；不要猜测看不清的字段。"
+			}
+			subCtx, cancel := context.WithTimeout(ctx, remoteTimeout)
+			out, callErr := t.deps.Gateway.OCRImageProfile(subCtx, prof, base64.StdEncoding.EncodeToString(rawBytes), mediaMIME, prompt)
+			cancel()
+			if callErr != nil {
+				failures = append(failures, "对话模型识图失败: "+callErr.Error())
+				continue
+			}
+			if strings.TrimSpace(out) == "" {
+				failures = append(failures, "对话模型识图返回空结果")
+				continue
+			}
+			formatted := formatMediaOutput(target, mode, route, failures, out)
+			SaveMediaCache(t.deps.WorkspaceDir, target.key, mode, in.Prompt, formatted)
+			t.recordTranscript(target, out)
+			return tool.Result{Output: formatted}, nil
+
+		case "sandbox_ocr":
+			if !t.canRunSandbox(target.isFrame) {
+				failures = append(failures, "沙箱离线OCR不可用")
+				continue
+			}
+			res := t.runSandboxRoute(ctx, target, mode, failures)
+			if !res.IsError {
+				SaveMediaCache(t.deps.WorkspaceDir, target.key, mode, in.Prompt, res.Output)
+				t.recordTranscript(target, res.Output)
+			}
+			return res, nil
+		}
+	}
+
+	if len(failures) == 0 {
+		return tool.Result{Output: "没有可用的图片/OCR 识别路径", IsError: true}, nil
+	}
+	return tool.Result{Output: "媒体识别失败：" + strings.Join(failures, "；"), IsError: true}, nil
 }
 
-// usesSandbox reports whether OCR runs offline in the sandbox: only when no remote OCR model is
-// configured and the run actually has a container to execute the script in.
-func (t *ocrParseTool) usesSandbox() bool {
-	return (t.deps.Gateway == nil || t.deps.OCRProfile == "") && t.deps.SandboxExec != nil && t.deps.ResolveSandboxFile != nil
+func (t *ocrParseTool) runSandboxRoute(ctx context.Context, target mediaTarget, mode string, priorFailures []string) tool.Result {
+	sandboxPath := target.sandboxPath
+	if sandboxPath == "" {
+		p, err := t.deps.ResolveSandboxFile(target.key)
+		if err != nil {
+			return tool.Result{Output: err.Error(), IsError: true}
+		}
+		sandboxPath = p
+	}
+	subCtx, cancel := context.WithTimeout(ctx, SandboxOCRTimeout)
+	defer cancel()
+	out, err := t.deps.SandboxExec(subCtx, BuildSandboxOCRCommand(sandboxPath))
+	if err != nil {
+		msg := fmt.Sprintf("%s\n\n[沙箱离线 OCR 执行失败: %v]", strings.TrimSpace(out), err)
+		if len(priorFailures) > 0 {
+			msg = fmt.Sprintf("[前序识别失败: %s]\n%s", strings.Join(priorFailures, "；"), msg)
+		}
+		return tool.Result{Output: msg, IsError: true}
+	}
+	trimmed := strings.TrimSpace(out)
+	if !target.isFrame && len(priorFailures) == 0 && mode == "ocr" {
+		return tool.Result{Output: offlineOCRNote + trimmed}
+	}
+	return tool.Result{Output: formatMediaOutput(target, mode, "sandbox_ocr", priorFailures, trimmed)}
 }
 
-func (t *ocrParseTool) runOffline(ctx context.Context, fileID string) (tool.Result, error) {
-	p, err := t.deps.ResolveSandboxFile(fileID)
-	if err != nil {
-		return tool.Result{Output: err.Error(), IsError: true}, nil
+func formatMediaOutput(target mediaTarget, mode, route string, priorFailures []string, body string) string {
+	body = strings.TrimSpace(body)
+	if !target.isFrame && len(priorFailures) == 0 && route == "ocr_profile" && mode == "ocr" {
+		return body
 	}
-	out, err := t.deps.SandboxExec(ctx, BuildSandboxOCRCommand(p))
-	if err != nil {
-		return tool.Result{
-			Output:  fmt.Sprintf("%s\n\n[沙箱离线 OCR 执行失败: %v]", strings.TrimSpace(out), err),
-			IsError: true,
-		}, nil
+	var header []string
+	if target.isFrame {
+		header = append(header, fmt.Sprintf("关键帧 %s（来源 %s @ %.2fs）", target.frame.FrameID, target.frame.SourceFileID, target.frame.TimestampSec))
 	}
-	return tool.Result{Output: offlineOCRNote + strings.TrimSpace(out)}, nil
+	switch route {
+	case "ocr_profile":
+		header = append(header, "识别路径: 专用OCR模型")
+	case "chat_vision":
+		header = append(header, "识别路径: 当前对话大模型视觉理解")
+	case "sandbox_ocr":
+		header = append(header, "识别路径: 沙箱离线RapidOCR")
+	}
+	if len(priorFailures) > 0 {
+		header = append(header, "降级原因: "+strings.Join(priorFailures, "；"))
+	}
+	prefix := "[" + strings.Join(header, " | ") + "]\n"
+	if mode == "vision" && route != "chat_vision" {
+		prefix += "当前无可用多模态视觉理解模型，以下仅返回文字识别结果：\n"
+	}
+	return prefix + body
+}
+
+func (t *ocrParseTool) recordTranscript(target mediaTarget, text string) {
+	text = strings.TrimSpace(text)
+	if t.deps.WorkspaceDir == "" || text == "" {
+		return
+	}
+	SaveMediaTranscript(t.deps.WorkspaceDir, target.key, text)
+	if target.isFrame && target.frame.SourceFileID != "" {
+		SaveMediaTranscript(t.deps.WorkspaceDir, target.frame.SourceFileID,
+			fmt.Sprintf("[关键帧 %s @ %.2fs]\n%s", target.frame.FrameID, target.frame.TimestampSec, text))
+	}
 }
 
 // BuildSandboxOCRCommand feeds the embedded script to python3 over a quoted heredoc, so the
@@ -201,16 +427,17 @@ type videoRangeFramesTool struct{ deps ToolDeps }
 func (t *videoRangeFramesTool) Name() string                      { return "video_extract_frames" }
 func (t *videoRangeFramesTool) FallbackFor() config.InputModality { return config.InputVideo }
 func (t *videoRangeFramesTool) Description() string {
-	return "对现场录屏视频的指定时间段 [start_sec, end_sec] 按高帧率（最高 5fps）加密抽帧至 /workspace/frames/，用于捕捉一闪而过的报错弹窗。"
+	return "从现场录屏视频抽取带时间戳的关键帧并登记受控 frame_id。mode=keyframes（默认）按场景变化全片抽少量关键帧；mode=range 按 start_sec/end_sec 精抽指定片段（每次最多 30 秒、最高 5fps、最多 40 帧）。抽出后用 ocr_parse 传入 frame_id 识别，不要在 bash 中手写 RapidOCR。"
 }
 func (t *videoRangeFramesTool) Permission() tool.Permission { return tool.PermWriteWorkspace }
 func (t *videoRangeFramesTool) Yields() bool                { return false }
 func (t *videoRangeFramesTool) Schema() json.RawMessage {
-	return json.RawMessage(`{"type":"object","properties":{"file_id":{"type":"string"},"start_sec":{"type":"number"},"end_sec":{"type":"number"},"fps":{"type":"number"}},"required":["file_id","start_sec","end_sec"]}`)
+	return json.RawMessage(`{"type":"object","properties":{"file_id":{"type":"string"},"mode":{"type":"string","enum":["keyframes","range"],"description":"keyframes（默认）：按场景变化抽关键帧；range：抽取指定时间段帧"},"start_sec":{"type":"number"},"end_sec":{"type":"number"},"fps":{"type":"number"}},"required":["file_id"]}`)
 }
 func (t *videoRangeFramesTool) Run(ctx context.Context, args json.RawMessage, _ *tool.Env) (tool.Result, error) {
 	var in struct {
 		FileID   string  `json:"file_id"`
+		Mode     string  `json:"mode"`
 		StartSec float64 `json:"start_sec"`
 		EndSec   float64 `json:"end_sec"`
 		FPS      float64 `json:"fps"`
@@ -222,17 +449,88 @@ func (t *videoRangeFramesTool) Run(ctx context.Context, args json.RawMessage, _ 
 	if err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
 	}
-	outDir := filepath.Join(t.deps.WorkspaceDir, "frames", in.FileID)
-	if err := os.MkdirAll(outDir, 0o755); err != nil {
+	if t.deps.WorkspaceDir == "" {
+		return tool.Result{Output: "当前工单没有可用的工作区", IsError: true}, nil
+	}
+	if err := os.MkdirAll(t.deps.WorkspaceDir, 0o755); err != nil {
+		return tool.Result{Output: err.Error(), IsError: true}, nil
+	}
+	outDir, err := os.MkdirTemp(t.deps.WorkspaceDir, "video-frames-")
+	if err != nil {
+		return tool.Result{Output: err.Error(), IsError: true}, nil
+	}
+	containerDir, err := sandbox.ValidateWorkspaceWritePath(filepath.Base(outDir))
+	if err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
 	}
 	pattern := filepath.Join(outDir, "frame_%03d.jpg")
-	ffArgs := BuildRangeFrameArgs(p, pattern, in.StartSec, in.EndSec, in.FPS)
-	if b, err := exec.CommandContext(ctx, "ffmpeg", ffArgs...).CombinedOutput(); err != nil {
-		return tool.Result{Output: fmt.Sprintf("ffmpeg extract failed: %v (%s)", err, string(b)), IsError: true}, nil
+	useKeyframes := strings.EqualFold(strings.TrimSpace(in.Mode), "keyframes") ||
+		(strings.TrimSpace(in.Mode) == "" && in.StartSec == 0 && in.EndSec == 0)
+	var baseArgs []string
+	if useKeyframes {
+		baseArgs = BuildSceneKeyframeArgs(p, pattern, 0, 0, 0)
+	} else {
+		baseArgs = BuildRangeFrameArgs(p, pattern, in.StartSec, in.EndSec, in.FPS)
 	}
-	entries, _ := os.ReadDir(outDir)
-	return tool.Result{Output: fmt.Sprintf("Extracted %d frame(s) into /workspace/frames/%s/", len(entries), in.FileID)}, nil
+	ffArgs := WithShowinfo(baseArgs)
+	ffOut, err := exec.CommandContext(ctx, "ffmpeg", ffArgs...).CombinedOutput()
+	if err != nil {
+		_ = os.RemoveAll(outDir)
+		return tool.Result{Output: fmt.Sprintf("ffmpeg extract failed: %v (%s)", err, string(ffOut)), IsError: true}, nil
+	}
+	entries, err := os.ReadDir(outDir)
+	if err != nil {
+		return tool.Result{Output: err.Error(), IsError: true}, nil
+	}
+	if err := os.Chmod(outDir, 0o755); err != nil {
+		return tool.Result{Output: err.Error(), IsError: true}, nil
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+
+	ptsTimes := ParseShowinfoTimes(string(ffOut))
+	effectiveFPS := in.FPS
+	if effectiveFPS <= 0 {
+		effectiveFPS = 2
+	}
+	if effectiveFPS > 5 {
+		effectiveFPS = 5
+	}
+	dirBase := filepath.Base(outDir)
+	var frames []FrameEntry
+	var lines []string
+	for i, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		ts := 0.0
+		if i < len(ptsTimes) {
+			ts = ptsTimes[i]
+		} else if !useKeyframes {
+			ts = max(0, in.StartSec) + float64(i)/effectiveFPS
+		}
+		frameID := dirBase + "/" + entry.Name()
+		frames = append(frames, FrameEntry{
+			FrameID:      frameID,
+			SourceFileID: in.FileID,
+			TimestampSec: ts,
+			RelPath:      filepath.ToSlash(filepath.Join(dirBase, entry.Name())),
+		})
+		lines = append(lines, fmt.Sprintf("- frame_id=%q (t=%.2fs)", frameID, ts))
+	}
+	if err := RegisterFrames(t.deps.WorkspaceDir, frames); err != nil {
+		return tool.Result{Output: err.Error(), IsError: true}, nil
+	}
+
+	var out strings.Builder
+	fmt.Fprintf(&out, "Extracted %d frame(s) into %s/", len(frames), containerDir)
+	if !useKeyframes && len(frames) == rangeFrameLimit {
+		out.WriteString("（达到单次帧数上限。如需确认后段，请另抽取后段。）")
+	}
+	if len(lines) > 0 {
+		out.WriteString("\n已登记关键帧（请用 ocr_parse 传入 frame_id 识别，勿在 bash 中手写 RapidOCR）：\n")
+		out.WriteString(strings.Join(lines, "\n"))
+	}
+	return tool.Result{Output: out.String()}, nil
 }
 
 type visualSimilarSearchTool struct{ deps ToolDeps }

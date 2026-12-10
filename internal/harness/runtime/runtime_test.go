@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
 	"niuma/internal/domain"
@@ -63,6 +65,11 @@ func TestValidateConclusion_EvidenceGuard(t *testing.T) {
 	good.Summary = " "
 	if err := ValidateConclusion(good, env); !errors.Is(err, ErrMissingSummary) {
 		t.Fatalf("expected a missing outcome to be rejected, got %v", err)
+	}
+	good.Summary = "库存超时未重试"
+	good.UserAdvice = " 口径核对中。 "
+	if err := ValidateConclusion(good, env); !errors.Is(err, ErrPlaceholderAnswer) {
+		t.Fatalf("expected a placeholder answer to be rejected, got %v", err)
 	}
 }
 
@@ -186,5 +193,157 @@ func TestRunnerRequiresWorkflowOutcome(t *testing.T) {
 	})
 	if err != nil || result.StopReason != "missing_outcome" || result.Steps != 2 {
 		t.Fatalf("plain text after a reminder must not complete the workflow: %+v %v", result, err)
+	}
+}
+
+type stallScriptedProvider struct {
+	calls        int
+	sawStallHint []string
+}
+
+func (p *stallScriptedProvider) Chat(_ context.Context, req llm.ChatRequest) (*llm.ChatResponse, error) {
+	p.calls++
+	for _, m := range req.Messages {
+		if m.Role == "user" && len(m.Content) > 0 && (m.Content[0] == '\xe5') { // starts with "停滞"
+			p.sawStallHint = append(p.sawStallHint, m.Content)
+		}
+	}
+	if p.calls <= 3 {
+		return &llm.ChatResponse{
+			Model: "fake",
+			Message: llm.Message{
+				Role: "assistant",
+				ToolCalls: []llm.ToolCall{{
+					ID:   "tc_search",
+					Type: "function",
+					Function: llm.ToolCallFunction{
+						Name:      "kb_search",
+						Arguments: `{"query":"missing_key"}`,
+					},
+				}},
+			},
+		}, nil
+	}
+	if p.calls <= 5 {
+		return &llm.ChatResponse{
+			Model: "fake",
+			Message: llm.Message{
+				Role: "assistant",
+				ToolCalls: []llm.ToolCall{{
+					ID:   "tc_bash",
+					Type: "function",
+					Function: llm.ToolCallFunction{
+						Name:      "bash",
+						Arguments: `{"command":"sleep 5 && cat out.txt"}`,
+					},
+				}},
+			},
+		}, nil
+	}
+	return &llm.ChatResponse{
+		Model:   "fake",
+		Message: llm.Message{Role: "assistant", Content: "done"},
+	}, nil
+}
+
+type emptyKBSearchTool struct{}
+
+func (emptyKBSearchTool) Name() string            { return "kb_search" }
+func (emptyKBSearchTool) Description() string     { return "search kb" }
+func (emptyKBSearchTool) Schema() json.RawMessage { return json.RawMessage(`{"type":"object"}`) }
+func (emptyKBSearchTool) Permission() tool.Permission {
+	return tool.PermReadOnly
+}
+func (emptyKBSearchTool) Yields() bool { return false }
+func (emptyKBSearchTool) Run(_ context.Context, _ json.RawMessage, _ *tool.Env) (tool.Result, error) {
+	return tool.Result{Output: "[]"}, nil
+}
+
+type dummyBashTool struct{}
+
+func (dummyBashTool) Name() string            { return "bash" }
+func (dummyBashTool) Description() string     { return "run bash" }
+func (dummyBashTool) Schema() json.RawMessage { return json.RawMessage(`{"type":"object"}`) }
+func (dummyBashTool) Permission() tool.Permission {
+	return tool.PermWriteWorkspace
+}
+func (dummyBashTool) Yields() bool { return false }
+func (dummyBashTool) Run(_ context.Context, _ json.RawMessage, _ *tool.Env) (tool.Result, error) {
+	return tool.Result{Output: "ok"}, nil
+}
+
+func TestRunner_StallGuardDetectsRepeatSearchAndSleepPolling(t *testing.T) {
+	prov := &stallScriptedProvider{}
+	var inboxEvents []string
+	res, err := NewRunner(prov).Run(t.Context(), RunRequest{
+		RunID:            "run_stall",
+		ProfileName:      "strong",
+		System:           "sys",
+		InitialUser:      "investigate",
+		EnableStallGuard: true,
+		Tools:            tool.NewRegistry(emptyKBSearchTool{}, dummyBashTool{}),
+		OnEvent: func(ev *domain.AgentEvent) {
+			if ev.Type == "inbox_message" {
+				inboxEvents = append(inboxEvents, string(ev.Payload))
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("run failed: %v", err)
+	}
+	if res.StopReason != "end_turn" || len(inboxEvents) != 2 {
+		t.Fatalf("expected 2 deduplicated stall steer events, got stop=%s events=%v", res.StopReason, inboxEvents)
+	}
+}
+
+type emergencyCompactProvider struct {
+	chatCalls    int
+	compactCalls int
+}
+
+func (p *emergencyCompactProvider) Chat(_ context.Context, req llm.ChatRequest) (*llm.ChatResponse, error) {
+	if len(req.Messages) > 0 && req.Messages[0].Role == "system" && strings.Contains(req.Messages[0].Content, "summarization assistant") {
+		p.compactCalls++
+		return &llm.ChatResponse{
+			Model:   "fake",
+			Message: llm.Message{Role: "assistant", Content: "## Goal\ncompacted"},
+		}, nil
+	}
+	p.chatCalls++
+	if p.chatCalls == 1 {
+		return nil, fmt.Errorf("llm provider test returned HTTP 400 (%w)", llm.ErrContextLengthExceeded)
+	}
+	return &llm.ChatResponse{
+		Model:        "fake",
+		FinishReason: "stop",
+		Message:      llm.Message{Role: "assistant", Content: "recovered after emergency compaction"},
+	}, nil
+}
+
+func TestRunner_EmergencyCompactRetriesOnContextLengthExceeded(t *testing.T) {
+	prov := &emergencyCompactProvider{}
+	var compactedEvents []string
+	res, err := NewRunner(prov).Run(t.Context(), RunRequest{
+		RunID:       "run_ctx_400",
+		ProfileName: "strong",
+		System:      "sys",
+		InitialUser: "latest question",
+		History: []llm.Message{
+			{Role: "user", Content: "turn 1"},
+			{Role: "assistant", Content: "answer 1"},
+			{Role: "user", Content: "turn 2"},
+			{Role: "assistant", Content: "answer 2"},
+		},
+		OnEvent: func(ev *domain.AgentEvent) {
+			if ev.Type == "compaction" {
+				compactedEvents = append(compactedEvents, string(ev.Payload))
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("expected emergency compaction recovery, got err=%v", err)
+	}
+	if res.Compactions != 1 || prov.compactCalls != 1 || prov.chatCalls != 2 || len(compactedEvents) != 1 || !strings.Contains(compactedEvents[0], `"emergency":true`) {
+		t.Fatalf("unexpected recovery stats: res=%+v compact=%d chat=%d events=%v", res, prov.compactCalls, prov.chatCalls, compactedEvents)
 	}
 }

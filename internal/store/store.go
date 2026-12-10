@@ -184,6 +184,11 @@ type Store interface {
 	// for the given project and role, or the zero time if the role has never been reflected.
 	LastMemoryReflectionAt(ctx context.Context, projectID string, role domain.AgentRole) (time.Time, error)
 
+	// Reflection samples are pending actual status changes for this role.
+	ListMemoryReflectionSamples(ctx context.Context, projectID string, role domain.AgentRole, limit int) ([]*domain.Ticket, error)
+	// CompleteMemoryReflection acknowledges the exact sampled status revisions and optionally records a real change.
+	CompleteMemoryReflection(ctx context.Context, role domain.AgentRole, samples []*domain.Ticket, change *domain.AgentMemoryChange) error
+
 	// Release Review State
 	GetReleaseReviewState(ctx context.Context, projectID string) (*domain.ReleaseReviewState, error)
 	SaveReleaseReviewState(ctx context.Context, state *domain.ReleaseReviewState) error

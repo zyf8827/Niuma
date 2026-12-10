@@ -377,6 +377,34 @@ func (g *OpenAICompatGateway) Chat(ctx context.Context, req ChatRequest) (*ChatR
 	return nil, lastErr
 }
 
+// ActiveCandidate returns the active model candidate for the current run, reflecting any fallback selected so far.
+func (g *OpenAICompatGateway) ActiveCandidate(ctx context.Context, profileName, role, scenario string) (config.ModelProfile, bool) {
+	prof, ok := g.cfg.ModelProfiles[profileName]
+	if !ok {
+		return config.ModelProfile{}, false
+	}
+	if role == "" {
+		if attr, ok := callAttrFrom(ctx); ok {
+			role = attr.Role
+		}
+	}
+	route := modelRoute{gateway: g, profile: profileName, role: role, scenario: scenario}
+	candidates := g.candidates(prof, route.role, route.scenario)
+	if len(candidates) == 0 {
+		return config.ModelProfile{}, false
+	}
+	idx := 0
+	if run, ok := ctx.Value(modelRunKey{}).(*modelRun); ok && run != nil {
+		run.mu.Lock()
+		idx = run.selected[route]
+		run.mu.Unlock()
+	}
+	if idx < 0 || idx >= len(candidates) {
+		idx = len(candidates) - 1
+	}
+	return candidates[idx], true
+}
+
 func (g *OpenAICompatGateway) candidates(primary config.ModelProfile, role, scenario string) []config.ModelProfile {
 	candidates := []config.ModelProfile{primary}
 	for _, names := range [][]string{
@@ -543,7 +571,7 @@ func (g *OpenAICompatGateway) chatSingle(ctx context.Context, prof config.ModelP
 	}
 	prof.Params = payload
 	replay := resolveThinkingReplay(prof, prov)
-	messages, _ := replay.messages(req.Messages, payload["tools"] != nil)
+	messages, sentThinking := replay.messages(req.Messages, payload["tools"] != nil)
 	payload["messages"] = messages
 	if len(media) != 0 {
 		payload["messages"] = withMediaInputs(messages, media)
@@ -610,7 +638,20 @@ func (g *OpenAICompatGateway) chatSingle(ctx context.Context, prof config.ModelP
 			captured.Truncate(maxErrorBody)
 		}
 		providerErr := parseProviderError(raw)
-		return nil, providerErr.retryable(resp.StatusCode), fmt.Errorf("llm provider %s returned HTTP %d", prof.Provider, resp.StatusCode)
+		contextTooLong := providerErr.isContextLength() || (providerErr == nil && isContextLengthText(string(raw)))
+		errSummary := providerErr.summary(!sentThinking, prov.APIKey)
+		var callFailure error
+		switch {
+		case contextTooLong && errSummary != "":
+			callFailure = fmt.Errorf("llm provider %s returned HTTP %d (%w; %s)", prof.Provider, resp.StatusCode, ErrContextLengthExceeded, errSummary)
+		case contextTooLong:
+			callFailure = fmt.Errorf("llm provider %s returned HTTP %d (%w)", prof.Provider, resp.StatusCode, ErrContextLengthExceeded)
+		case errSummary != "":
+			callFailure = fmt.Errorf("llm provider %s returned HTTP %d (%s)", prof.Provider, resp.StatusCode, errSummary)
+		default:
+			callFailure = fmt.Errorf("llm provider %s returned HTTP %d", prof.Provider, resp.StatusCode)
+		}
+		return nil, providerErr.retryable(resp.StatusCode), callFailure
 	}
 
 	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {

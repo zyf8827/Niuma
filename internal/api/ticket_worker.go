@@ -220,9 +220,6 @@ func (s *Server) processTicketAgentEvent(ctx context.Context, runFor time.Durati
 	}
 	extraTools = append(extraTools, s.buildExternalSourceTools(prj)...)
 	gw := s.llmGateway(cfg)
-	gw.SetMediaLoader(func(profile config.ModelProfile) []llm.MediaInput {
-		return ticketMediaInputs(dataDir, tk.ID, profile)
-	})
 	// Keep fallbacks in the registry so each model candidate can select its own tool definitions.
 	ocrProfile := ""
 	if capOCR, capErr := llm.ResolveCapability(config.ModelKindOCR, prj.AgentConfig.Models, cfg); capErr == nil && capOCR.Mode == llm.CapabilityModeProfile {
@@ -232,6 +229,9 @@ func (s *Server) processTicketAgentEvent(ctx context.Context, runFor time.Durati
 	if capASR, capErr := llm.ResolveCapability(config.ModelKindASR, prj.AgentConfig.Models, cfg); capErr == nil && capASR.Mode == llm.CapabilityModeProfile {
 		asrProfile = capASR.ProfileName
 	}
+	gw.SetMediaLoader(func(profile config.ModelProfile) []llm.MediaInput {
+		return ticketMediaInputs(dataDir, tk.ID, profile, ocrProfile != "")
+	})
 	// Without a remote OCR model, ocr_parse runs the offline script in the ticket's sandbox container.
 	var sandboxExec func(context.Context, string) (string, error)
 	if sandboxContainer != "" {
@@ -244,6 +244,9 @@ func (s *Server) processTicketAgentEvent(ctx context.Context, runFor time.Durati
 		MediaIndex: s.mediaIndex,
 		OCRProfile: ocrProfile,
 		ASRProfile: asrProfile,
+		ActiveChatProfile: func(ctx context.Context) (config.ModelProfile, bool) {
+			return gw.ActiveCandidate(ctx, resolved.ProfileName, string(domain.AgentRoleTicket), "")
+		},
 		ResolveFile: func(fileID string) (string, error) {
 			if mounts.AttachDir == "" {
 				return "", errors.New("当前工单暂无附件")
@@ -340,13 +343,18 @@ func (s *Server) processTicketAgentEvent(ctx context.Context, runFor time.Durati
 			return ticketCodePathExists(mounts.ReposDir, repoName, relPath)
 		},
 		AttachmentExists: func(fileID string) bool {
-			return ticketAttachmentExists(mounts.AttachDir, fileID)
+			if ticketAttachmentExists(mounts.AttachDir, fileID) {
+				return true
+			}
+			_, _, _, ok := media.LookupFrame(mounts.WorkspaceDir, fileID)
+			return ok
 		},
 	}
 
 	orchestrator := ticketagent.NewOrchestrator(s.store, s.kb, s.mem, gw)
-	if !strings.Contains(session.System, "## 先确认要排查的问题\n") {
+	if session.PromptVersion != ticketagent.SystemPromptVersion || session.System == "" {
 		session.System = orchestrator.BuildSystemPrompt(prj)
+		session.PromptVersion = ticketagent.SystemPromptVersion
 	}
 	systemPrompt := session.System
 	if len(repoInventory) > 0 {
@@ -391,15 +399,18 @@ func (s *Server) processTicketAgentEvent(ctx context.Context, runFor time.Durati
 					Evidence []domain.Evidence `json:"evidence"`
 				}
 				if json.Unmarshal([]byte(call.Function.Arguments), &conclusion) != nil {
-					return "结论参数无效"
+					return "结论参数无效：请按工具定义提交 JSON 对象，evidence 必须是证据对象数组"
 				}
 				strong := 0
-				for _, evidence := range conclusion.Evidence {
+				for i, evidence := range conclusion.Evidence {
 					if call.Function.Name == "report_finding" && !domain.EvidenceCanSupportFinding(evidence) {
 						continue
 					}
+					if evidence.Type == "kb" && strings.TrimSpace(evidence.Path) == "" {
+						return fmt.Sprintf("evidence[%d]：知识库证据的 path 必须填写项目内相对路径，例如 faq/install-and-upgrade.md；excerpt 填写连续原文", i)
+					}
 					if !s.verifyTicketEvidence(prj.Key, steering.timeline, mounts, evidence) {
-						return "证据原文无法从项目知识库、工单代码快照或工单附件/技术协助回复中核验"
+						return fmt.Sprintf("evidence[%d]（%s）：证据原文无法从项目知识库、工单代码快照或工单附件/技术协助回复中核验", i, evidence.Type)
 					}
 					if domain.EvidenceCanSupportFinding(evidence) {
 						strong++
@@ -417,12 +428,21 @@ func (s *Server) processTicketAgentEvent(ctx context.Context, runFor time.Durati
 		return ctx.Err()
 	}
 	budgetTime := workCtx.Err() == nil && errors.Is(runCtx.Err(), context.DeadlineExceeded)
-	if budgetTime || (run != nil && run.StopReason == "budget_time") {
-		if run != nil {
+	stopReason := ""
+	switch {
+	case budgetTime || (run != nil && run.StopReason == "budget_time"):
+		stopReason = "budget_time"
+	case workCtx.Err() == nil && run != nil && run.StopReason == "missing_outcome":
+		stopReason = "missing_outcome"
+	case workCtx.Err() == nil && runErr != nil && run != nil:
+		stopReason = "error"
+	}
+	if stopReason != "" {
+		if run != nil && stopReason == "budget_time" {
 			run.StopReason = "budget_time"
 		}
 		err := s.finishTicketBudget(workCtx, prj, tk, atomic.LoadInt64(&expectedRev), run,
-			map[string]any{"stop_reason": "budget_time"}, gw, resolved, mounts)
+			map[string]any{"stop_reason": stopReason}, gw, resolved, mounts)
 		if err == nil {
 			return s.store.CompleteTicketAgentEvent(ctx, ev.ID, token, steering.processed...)
 		}
@@ -435,14 +455,6 @@ func (s *Server) processTicketAgentEvent(ctx context.Context, runFor time.Durati
 	}
 	if runErr != nil && runCtx.Err() == nil {
 		s.logger.Warn("ticket agent run failed", "run_id", run.ID, "ticket_id", tk.ID)
-	}
-	if run != nil && run.StopReason == "missing_outcome" && runCtx.Err() == nil {
-		if err := s.store.AppendTicketEvent(ctx, newTicketEvent(tk.ID, "agent_outcome_missing", "system", map[string]any{
-			"message": "智能体本轮未提交处理结论，工单仍待排查",
-			"run_id":  run.ID,
-		})); err != nil {
-			return err
-		}
 	}
 
 	if updated, getErr := s.store.GetTicket(ctx, tk.ID); getErr == nil && updated.Status != tk.Status {
@@ -492,6 +504,9 @@ func (s *Server) prepareTicketMounts(ctx context.Context, prj *domain.Project, t
 				}
 				repoDir := sandbox.ContainerReadOnlyRoot + "/repos/" + repo.Name
 				item := fmt.Sprintf("- 仓库 %q（分支 %q，提交 %q），目录 %q", repo.Name, branch, commit, repoDir)
+				if desc := strings.TrimSpace(repo.Description); desc != "" {
+					item += fmt.Sprintf("，职责：%s", clip(strings.Join(strings.Fields(desc), " "), 120))
+				}
 				if guide := s.repos.AgentGuidePath(wt); guide != "" {
 					item += fmt.Sprintf("，导览 %q", repoDir+"/"+guide)
 				}
@@ -741,7 +756,16 @@ func (s *Server) verifyTicketEvidence(projectKey string, timeline []*domain.Tick
 		return ok && strings.Contains(string(data), excerpt)
 	case "media":
 		_, ok := resolveAttachmentData(mounts.AttachDir, evidence.FileID, 0)
-		return ok
+		if !ok {
+			_, _, _, ok = media.LookupFrame(mounts.WorkspaceDir, evidence.FileID)
+		}
+		if !ok {
+			return false
+		}
+		if hasTranscript, matched := media.VerifyMediaExcerpt(mounts.WorkspaceDir, evidence.FileID, excerpt); hasTranscript && !matched {
+			return false
+		}
+		return true
 	case "sql":
 		return strings.TrimSpace(evidence.Source) != ""
 	}

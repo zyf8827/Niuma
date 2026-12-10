@@ -55,6 +55,7 @@ type MemoryStore struct {
 	agentEvents      map[string][]*domain.AgentEvent
 	llmCalls         []*domain.LLMCall
 	memoryChanges    []*domain.AgentMemoryChange
+	reflectedStatus  map[[2]string]int64
 	kbImportJobs     map[string]*domain.KBImportJob
 	releaseReviews   map[string]*domain.ReleaseReviewState
 	changes          changeBus
@@ -84,6 +85,8 @@ func NewMemoryStore() *MemoryStore {
 		agentEvents:    make(map[string][]*domain.AgentEvent),
 		kbImportJobs:   make(map[string]*domain.KBImportJob),
 		releaseReviews: make(map[string]*domain.ReleaseReviewState),
+
+		reflectedStatus: make(map[[2]string]int64),
 	}
 }
 
@@ -270,6 +273,7 @@ func (m *MemoryStore) DeleteProject(_ context.Context, id, confirmation string) 
 		delete(m.symptoms, ticketID)
 		delete(m.kbReviews, ticketID)
 	}
+	maps.DeleteFunc(m.reflectedStatus, func(key [2]string, _ int64) bool { return deletedTickets[key[0]] })
 	maps.DeleteFunc(m.duplicates, func(_ string, d *domain.TicketDuplicate) bool {
 		return deletedTickets[d.TicketID] || deletedTickets[d.TargetID]
 	})
@@ -442,7 +446,9 @@ func (m *MemoryStore) CreateTicket(ctx context.Context, t *domain.Ticket, events
 	if ack := imAcknowledgement(ctx, t); ack.ID != "" {
 		_, _ = m.queueIMDeliveryLocked(ack)
 	}
-	m.tickets[t.ID] = cloneTicket(t)
+	initial := cloneTicket(t)
+	initial.StatusRevision = 0
+	m.tickets[t.ID] = initial
 	for _, event := range events {
 		m.appendTicketEventLocked(event, true)
 	}

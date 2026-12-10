@@ -64,6 +64,19 @@ func ticketLinkSignature(key []byte, id string) string {
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
+// ticketSignatureAlphabet is the base64url alphabet ticketLinkSignature uses.
+const ticketSignatureAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+// trimTicketSignature drops everything from the first character outside the
+// signature alphabet. IM clients frequently auto-link the markdown trailer
+// "[查看工单](<url>)" as plain text and keep the closing parenthesis, so
+// links must survive such trailing punctuation.
+func trimTicketSignature(signature string) string {
+	return strings.TrimRightFunc(signature, func(r rune) bool {
+		return !strings.ContainsRune(ticketSignatureAlphabet, r)
+	})
+}
+
 func (s *Server) publicTicketURL(id string) string {
 	base := s.publicBaseURL()
 	if id == "" || base == "" {
@@ -103,30 +116,35 @@ type publicTicket struct {
 	Milestones        []ticket.Milestone  `json:"milestones"`
 }
 
-func (s *Server) publicTicketLinkID(w http.ResponseWriter, r *http.Request) string {
+func (s *Server) publicTicketLinkID(w http.ResponseWriter, r *http.Request) (string, string) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Robots-Tag", "noindex")
 	id := chi.URLParam(r, "id")
 	signature := chi.URLParam(r, "signature")
+	// The public page forwards the signature percent-encoded; decode before validating.
+	if unescaped, err := url.PathUnescape(signature); err == nil {
+		signature = unescaped
+	}
+	signature = trimTicketSignature(signature)
 	if len(signature) != base64.RawURLEncoding.EncodedLen(sha256.Size) {
 		writeErr(w, http.StatusNotFound, "工单链接无效")
-		return ""
+		return "", ""
 	}
 	key, err := s.ticketLinkKey()
 	if err != nil {
 		s.logger.Error("public ticket link key unavailable", "error", err)
 		writeErr(w, http.StatusServiceUnavailable, "暂时无法读取工单")
-		return ""
+		return "", ""
 	}
 	if !hmac.Equal([]byte(signature), []byte(ticketLinkSignature(key, id))) {
 		writeErr(w, http.StatusNotFound, "工单链接无效")
-		return ""
+		return "", ""
 	}
-	return id
+	return id, signature
 }
 
 func (s *Server) handlePublicTicket(w http.ResponseWriter, r *http.Request) {
-	id := s.publicTicketLinkID(w, r)
+	id, signature := s.publicTicketLinkID(w, r)
 	if id == "" {
 		return
 	}
@@ -153,7 +171,7 @@ func (s *Server) handlePublicTicket(w http.ResponseWriter, r *http.Request) {
 	if symptom, err := s.store.GetSymptom(r.Context(), id); err == nil && symptom != nil {
 		view.SymptomText = symptom.Text
 	}
-	view.SymptomImages = s.ticketSymptomImageURLs(id, "/api/v1/public/tickets/"+url.PathEscape(id)+"/"+chi.URLParam(r, "signature")+"/symptom-images/")
+	view.SymptomImages = s.ticketSymptomImageURLs(id, "/api/v1/public/tickets/"+url.PathEscape(id)+"/"+signature+"/symptom-images/")
 	view.Milestones = ticket.ProjectMilestones(events)
 	view.LatestFinding = ticket.LatestFindingMilestone(view.Milestones)
 	guard := channel.NewOutboundGuard()

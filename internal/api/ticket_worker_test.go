@@ -80,10 +80,13 @@ func TestTicketWorker_CreatesRunsAndResumesAfterTechAssist(t *testing.T) {
 				}
 				name = "submit_conclusion"
 				citedText := excerpt
+				pathField := "path"
 				if req.Messages[len(req.Messages)-1].Role != "tool" {
+					pathField = "file_id"
+				} else if strings.Contains(latest, "知识库证据的 path") {
 					citedText = "凭空捏造的证据"
 				}
-				args = `{"problem_phenomenon":"操作时出现异常","summary":"文件可下载","user_advice":"从历史记录下载","confidence":"high","evidence":[{"type":"kb","path":"` + kbPath + `","excerpt":"` + citedText + `"}]}`
+				args = `{"problem_phenomenon":"操作时出现异常","summary":"文件可下载","user_advice":"从历史记录下载","confidence":"high","evidence":[{"type":"kb","` + pathField + `":"` + kbPath + `","excerpt":"` + citedText + `"}]}`
 				break
 			}
 		}
@@ -155,12 +158,13 @@ func TestTicketWorker_CreatesRunsAndResumesAfterTechAssist(t *testing.T) {
 	if err != nil || len(events) == 0 {
 		t.Fatalf("agent events = %+v, %v", events, err)
 	}
-	blocked := false
+	blocked, missingPath := false, false
 	for _, event := range events {
 		blocked = blocked || (event.Type == "tool_result" && strings.Contains(string(event.Payload), "证据原文无法"))
+		missingPath = missingPath || (event.Type == "tool_result" && strings.Contains(string(event.Payload), "知识库证据的 path"))
 	}
-	if !blocked {
-		t.Fatal("fabricated evidence was not rejected")
+	if !blocked || !missingPath {
+		t.Fatalf("expected both fabricated evidence and missing KB path to be rejected, got fabricated=%t missingPath=%t", blocked, missingPath)
 	}
 
 	var humanTicket domain.Ticket

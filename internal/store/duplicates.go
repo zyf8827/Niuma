@@ -157,8 +157,7 @@ func (m *MemoryStore) changeTicketDuplicate(t *domain.Ticket, r *domain.TicketDu
 			m.enqueueKBReview(r.TargetID, false)
 		}
 	}
-	t.Revision++
-	m.tickets[t.ID] = cloneTicket(t)
+	m.saveTicketRevisionLocked(current, t)
 	affected, relationEvents := duplicateEvents(t.ID, r, old)
 	for _, ev := range append(events, relationEvents...) {
 		m.appendTicketEventLocked(ev, false)

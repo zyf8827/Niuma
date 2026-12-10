@@ -142,3 +142,75 @@ func TestTicketWorker_TimeoutWithoutTranscriptStillEscalates(t *testing.T) {
 		t.Fatalf("second timeout was not rejected: %v", err)
 	}
 }
+
+func TestTicketWorker_ModelErrorAndMissingOutcomeSaveHandoffAndEscalate(t *testing.T) {
+	for _, mode := range []string{"model_error", "missing_outcome"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			st := store.NewMemoryStore()
+			project := &domain.Project{ID: "p_" + mode, Key: "ESC"}
+			if err := st.CreateProject(ctx, project); err != nil {
+				t.Fatal(err)
+			}
+			tk := &domain.Ticket{
+				ID: "t_" + mode, ProjectID: project.ID, Number: "ESC-1", Title: "异常交接测试",
+				Status: domain.TicketStatusInvestigating, HandlingMode: domain.HandlingModeAI,
+			}
+			created := newTicketEvent(tk.ID, "status_changed", "system", nil)
+			created.AgentTrigger = "ticket.created"
+			if err := st.CreateTicket(ctx, tk, created); err != nil {
+				t.Fatal(err)
+			}
+
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req struct {
+					Messages []llm.Message
+				}
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				if len(req.Messages) > 0 && req.Messages[0].Content == ticketHandoffPrompt {
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"choices": []any{map[string]any{
+							"finish_reason": "stop",
+							"message": map[string]string{
+								"role":    "assistant",
+								"content": `{"phenomenon":"异常测试","checks":"已读取工单","result":"尚未定位根因","gaps":"缺少现场日志","next_step":"请人工补充日志"}`,
+							},
+						}},
+					})
+					return
+				}
+				if mode == "model_error" {
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = w.Write([]byte(`{"error":{"code":"400","message":"bad param"}}`))
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"choices": []any{map[string]any{
+						"finish_reason": "stop",
+						"message":       map[string]string{"role": "assistant", "content": "只回复纯文本"},
+					}},
+				})
+			}))
+			defer srv.Close()
+
+			cfg := config.Default()
+			cfg.Storage.DataDir = t.TempDir()
+			cfg.LLM.DefaultModelProfile = "test"
+			cfg.LLM.ModelProfiles["test"] = config.ModelProfile{Provider: "test", Model: "test"}
+			cfg.LLM.Providers["test"] = config.ProviderConfig{BaseURL: srv.URL, APIKey: "k"}
+
+			s := NewServer(cfg, st, nil, nil, nil, nil, slog.Default())
+			if err := s.ProcessTicketAgentEvent(ctx); err != nil {
+				t.Fatalf("ProcessTicketAgentEvent failed: %v", err)
+			}
+			updated, err := st.GetTicket(ctx, tk.ID)
+			if err != nil || updated.Status != domain.TicketStatusEscalated || updated.HandlingMode != domain.HandlingModeHuman {
+				t.Fatalf("expected ticket to escalate on %s, got %+v err=%v", mode, updated, err)
+			}
+			events, err := st.ListTicketEvents(ctx, tk.ID)
+			if err != nil || len(events) < 2 || events[len(events)-1].Type != "agent_budget_exhausted" {
+				t.Fatalf("expected agent_budget_exhausted handoff event, got %+v err=%v", events, err)
+			}
+		})
+	}
+}

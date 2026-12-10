@@ -12,7 +12,7 @@ import (
 	"niuma/internal/harness/llm"
 )
 
-func ticketMediaInputs(dataDir, ticketID string, profile config.ModelProfile) []llm.MediaInput {
+func ticketMediaInputs(dataDir, ticketID string, profile config.ModelProfile, skipImages bool) []llm.MediaInput {
 	root, err := openTicketAttachmentRoot(dataDir, ticketID)
 	if err != nil {
 		return nil
@@ -37,7 +37,7 @@ func ticketMediaInputs(dataDir, ticketID string, profile config.ModelProfile) []
 				continue
 			}
 			modality, mime := ticketMediaType(entry.Name())
-			if !profile.SupportsInput(modality) {
+			if (skipImages && modality == config.InputImage) || !profile.SupportsInput(modality) {
 				continue
 			}
 			if info, err := entry.Info(); err == nil && info.Mode().IsRegular() {

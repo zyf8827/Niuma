@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -21,6 +20,7 @@ import (
 	"niuma/internal/harness/memory"
 	"niuma/internal/scheduler"
 	"niuma/internal/store"
+	"niuma/internal/ticket"
 )
 
 func TestMemoryReflection_UpdatesOnlyProjectRoleMemory(t *testing.T) {
@@ -32,11 +32,14 @@ func TestMemoryReflection_UpdatesOnlyProjectRoleMemory(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tk := range []*domain.Ticket{
-		{ID: "t1", ProjectID: project.ID, Number: "ERP-1", Title: "target sample"},
+		{ID: "t1", ProjectID: project.ID, Number: "ERP-1", Title: "target sample", Status: domain.TicketStatusInvestigating, HumanConclusionMD: "A retry completed after checking the lock."},
 		{ID: "t2", ProjectID: "p2", Number: "OTHER-1", Title: "foreign sample"},
 	} {
 		if err := st.CreateTicket(ctx, tk); err != nil {
 			t.Fatal(err)
+		}
+		if tk.ProjectID == project.ID {
+			transitionReflectionTicket(t, st, tk, domain.TicketStatusAnswered)
 		}
 	}
 	const role = domain.AgentRoleTicket
@@ -51,7 +54,7 @@ func TestMemoryReflection_UpdatesOnlyProjectRoleMemory(t *testing.T) {
 			strings.Contains(string(body), "Keep this rule") || !strings.Contains(string(body), `"model":"reflection-model"`) {
 			t.Errorf("unexpected model request: %s, %v", body, err)
 		}
-		_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"- New experience."}}]}`)
+		writeReflectionReply(w, `[{"ticket":"ERP-1","evidence":"A retry completed after checking the lock.","rule":"New experience.","replace":"Old experience."}]`)
 	}))
 	defer model.Close()
 	cfg := config.Default()
@@ -86,6 +89,15 @@ func TestMemoryReflection_UpdatesOnlyProjectRoleMemory(t *testing.T) {
 		if resp.Code != want {
 			t.Fatalf("role %s: status %d, want %d, body %s", role, resp.Code, want, resp.Body)
 		}
+		if role == domain.RoleSuperAdmin {
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/agent-memory/ticket/reflect", nil)
+			req.AddCookie(&http.Cookie{Name: auth.CookieName, Value: token})
+			resp := httptest.NewRecorder()
+			handler.ServeHTTP(resp, req)
+			if resp.Code != http.StatusOK || !strings.Contains(resp.Body.String(), `"git_commit":""`) {
+				t.Fatalf("manual reflection without another status change: %d, %s", resp.Code, resp.Body)
+			}
+		}
 	}
 
 	content, err := mem.Read(project.Key, role)
@@ -114,9 +126,12 @@ func TestMemoryReflection_FollowsProjectCron(t *testing.T) {
 		if err := st.CreateProject(ctx, prj); err != nil {
 			t.Fatal(err)
 		}
-		if err := st.CreateTicket(ctx, &domain.Ticket{ID: "t_" + id, ProjectID: id, Number: key + "-1", Title: "sample"}); err != nil {
+		tk := &domain.Ticket{ID: "t_" + id, ProjectID: id, Number: key + "-1", Title: "sample",
+			Status: domain.TicketStatusInvestigating, HumanConclusionMD: "A retry completed after checking the lock."}
+		if err := st.CreateTicket(ctx, tk); err != nil {
 			t.Fatal(err)
 		}
+		transitionReflectionTicket(t, st, tk, domain.TicketStatusAnswered)
 		if _, err := mem.SaveHuman(ctx, key, role, initial, "admin", "setup"); err != nil {
 			t.Fatal(err)
 		}
@@ -126,8 +141,13 @@ func TestMemoryReflection_FollowsProjectCron(t *testing.T) {
 	addProject("p_later", "LATER", "TZ=UTC 2 12 * * *", true)
 	addProject("p_off", "OFF", "TZ=UTC 1 12 * * *", false)
 
-	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"- New experience."}}]}`)
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		number := "DUE-1"
+		if strings.Contains(string(body), "LATER-1") {
+			number = "LATER-1"
+		}
+		writeReflectionReply(w, fmt.Sprintf(`[{"ticket":"%s","evidence":"checking the lock","rule":"New experience."}]`, number))
 	}))
 	defer model.Close()
 	cfg := config.Default()
@@ -289,37 +309,7 @@ func TestAgentConfig_KnowledgeMigratorModelSlot(t *testing.T) {
 	}
 }
 
-func TestFilterReflectionSamples(t *testing.T) {
-	base := time.Date(2026, 12, 6, 3, 1, 0, 0, time.UTC)
-	tickets := []*domain.Ticket{
-		nil,
-		{ID: "t_after", Number: "ERP-4", UpdatedAt: base.Add(time.Minute)},
-		{ID: "t_equal", Number: "ERP-3", UpdatedAt: base},
-		{ID: "t_before", Number: "ERP-2", UpdatedAt: base.Add(-time.Minute)},
-		{ID: "t_activity", Number: "ERP-5", LastActivityAt: base.Add(2 * time.Minute)},
-		{ID: "t_created", Number: "ERP-6", CreatedAt: base.Add(3 * time.Minute)},
-	}
-
-	firstRun := filterReflectionSamples(tickets, time.Time{}, 20)
-	if len(firstRun) != 5 {
-		t.Fatalf("expected 5 non-nil tickets on first run, got %d", len(firstRun))
-	}
-
-	incremental := filterReflectionSamples(tickets, base, 20)
-	if len(incremental) != 3 {
-		t.Fatalf("expected 3 tickets strictly after base, got %d", len(incremental))
-	}
-	if incremental[0].ID != "t_after" || incremental[1].ID != "t_activity" || incremental[2].ID != "t_created" {
-		t.Fatalf("unexpected incremental order/ids: %+v", incremental)
-	}
-
-	capped := filterReflectionSamples(tickets, base, 2)
-	if len(capped) != 2 || capped[0].ID != "t_after" || capped[1].ID != "t_activity" {
-		t.Fatalf("expected limit 2 truncation, got %+v", capped)
-	}
-}
-
-func TestMemoryReflection_ScheduledSkipsUnchangedTickets(t *testing.T) {
+func TestMemoryReflection_ScheduledAcknowledgesNoopAndSkipsNonStatusUpdates(t *testing.T) {
 	ctx := t.Context()
 	st := store.NewMemoryStore()
 	mem := memory.NewManager(t.TempDir())
@@ -329,39 +319,28 @@ func TestMemoryReflection_ScheduledSkipsUnchangedTickets(t *testing.T) {
 	if err := st.CreateProject(ctx, prj); err != nil {
 		t.Fatal(err)
 	}
-
-	now := time.Now().UTC()
-	for _, tk := range []*domain.Ticket{
-		{ID: "t1", ProjectID: prj.ID, Number: "ERP-1", Title: "first ticket", CreatedAt: now.Add(-3 * time.Hour), UpdatedAt: now.Add(-2 * time.Hour)},
-		{ID: "t2", ProjectID: prj.ID, Number: "ERP-2", Title: "second ticket", CreatedAt: now.Add(-2 * time.Hour), UpdatedAt: now.Add(-1 * time.Hour)},
-	} {
+	changed := &domain.Ticket{ID: "t1", ProjectID: prj.ID, Number: "ERP-1", Status: domain.TicketStatusInvestigating,
+		HumanConclusionMD: "Checking the lock before retrying revealed the cause."}
+	unchanged := &domain.Ticket{ID: "t2", ProjectID: prj.ID, Number: "ERP-2", Status: domain.TicketStatusInvestigating}
+	for _, tk := range []*domain.Ticket{changed, unchanged} {
 		if err := st.CreateTicket(ctx, tk); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	roles := []domain.AgentRole{domain.AgentRoleDispatcher, domain.AgentRoleTicket, domain.AgentRoleCurator}
-	initial := memory.PinnedHeader + "\n\n- Keep this rule.\n\n" + memory.LearnedHeader + "\n- Initial.\n"
-	for _, role := range roles {
-		if _, err := mem.SaveHuman(ctx, prj.Key, role, initial, "admin", "setup"); err != nil {
 			t.Fatal(err)
 		}
 	}
 
 	var mu sync.Mutex
 	var requests []string
-	var callNum int
 	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw, err := io.ReadAll(r.Body)
-		if err != nil {
-			t.Fatal(err)
-		}
+		body, _ := io.ReadAll(r.Body)
 		mu.Lock()
-		callNum++
-		n := callNum
-		requests = append(requests, string(raw))
+		requests = append(requests, string(body))
+		n := len(requests)
 		mu.Unlock()
-		_, _ = fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":"- Learned %d."}}]}`, n)
+		if n <= 3 {
+			writeReflectionReply(w, "[]")
+		} else {
+			writeReflectionReply(w, `[{"ticket":"ERP-1","evidence":"Checking the lock before retrying revealed the cause.","rule":"For export timeouts, check the lock before retrying."}]`)
+		}
 	}))
 	defer model.Close()
 
@@ -371,112 +350,74 @@ func TestMemoryReflection_ScheduledSkipsUnchangedTickets(t *testing.T) {
 		Providers:           map[string]config.ProviderConfig{"test": {BaseURL: model.URL, APIKey: "test"}},
 		ModelProfiles:       map[string]config.ModelProfile{"reflection": {Provider: "test", Model: "reflection-model"}},
 	}
-	srv := NewServer(cfg, st, auth.NewService(st), mem, nil, nil, slog.Default())
-	srv.SetScheduler(scheduler.New(nil))
-
+	newServer := func() *Server {
+		s := NewServer(cfg, st, auth.NewService(st), mem, nil, nil, slog.Default())
+		s.SetScheduler(scheduler.New(nil))
+		return s
+	}
+	srv := newServer()
 	start := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
-	if err := srv.runDueMemoryReflections(ctx, start); err != nil {
-		t.Fatal(err)
-	}
-	slot1 := start.Add(time.Minute)
-	if err := srv.runDueMemoryReflections(ctx, slot1); err != nil {
-		t.Fatal(err)
-	}
-	if len(requests) != 3 {
-		t.Fatalf("day 1 LLM calls = %d, want 3", len(requests))
-	}
-	for i, req := range requests {
-		if !strings.Contains(req, "ERP-1") || !strings.Contains(req, "ERP-2") {
-			t.Fatalf("day 1 call %d missing expected tickets: %s", i, req)
+	slot := start.Add(time.Minute)
+	run := func(at time.Time, calls, changes int) {
+		t.Helper()
+		if err := srv.runDueMemoryReflections(ctx, at); err != nil {
+			t.Fatal(err)
+		}
+		if len(requests) != calls {
+			t.Fatalf("at %s got %d calls, want %d", at, len(requests), calls)
+		}
+		for _, role := range []domain.AgentRole{domain.AgentRoleDispatcher, domain.AgentRoleTicket, domain.AgentRoleCurator} {
+			items, err := st.ListMemoryChanges(ctx, prj.ID, role, 10, 0)
+			if err != nil || len(items) != changes {
+				t.Fatalf("at %s role %s got changes %v (%v), want %d", at, role, items, err, changes)
+			}
+			history, err := mem.History(prj.Key, role, 10)
+			if err != nil || len(history) != changes {
+				t.Fatalf("at %s role %s got history %v (%v), want %d", at, role, history, err, changes)
+			}
 		}
 	}
-	var lastReflected time.Time
-	for _, role := range roles {
-		items, err := st.ListMemoryChanges(ctx, prj.ID, role, 10, 0)
-		if err != nil || len(items) != 1 {
-			t.Fatalf("day 1 role %s changes = %+v, err=%v", role, items, err)
-		}
-		at, err := st.LastMemoryReflectionAt(ctx, prj.ID, role)
-		if err != nil || at.IsZero() {
-			t.Fatalf("day 1 role %s LastMemoryReflectionAt = %v, err=%v", role, at, err)
-		}
-		if at.After(lastReflected) {
-			lastReflected = at
-		}
-	}
+	run(start, 0, 0)
+	transitionReflectionTicket(t, st, changed, domain.TicketStatusAnswered)
+	run(slot, 3, 0)
 
-	// Human edit after reflection must not interfere with reflection timestamp tracking.
-	if err := st.RecordMemoryChange(ctx, &domain.AgentMemoryChange{
-		ID: domain.NewID("mchg"), ProjectID: prj.ID, Role: domain.AgentRoleTicket,
-		GitCommit: "manual-commit", Actor: "human:admin", Summary: "manual edit",
-		CreatedAt: lastReflected.Add(500 * time.Millisecond),
-	}); err != nil {
-		t.Fatal(err)
+	// A restart and edits to either title must not invalidate the completed no-op.
+	srv = newServer()
+	for _, tk := range []*domain.Ticket{changed, unchanged} {
+		tk.Title = "edited title"
+		tk.UpdatedAt = time.Now().UTC()
+		if err := st.UpdateTicket(ctx, tk); err != nil {
+			t.Fatal(err)
+		}
 	}
+	run(slot.Add(time.Minute), 3, 0)
+	transitionReflectionTicket(t, st, unchanged, domain.TicketStatusWaitingInfo)
+	run(slot.Add(24*time.Hour), 3, 0)
 
-	// Day 2: no ticket updates -> 0 LLM calls, 0 new changes.
-	slot2 := slot1.Add(24 * time.Hour)
-	if err := srv.runDueMemoryReflections(ctx, slot2); err != nil {
-		t.Fatal(err)
-	}
-	if len(requests) != 3 {
-		t.Fatalf("day 2 should skip unchanged tickets, total LLM calls = %d, want 3", len(requests))
-	}
-	for _, role := range roles {
-		wantCount := 1
-		if role == domain.AgentRoleTicket {
-			wantCount = 2
-		}
-		items, err := st.ListMemoryChanges(ctx, prj.ID, role, 10, 0)
-		if err != nil || len(items) != wantCount {
-			t.Fatalf("day 2 role %s changes = %d, want %d", role, len(items), wantCount)
-		}
-	}
+	transitionReflectionTicket(t, st, changed, domain.TicketStatusClosed)
+	run(slot.Add(48*time.Hour), 6, 1)
 
-	// Day 3: update t1 and add t3 after lastReflected; leave t2 unchanged.
-	t1, err := st.GetTicket(ctx, "t1")
-	if err != nil {
-		t.Fatal(err)
+	// The model proposes the exact same rule after another status change.
+	transitionReflectionTicket(t, st, changed, domain.TicketStatusInvestigating)
+	run(slot.Add(72*time.Hour), 9, 1)
+	run(slot.Add(96*time.Hour), 9, 1)
+	for _, req := range requests {
+		if !strings.Contains(req, "ERP-1") || strings.Contains(req, "ERP-2") {
+			t.Fatalf("expected only the changed ticket in request: %s", req)
+		}
 	}
-	t1.Title = "first ticket updated"
-	t1.UpdatedAt = lastReflected.Add(time.Second)
-	if err := st.UpdateTicket(ctx, t1); err != nil {
-		t.Fatal(err)
-	}
-	t3 := &domain.Ticket{
-		ID: "t3", ProjectID: prj.ID, Number: "ERP-3", Title: "third ticket",
-		CreatedAt: lastReflected.Add(2 * time.Second), UpdatedAt: lastReflected.Add(2 * time.Second),
-	}
-	if err := st.CreateTicket(ctx, t3); err != nil {
-		t.Fatal(err)
-	}
+}
 
-	slot3 := slot1.Add(48 * time.Hour)
-	if err := srv.runDueMemoryReflections(ctx, slot3); err != nil {
+func transitionReflectionTicket(t *testing.T, st store.Store, tk *domain.Ticket, status domain.TicketStatus) {
+	t.Helper()
+	if err := ticket.Transition(tk, status, time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
-	if len(requests) != 6 {
-		t.Fatalf("day 3 total LLM calls = %d, want 6", len(requests))
+	if err := st.UpdateTicket(t.Context(), tk); err != nil {
+		t.Fatal(err)
 	}
-	for i, req := range requests[3:] {
-		if !strings.Contains(req, "ERP-1") || !strings.Contains(req, "ERP-3") {
-			t.Fatalf("day 3 call %d missing updated/new tickets: %s", i, req)
-		}
-		if strings.Contains(req, "ERP-2") {
-			t.Fatalf("day 3 call %d should exclude unchanged ERP-2: %s", i, req)
-		}
-	}
-	for _, role := range roles {
-		items, err := st.ListMemoryChanges(ctx, prj.ID, role, 10, 0)
-		if err != nil || len(items) == 0 {
-			t.Fatalf("day 3 role %s missing change record: err=%v", role, err)
-		}
-		latest := items[0]
-		if latest.Actor != "reflection" {
-			t.Fatalf("day 3 role %s newest change actor = %q, want reflection", role, latest.Actor)
-		}
-		if len(latest.SourceTicketIDs) != 2 || !slices.Contains(latest.SourceTicketIDs, "t1") || !slices.Contains(latest.SourceTicketIDs, "t3") || slices.Contains(latest.SourceTicketIDs, "t2") {
-			t.Fatalf("day 3 role %s SourceTicketIDs = %v, want [t3, t1]", role, latest.SourceTicketIDs)
-		}
-	}
+}
+
+func writeReflectionReply(w http.ResponseWriter, content string) {
+	_, _ = fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}]}`, content)
 }

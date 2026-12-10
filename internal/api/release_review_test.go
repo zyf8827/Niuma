@@ -125,7 +125,7 @@ func TestScheduledReflection_RechecksIssuesOnlyWhenGitBranchChanges(t *testing.T
 
 		if req.Model == "reflection-model" {
 			reflectCalls++
-			_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"- Reflected `+"`"+`ERP`+"`"+` #`+string(rune('0'+reflectCalls))+`."}}]}`)
+			writeReflectionReply(w, `[{"ticket":"ERP-1","evidence":"已修复版本：v2.4.2","rule":"记录导出超时的修复结论前先核对首个发布版本。"}]`)
 			return
 		}
 
@@ -196,13 +196,13 @@ func TestScheduledReflection_RechecksIssuesOnlyWhenGitBranchChanges(t *testing.T
 		t.Fatal(err)
 	}
 
-	// Day 1: initial baseline release review (1 call) + 3 memory reflections.
+	// Day 1: initial baseline release review only; the ticket has not changed status.
 	slot1 := start.Add(time.Minute)
 	if err := srv.runDueMemoryReflections(ctx, slot1); err != nil {
 		t.Fatal(err)
 	}
-	if curatorCalls != 1 || reflectCalls != 3 {
-		t.Fatalf("day 1 calls: curator=%d reflect=%d, want 1 and 3", curatorCalls, reflectCalls)
+	if curatorCalls != 1 || reflectCalls != 0 {
+		t.Fatalf("day 1 calls: curator=%d reflect=%d, want 1 and 0", curatorCalls, reflectCalls)
 	}
 	if revState, err := st.GetReleaseReviewState(ctx, prj.ID); err != nil || len(revState.RepoStates) != 1 {
 		t.Fatalf("expected baseline ReleaseReviewState saved, got %+v err=%v", revState, err)
@@ -213,7 +213,7 @@ func TestScheduledReflection_RechecksIssuesOnlyWhenGitBranchChanges(t *testing.T
 	if err := srv.runDueMemoryReflections(ctx, slot2); err != nil {
 		t.Fatal(err)
 	}
-	if curatorCalls != 1 || reflectCalls != 3 {
+	if curatorCalls != 1 || reflectCalls != 0 {
 		t.Fatalf("day 2 should skip both release review and memory reflection: curator=%d reflect=%d", curatorCalls, reflectCalls)
 	}
 
@@ -234,8 +234,8 @@ func TestScheduledReflection_RechecksIssuesOnlyWhenGitBranchChanges(t *testing.T
 	if err := srv.runDueMemoryReflections(ctx, slot3); err != nil {
 		t.Fatal(err)
 	}
-	if curatorCalls != 4 || reflectCalls != 6 {
-		t.Fatalf("day 3 calls: curator=%d reflect=%d, want 4 and 6", curatorCalls, reflectCalls)
+	if curatorCalls != 4 || reflectCalls != 3 {
+		t.Fatalf("day 3 calls: curator=%d reflect=%d, want 4 and 3", curatorCalls, reflectCalls)
 	}
 
 	// KB updated and confirmed_issue ticket closed.
@@ -251,7 +251,7 @@ func TestScheduledReflection_RechecksIssuesOnlyWhenGitBranchChanges(t *testing.T
 	// Memory reflection ran right after release review and picked up the newly updated t1.
 	for _, role := range roles {
 		changes, err := st.ListMemoryChanges(ctx, prj.ID, role, 10, 0)
-		if err != nil || len(changes) != 2 {
+		if err != nil || len(changes) != 1 {
 			t.Fatalf("day 3 role %s changes = %+v err=%v", role, changes, err)
 		}
 		if !slices.Contains(changes[0].SourceTicketIDs, "t1") {
@@ -264,7 +264,7 @@ func TestScheduledReflection_RechecksIssuesOnlyWhenGitBranchChanges(t *testing.T
 	if err := srv.runDueMemoryReflections(ctx, slot4); err != nil {
 		t.Fatal(err)
 	}
-	if curatorCalls != 4 || reflectCalls != 6 {
+	if curatorCalls != 4 || reflectCalls != 3 {
 		t.Fatalf("day 4 should make 0 calls, got curator=%d reflect=%d", curatorCalls, reflectCalls)
 	}
 }

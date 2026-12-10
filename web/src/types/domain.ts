@@ -106,8 +106,6 @@ export interface ProjectAgentConfig {
     ticket_event_webhook_url?: string;
     ticket_event_sign_secret?: string;
     ticket_event_keyword?: string;
-    has_ticket_event_webhook?: boolean;
-    has_ticket_event_sign_secret?: boolean;
     tech_assist_targets?: TechAssistTarget[];
     tech_assist_timeout_minutes: number;
     tech_assist_on_timeout: 'remind_only' | 'escalate';

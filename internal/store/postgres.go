@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"niuma/internal/domain"
@@ -517,25 +518,22 @@ func (p *PostgresStore) CreateTicket(ctx context.Context, t *domain.Ticket, even
 	return nil
 }
 
-func (p *PostgresStore) GetTicket(ctx context.Context, id string) (*domain.Ticket, error) {
-	return p.scanTicket(p.pool.QueryRow(ctx, `
-		SELECT id, project_id, number, title, summary, status, handling_mode, kind, priority, category,
+const ticketColumns = `id, project_id, number, title, summary, status, handling_mode, kind, priority, category,
 			issue_kind, affected_version, fixed_version, fix_ref, fixed_at, fixed_by,
 			reporter_id, reporter_name, participants, conversation_id, assignee_user_id,
 			ai_conclusion, human_conclusion_md, resolution, repo_snapshots, tech_assist_prompt,
 			answered_at, closed_at, reopened_count, last_activity_at, created_at, updated_at, revision,
-			source_channel, conversation_type, COALESCE(active_assist_id, ''), source_account_id
+			source_channel, conversation_type, COALESCE(active_assist_id, ''), source_account_id, status_revision`
+
+func (p *PostgresStore) GetTicket(ctx context.Context, id string) (*domain.Ticket, error) {
+	return p.scanTicket(p.pool.QueryRow(ctx, `
+		SELECT `+ticketColumns+`
 		FROM tickets WHERE id=$1`, id))
 }
 
 func (p *PostgresStore) ListTickets(ctx context.Context, f TicketFilter) ([]*domain.Ticket, error) {
-	rows, err := p.pool.Query(ctx, `
-		SELECT id, project_id, number, title, summary, status, handling_mode, kind, priority, category,
-			issue_kind, affected_version, fixed_version, fix_ref, fixed_at, fixed_by,
-			reporter_id, reporter_name, participants, conversation_id, assignee_user_id,
-			ai_conclusion, human_conclusion_md, resolution, repo_snapshots, tech_assist_prompt,
-			answered_at, closed_at, reopened_count, last_activity_at, created_at, updated_at, revision,
-			source_channel, conversation_type, COALESCE(active_assist_id, ''), source_account_id
+	return p.listTickets(ctx, `
+		SELECT `+ticketColumns+`
 		FROM tickets
 		WHERE ($1='' OR project_id=$1)
 		  AND ($2='' OR status=$2)
@@ -546,6 +544,10 @@ func (p *PostgresStore) ListTickets(ctx context.Context, f TicketFilter) ([]*dom
           AND ($5='' OR number ILIKE '%'||$5||'%' OR title ILIKE '%'||$5||'%' OR reporter_name ILIKE '%'||$5||'%')
 		ORDER BY updated_at DESC`,
 		f.ProjectID, string(f.Status), string(f.HandlingMode), string(f.IssueKind), strings.TrimSpace(f.Query), f.ConversationID, f.AccountID)
+}
+
+func (p *PostgresStore) listTickets(ctx context.Context, query string, args ...any) ([]*domain.Ticket, error) {
+	rows, err := p.pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -671,7 +673,7 @@ func (p *PostgresStore) scanTicket(row pgx.Row) (*domain.Ticket, error) {
 		&t.ReporterID, &t.ReporterName, &partRaw, &t.ConversationID, &t.AssigneeUserID,
 		&concRaw, &t.HumanConclusionMD, &t.Resolution, &snapRaw, &t.TechAssistPrompt,
 		&t.AnsweredAt, &t.ClosedAt, &t.ReopenedCount, &t.LastActivityAt, &t.CreatedAt, &t.UpdatedAt, &t.Revision,
-		&t.SourceChannel, &t.ConversationType, &t.ActiveAssistID, &t.SourceAccountID,
+		&t.SourceChannel, &t.ConversationType, &t.ActiveAssistID, &t.SourceAccountID, &t.StatusRevision,
 	); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
@@ -808,8 +810,14 @@ func (p *PostgresStore) DeleteAgentEventsBefore(ctx context.Context, cutoff time
 }
 
 func (p *PostgresStore) RecordMemoryChange(ctx context.Context, c *domain.AgentMemoryChange) error {
+	return recordMemoryChange(ctx, p.pool, c)
+}
+
+func recordMemoryChange(ctx context.Context, db interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}, c *domain.AgentMemoryChange) error {
 	srcRaw, _ := json.Marshal(c.SourceTicketIDs)
-	_, err := p.pool.Exec(ctx, `
+	_, err := db.Exec(ctx, `
 		INSERT INTO agent_memory_changes (id, project_id, role, git_commit, source_ticket_ids, actor, summary, rolled_back, created_at)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
 		c.ID, c.ProjectID, string(c.Role), c.GitCommit, srcRaw, c.Actor, c.Summary, c.RolledBack, c.CreatedAt)

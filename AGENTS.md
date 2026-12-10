@@ -36,7 +36,7 @@ make sandbox-image                  # 构建沙箱镜像 niuma-agent-runtime:3.1
 - `internal/harness/**` 不 import `agents`、`api`、`store`、`channel`、`knowledge`；完整的依赖方向见[代码地图](docs/agents/代码地图.md)。
 - 模型档位只在系统配置里集中定义，Project 只能选用已有档位或留空，不要开"Project 自定义模型"的口子。
 - 沙箱的网络、只读根、运行身份、资源上限只来自 `sandbox.BuildRunArgs` 的固定逻辑，不接受模型输出或工具参数；写路径必须过 `sandbox.ValidateWorkspaceWritePath`。改沙箱、文件工具、推理循环前读 [Agent Harness](docs/agents/Agent-Harness.md)。
-- 凭证（provider `api_key`、数据库 DSN、Webhook secret、SMTP 密码）不进容器、不进提示词、不进日志，也不出现在任何 API 响应里。
+- 凭证（provider `api_key`、数据库 DSN、Webhook secret、SMTP 密码）不进容器、不进提示词、不进日志，也不出现在任何 API 响应里。唯一例外：项目工单通知的钉钉群机器人 Webhook 与加签密钥按产品要求在项目设置明文回显。
 - 新增路由登记到 [API 与 Web 前端](docs/agents/API与Web.md)的路由表；改后端字段时同步 `web/src/types/domain.ts`（手写维护，没有代码生成）。
 - 工单状态只能经 `ticket.Transition` 变更，规则见[工单与业务 Agent](docs/agents/工单与业务Agent.md)。
 - 文档只描述现状：不追加带日期的"更新记录"章节，行为变了就改写对应正文。`docs/01`–`06` 是设计文档，不因为与代码不一致去改它们。

@@ -443,38 +443,6 @@ func (s *Server) prepareReleaseReviewSandboxAndTools(
 
 const maxMemoryReflectionSamples = 20
 
-func ticketUpdatedAt(tk *domain.Ticket) time.Time {
-	if !tk.UpdatedAt.IsZero() {
-		return tk.UpdatedAt
-	}
-	if !tk.LastActivityAt.IsZero() {
-		return tk.LastActivityAt
-	}
-	return tk.CreatedAt
-}
-
-func filterReflectionSamples(tickets []*domain.Ticket, lastReflectedAt time.Time, limit int) []*domain.Ticket {
-	if limit <= 0 {
-		return nil
-	}
-	out := make([]*domain.Ticket, 0, min(len(tickets), limit))
-	for _, tk := range tickets {
-		if tk == nil {
-			continue
-		}
-		if !lastReflectedAt.IsZero() && !ticketUpdatedAt(tk).After(lastReflectedAt) {
-			continue
-		}
-		out = append(out, tk)
-		if len(out) >= limit {
-			break
-		}
-	}
-	return out
-}
-
-// reflectProjectMemories updates the Learned section of a project's dispatcher, ticket and
-// curator memories using tickets updated after each role's last reflection.
 func (s *Server) reflectProjectMemories(ctx context.Context, prj *domain.Project) {
 	s.cfgMu.RLock()
 	llmCfg := s.cfg.LLM
@@ -488,38 +456,26 @@ func (s *Server) reflectProjectMemories(ctx context.Context, prj *domain.Project
 	c := curator.New(s.store, s.kb, s.mem, s.llmGateway(llmCfg))
 	for _, role := range []domain.AgentRole{domain.AgentRoleDispatcher, domain.AgentRoleTicket, domain.AgentRoleCurator} {
 		rCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-		lastReflectedAt, err := s.store.LastMemoryReflectionAt(rCtx, prj.ID, role)
-		if err != nil {
-			s.logger.Warn("load last memory reflection time failed", "project_id", prj.ID, "role", role, "error", err)
-			cancel()
-			continue
-		}
-		tickets, err := s.store.ListTickets(rCtx, store.TicketFilter{ProjectID: prj.ID})
-		if err != nil {
-			s.logger.Warn("list tickets for memory reflection failed", "project_id", prj.ID, "role", role, "error", err)
-			cancel()
-			continue
-		}
-		samples := filterReflectionSamples(tickets, lastReflectedAt, maxMemoryReflectionSamples)
-		if len(samples) == 0 {
-			s.logger.Info("scheduled memory reflection skipped: no tickets updated since last reflection", "project_id", prj.ID, "role", role)
-			cancel()
-			continue
-		}
-		if _, err := s.reflectRoleMemory(rCtx, c, prj, role, samples, resolved.ProfileName); err != nil {
+		if _, err := s.reflectRoleMemory(rCtx, c, prj, role, resolved.ProfileName); err != nil && !errors.Is(err, store.ErrConflict) {
 			s.logger.Warn("scheduled memory reflection failed", "project_id", prj.ID, "role", role, "error", err)
 		}
 		cancel()
 	}
 }
 
-func (s *Server) reflectRoleMemory(ctx context.Context, c *curator.Curator, prj *domain.Project, role domain.AgentRole, samples []*domain.Ticket, profile string) (string, error) {
+func (s *Server) reflectRoleMemory(ctx context.Context, c *curator.Curator, prj *domain.Project, role domain.AgentRole, profile string) (string, error) {
+	key := [2]string{prj.ID, string(role)}
+	if _, running := s.memoryReflections.LoadOrStore(key, struct{}{}); running {
+		return "", store.ErrConflict
+	}
+	defer s.memoryReflections.Delete(key)
+
+	samples, err := s.store.ListMemoryReflectionSamples(ctx, prj.ID, role, maxMemoryReflectionSamples)
+	if err != nil || len(samples) == 0 {
+		return "", err
+	}
 	ctx, finish := s.trackRuntimeWork(ctx, prj.ID, "", domain.AgentRoleMemoryReflect, profile, "memory.reflect")
 	commit, err := c.ReflectRoleMemory(ctx, prj, role, samples, profile)
-	if errors.Is(err, store.ErrNotFound) {
-		finish(nil)
-	} else {
-		finish(err)
-	}
+	finish(err)
 	return commit, err
 }

@@ -36,7 +36,7 @@ import { api } from '../api/client';
 import { AgentExecutionRecords } from '../components/AgentExecutionRecords';
 import { CodeEditor } from '../components/CodeEditor';
 import { ModelUsagePanel } from '../components/ModelUsagePanel';
-import { TicketTimeline, attachmentDisplayName, formatTimelineTime, resolutionLabel } from '../components/TicketTimeline';
+import { TicketHandoffCard, TicketTimeline, attachmentDisplayName, formatTimelineTime, resolutionLabel } from '../components/TicketTimeline';
 import { HandlingModeTag, IssueKindTag, PriorityTag, TicketSourceTag, TicketStatusTag, priorityLevel } from '../components/TicketBadges';
 import { TicketAssistDeliveryPanel, TicketPhenomenonPanel, TicketRelationsPanel, newRequestId, postExplicitAction, submitExplicitTechAssist, submitSupplement } from '../components/TicketCasePanels';
 import type { AgentEvent } from '../types/domain';
@@ -265,6 +265,7 @@ export function TicketDetailPage() {
   const fileCount = assistFilesItems.length;
   const collaborationPosts = timelineItems.filter((event) => ['tech_assist_replied', 'supplement_received'].includes(event.type));
   const canReturnToAgent = ticket.handling_mode === 'human' && (ticket.status === 'human_handling' || ticket.status === 'escalated');
+  const latestHandoff = canReturnToAgent ? [...timelineItems].reverse().find((event) => event.type === 'agent_budget_exhausted') : undefined;
 
   let latestWaitingInfo: { why?: string; questions: string[] } | null = null;
   for (let i = timelineItems.length - 1; i >= 0; i--) {
@@ -359,6 +360,7 @@ export function TicketDetailPage() {
         <Col xs={24} xl={16}>
           <Space direction="vertical" size={16} style={{ width: '100%' }}>
             <TicketPhenomenonPanel key={ticket.id} ticket={ticket} />
+            {latestHandoff && <TicketHandoffCard event={latestHandoff} />}
             <Card title="给提问人的答复" extra={
               <Button type="link" onClick={() => showOutcomeDialog('edit')}>
                 {ticket.human_conclusion_md ? '编辑人工结论' : '填写人工结论'}

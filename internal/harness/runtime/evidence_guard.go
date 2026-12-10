@@ -15,6 +15,7 @@ var (
 	ErrLowConfDirectAnswer = errors.New("conclusion rejected: low-confidence conclusions must not be sent as answers; use request_info, request_tech_assist, or request_escalation")
 	ErrMissingSummary      = errors.New("conclusion rejected: summary describing the outcome is required")
 	ErrMissingUserAdvice   = errors.New("conclusion rejected: user_advice (non-technical actionable advice) is required")
+	ErrPlaceholderAnswer   = errors.New("结论不能只填排查进度占位语；请提交已核验的结果和实际建议，或请求补充信息、技术协助或转人工")
 )
 
 // ValidateConclusion enforces D33 (no guessing, verifiable objective evidence) and D34 (non-technical user advice).
@@ -37,6 +38,13 @@ func ValidateConclusion(c *domain.Conclusion, env *tool.Env) error {
 
 	if strings.TrimSpace(c.Summary) == "" {
 		return ErrMissingSummary
+	}
+	// shortcut: matches known whole-field placeholders, expand when real runs expose more forms.
+	for _, field := range []string{c.Summary, c.UserAdvice} {
+		switch strings.TrimRight(strings.TrimSpace(field), "。.!！… ") {
+		case "口径核对中", "核对中", "排查中", "正在排查":
+			return ErrPlaceholderAnswer
+		}
 	}
 
 	for i, ev := range c.Evidence {

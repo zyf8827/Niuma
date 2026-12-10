@@ -192,7 +192,7 @@ func TestCurator_CurateTicketAndReflectMemory(t *testing.T) {
 	// 2. Reflect Agent Private Memory while preserving Pinned section
 	_, _ = mem.SaveHuman(ctx, "ERP", domain.AgentRoleTicket, memory.Render(domain.AgentRoleTicket, 4000, "- 置顶规则不可改", "- 旧经验", now), "admin", "init")
 	c2 := New(st, kb, mem, &stubLLM{
-		reply: "- 旧经验\n- [来自 ERP-99] 库存超时类问题优先检查锁定配置并核对版本号。",
+		reply: `[{"ticket":"ERP-99","evidence":"已将库存锁超时调整为 10 秒","rule":"库存超时类问题优先检查锁定配置并核对版本号。"}]`,
 	})
 	sha, err := c2.ReflectRoleMemory(ctx, prj, domain.AgentRoleTicket, []*domain.Ticket{tk}, "strong")
 	if err != nil || sha == "" {
@@ -200,7 +200,30 @@ func TestCurator_CurateTicketAndReflectMemory(t *testing.T) {
 	}
 	updated, _ := mem.Read("ERP", domain.AgentRoleTicket)
 	sec := memory.Parse(updated)
-	if sec.Pinned != "- 置顶规则不可改" || !strings.Contains(sec.Learned, "ERP-99") {
+	if sec.Pinned != "- 置顶规则不可改" || !strings.Contains(sec.Learned, "- 旧经验\n- 库存超时类问题优先检查锁定配置并核对版本号。") {
 		t.Fatalf("unexpected reflected memory sections: %+v", sec)
+	}
+}
+
+func TestCurator_ReflectionRejectsUnsupportedCitation(t *testing.T) {
+	ctx := t.Context()
+	st := store.NewMemoryStore()
+	mem := memory.NewManager(t.TempDir())
+	prj := &domain.Project{ID: "p1", Key: "ERP"}
+	tk := &domain.Ticket{ID: "t1", ProjectID: prj.ID, Number: "ERP-1", HumanConclusionMD: "Adjusting the lock timeout resolved the issue."}
+	model := &stubLLM{reply: `[{"ticket":"ERP-1","evidence":"The database had no free memory.","rule":"Restart the database on export timeouts."}]`}
+	c := New(st, nil, mem, model)
+
+	commit, err := c.ReflectRoleMemory(ctx, prj, domain.AgentRoleTicket, []*domain.Ticket{tk}, "strong")
+	if err == nil || commit != "" {
+		t.Fatalf("unsupported rule returned commit=%q, err=%v", commit, err)
+	}
+	count, err := st.CountMemoryChanges(ctx, prj.ID, domain.AgentRoleTicket)
+	if err != nil || count != 0 {
+		t.Fatalf("unsupported rule recorded %d changes, err=%v", count, err)
+	}
+	history, err := mem.History(prj.Key, domain.AgentRoleTicket, 10)
+	if err != nil || len(history) != 0 {
+		t.Fatalf("unsupported rule created Git history: %+v, err=%v", history, err)
 	}
 }

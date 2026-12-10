@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -207,25 +208,33 @@ func CompactIfNeeded(ctx context.Context, provider llm.Provider, profileName str
 	if EstimateContextTokens(msgs, lastUsageTokens, lastUsageMsgIdx) < threshold {
 		return msgs, false, nil
 	}
+	return compactMessages(ctx, provider, profileName, msgs, cfg, false)
+}
+
+// ForceCompact aggressively compacts older conversation history regardless of token estimation thresholds,
+// used to recover when a provider rejects a request with ErrContextLengthExceeded.
+func ForceCompact(ctx context.Context, provider llm.Provider, profileName string, msgs []llm.Message, cfg CompactionConfig) ([]llm.Message, bool, error) {
+	if provider == nil || len(msgs) <= 2 {
+		return msgs, false, nil
+	}
+	return compactMessages(ctx, provider, profileName, msgs, cfg, true)
+}
+
+func compactMessages(ctx context.Context, provider llm.Provider, profileName string, msgs []llm.Message, cfg CompactionConfig, force bool) ([]llm.Message, bool, error) {
 	keepBudget := cfg.KeepRecentTokens
 	if keepBudget <= 0 {
 		keepBudget = 20000
 	}
-
-	// Walk backwards from end accumulating up to keepBudget tokens to find cut point.
-	cut := len(msgs)
-	acc := 0
-	for i := len(msgs) - 1; i > 1; i-- {
-		tok := EstimateMessageTokens(msgs[i])
-		if acc+tok > keepBudget && cut < len(msgs) {
-			break
+	cut := findCompactionCut(msgs, keepBudget)
+	if force && (cut <= 1 || cut >= len(msgs)) {
+		totalEst := EstimateContextTokens(msgs, 0, -1)
+		cut = findCompactionCut(msgs, max(1, totalEst/2))
+		if cut <= 1 || cut >= len(msgs) {
+			cut = 2
+			for cut < len(msgs) && msgs[cut].Role == "tool" {
+				cut++
+			}
 		}
-		acc += tok
-		cut = i
-	}
-	// Never start kept suffix on a tool result (must keep its preceding assistant toolCall message).
-	for cut > 1 && cut < len(msgs) && msgs[cut].Role == "tool" {
-		cut--
 	}
 	if cut <= 1 || cut >= len(msgs) {
 		return msgs, false, nil
@@ -242,6 +251,16 @@ func CompactIfNeeded(ctx context.Context, provider llm.Provider, profileName str
 			{Role: "user", Content: fmt.Sprintf(compactionUserPromptTemplate, transcript)},
 		},
 	})
+	if err != nil && force && errors.Is(err, llm.ErrContextLengthExceeded) && len(transcript) > 16000 {
+		clipped := transcript[:8000] + "\n...[middle compacted]...\n" + transcript[len(transcript)-8000:]
+		resp, err = provider.Chat(ctx, llm.ChatRequest{
+			ProfileName: profileName,
+			Messages: []llm.Message{
+				{Role: "system", Content: compactionSystemPrompt},
+				{Role: "user", Content: fmt.Sprintf(compactionUserPromptTemplate, clipped)},
+			},
+		})
+	}
 	if err != nil {
 		return msgs, false, err
 	}
@@ -255,4 +274,23 @@ func CompactIfNeeded(ctx context.Context, provider llm.Provider, profileName str
 	compacted = append(compacted, msgs[0], summaryMsg)
 	compacted = append(compacted, msgs[cut:]...)
 	return compacted, true, nil
+}
+
+func findCompactionCut(msgs []llm.Message, keepBudget int) int {
+	// Walk backwards from end accumulating up to keepBudget tokens to find cut point.
+	cut := len(msgs)
+	acc := 0
+	for i := len(msgs) - 1; i > 1; i-- {
+		tok := EstimateMessageTokens(msgs[i])
+		if acc+tok > keepBudget && cut < len(msgs) {
+			break
+		}
+		acc += tok
+		cut = i
+	}
+	// Never start kept suffix on a tool result (must keep its preceding assistant toolCall message).
+	for cut > 1 && cut < len(msgs) && msgs[cut].Role == "tool" {
+		cut--
+	}
+	return cut
 }

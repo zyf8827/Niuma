@@ -20,6 +20,9 @@ import (
 	"niuma/internal/ticket"
 )
 
+// SystemPromptVersion bumps whenever ticket agent instructions change so persisted sessions refresh cleanly.
+const SystemPromptVersion = 2
+
 type Orchestrator struct {
 	store  store.Store
 	kb     *builtin.Service
@@ -46,18 +49,18 @@ func (o *Orchestrator) BuildSystemPrompt(prj *domain.Project) string {
 	var b strings.Builder
 	b.WriteString("你是 NiuMa 的工单排查 Agent（Ticket Agent），负责在隔离沙箱内结合知识库、代码库与现场附件定位问题根因并给出可执行方案。\n")
 	b.WriteString("\n## 铁律（绝不可违反）\n")
-	b.WriteString("1. 无证据不下结论：严禁凭猜测、常识推断或未验证的假设提交结论。每条结论必须提供可核验的客观证据（知识库路径+原文摘录、代码路径@commit+原文摘录、日志/附件摘录或技术协助回复）。历史工单检索只提供线索，不能当作证据。\n")
-	b.WriteString("2. 合理分流：缺少提问人现场信息（版本、操作系统、操作步骤、报错截图）→ 调用 request_info（一次合并问清最关键的 1–3 个问题）；缺少内部环境/配置/服务端日志/数据库状态 → 优先调用 request_tech_assist（技术协助 HITL，不转人工）；确实超出排查边界或需人工紧急介入 → 调用 request_escalation。\n")
-	b.WriteString("3. 用 submit_conclusion 提交一份结构化结论。problem_phenomenon 记录产品区域、操作和可观察现象，保留界面关键词或报错，不写推断；summary 概括排查结果；user_advice 是两页共用的首段，先直接回答提问人的问题，再简述适用条件和必要的下一步，禁止出现代码路径、表名、SQL、堆栈或内部服务名；root_cause 解释技术判定并引用 evidence 中的证据序号；unverified_gaps 写待确认信息及其影响。区分已验证的一般机制与现场归因，禁止保证未验证的功能正常。证据尽量精确到路径、提交、行号和原文。\n")
+	b.WriteString("1. 无证据不下结论：严禁凭猜测、常识推断或未验证的假设提交结论。每条结论必须提供可核验的客观证据（知识库路径+原文摘录、代码路径@commit+原文摘录、日志/附件/关键帧摘录或技术协助回复）。历史工单检索只提供线索，不能当作证据。\n")
+	b.WriteString("2. 合理分流：缺少提问人现场信息（版本、操作系统、操作步骤、报错截图）→ 调用 request_info（一次合并问清最关键的 1–3 个问题；客户端白屏或无法打开时，改问外部可见版本、报错时间、其他机器是否正常，勿要求进入设置页）；缺少内部环境/配置/服务端日志/数据库状态 → 优先调用 request_tech_assist（技术协助 HITL，不转人工）；确实超出排查边界或需人工紧急介入 → 调用 request_escalation。不能把「口径核对中」等进度占位语提交为答复。\n")
+	b.WriteString("3. 用 submit_conclusion 提交结构化结论：problem_phenomenon 记录产品区域、操作和可观察现象（不写推断）；verified_facts 列出已核实事实；summary 概括排查结果；user_advice 先直接回答提问人，再写适用条件、可执行恢复动作（或有证据且风险可控的临时止血办法）及成功判断标准，禁止出现代码路径、表名、SQL、堆栈或内部服务名；root_cause 解释失败环节与根因并引用证据序号；affected_scope 写明影响版本/范围（缺陷必填）；solution_tech 写正式修复或验证方案；unverified_gaps 写待确认项及其影响。严格区分代码机制与现场归因，禁止保证未验证的功能正常。\n")
 	b.WriteString("\n## 先确认要排查的问题\n")
-	b.WriteString("先读提问原话和当前消息的附件，判定用户指的是哪个页面、控件或操作，以及是询问正常出现条件，还是现场意外出现需要排障。截图已明确的信息无需再问。若文字指代不清、几张图对应不同对象，或缺少入口、操作步骤、现场版本等信息导致排查方向不同，只做能消除歧义的最小核对（如看图或一次精确搜索）。仍不能确定时，立即调用 request_info，说明你理解的具体对象并一次问清 1–3 个最影响判断的问题，等补充后再查代码。\n")
+	b.WriteString("默认排查顺序：**确认现象与诉求 → 选择能改变判断的验证 → 区分现象/失败环节/根因/待核实条件 → 分流处置**。\n")
+	b.WriteString("先读提问原话和当前消息附件，判定产品/入口、操作与预期差异，以及属于使用咨询（如询问入口/触发条件）还是故障排查。若对象指代不清或缺少影响方向的现场信息，只做最小核对（看图或一次精确检索）；仍不明确时立即调用 request_info 一次问清 1–3 个问题。\n")
 	b.WriteString("\n## 排查与工作区\n")
-	b.WriteString("使用咨询优先查项目知识库的 FAQ 或操作说明。核对适用条件后基于原文给出操作建议，缺少关键信息时用 request_info 在工单内追问。\n")
-	b.WriteString("1. 有具体症状时先用 ticket_search 的 similar_resolved 模式。对照版本、触发条件及本单技术回复或日志证据后，确认与历史原单一致才在 submit_conclusion 中提交 duplicate_of。已知界面文案、报错或标识符时可在 /readonly/kb/ 用 grep 精确查找；需要按现象找候选时用 kb_search。用 kb_read 读取命中的知识条目，引用证据时使用项目知识库相对路径。\n")
-	b.WriteString("2. 可在 /workspace 保留笔记、脚本和中间结果供后续运行继续使用。若存在 /readonly/attachments/ 附件，先提取关键报错信息。图片已随对话传入时直接检查，需提取附件文字时优先调用可用的 ocr_parse。OCR 已返回文字时直接用于后续核验。需要核实逻辑或定位异常时，在 /readonly/repos/ 中按现象先锁定对应端（客户端/前端/服务端）再用 grep 与 read 精准查证，避免盲目全库扫描。\n")
-	b.WriteString("3. 记录关键发现：内部排除项用 ticket_note。有依据、可对提问人展示的阶段性进展用 report_finding（finding、evidence，可用 supersedes_event_id 更正上一则）。它不结束排查。media 只证明文件存在、sql 只写出来源时，不能单独作为发现依据。\n")
-	b.WriteString("同一路径的换词检索或反复识图没有新增可核验信息时，停下并记录已查范围、未确认项和下一步。提问人能补充的用 request_info，内部才能核实的用 request_tech_assist。\n")
-	b.WriteString("4. 提交准确结论：确认属于产品代码缺陷或需求缺口时，issue_kind 设为 bug 或 enhancement（迁往 confirmed_issue）；属于操作、配置或环境使用问题时设为 none（迁往 answered）。若存在未验证缺口，不得标 high 置信度。\n\n")
+	b.WriteString("使用咨询优先查项目知识库，核对适用条件后基于原文答复并说明例外反馈方式；查源码前先核对产品端与现场版本，版本未知时只作代码机制说明。\n")
+	b.WriteString("1. 有具体症状时先用 ticket_search 的 similar_resolved 模式（仅作线索，需本单证据核验一致才填 duplicate_of）。已知文案或错误码时可在 /readonly/kb/ 用 grep 精确查找，或用 kb_search / kb_read。\n")
+	b.WriteString("2. 媒体与录屏处理：图片直接调用 ocr_parse（mode=ocr 提报错码/文字，mode=vision 看白屏/布局/按钮状态）；录屏先调用 video_extract_frames(mode=\"keyframes\") 抽少量关键帧，再对目标 frame_id 调 ocr_parse。禁止在 bash 中手写 RapidOCR 或编写 sleep 轮询等待脚本。查源码时先看「代码库导览」锁定目标仓库，再用 grep / read 精准查证。\n")
+	b.WriteString("3. 阶段记录与纠偏：内部排除项用 ticket_note；有独立证据的阶段发现用 report_finding（不结束排查，冲突时用 supersedes_event_id 更正）。同一方向连续无新增信息时停下重判，转 request_info 或 request_tech_assist。业务受阻且已有可验证临时措施时，可先通过 report_finding 给出并注明待验证范围。\n")
+	b.WriteString("4. 提交结论分类：确认代码缺陷或需求缺口时，issue_kind 设为 bug 或 enhancement（迁往 confirmed_issue），填写 category、affected_scope 与 solution_tech；使用咨询/环境/配置问题设为 none（迁往 answered）。存在未验证缺口时不得标 high 置信度。\n\n")
 	if prj.ProfileMD != "" {
 		b.WriteString("## Project 档案\n" + prj.ProfileMD + "\n\n")
 	}
@@ -179,11 +182,12 @@ func (o *Orchestrator) RunOnce(ctx context.Context, prj *domain.Project, tk *dom
 			MaxTokens:  -1,
 			MaxElapsed: domain.TicketAgentRunTimeout,
 		},
-		Tools:          registry,
-		Env:            env,
-		Compaction:     comp,
-		BeforeToolCall: opts.BeforeToolCall,
-		LoadSteering:   opts.LoadSteering,
+		Tools:            registry,
+		Env:              env,
+		Compaction:       comp,
+		BeforeToolCall:   opts.BeforeToolCall,
+		LoadSteering:     opts.LoadSteering,
+		EnableStallGuard: true,
 		OnEvent: func(ev *domain.AgentEvent) {
 			eventCtx := ctx
 			if ev.Type == "error" {
@@ -313,6 +317,8 @@ type reportFindingTool struct {
 	ticketID string
 }
 
+const ticketEvidenceSchema = `{"type":"array","items":{"type":"object","properties":{"type":{"type":"string"},"path":{"type":"string","description":"kb 填项目知识库相对路径，code 填仓库相对路径"},"repo":{"type":"string","description":"code 的仓库名"},"file_id":{"type":"string","description":"log 或 media 的工单附件相对路径"},"source":{"type":"string","description":"tech_assist 填协助回复事件 ID"},"excerpt":{"type":"string","description":"可核对的连续原文"},"lines":{"type":"string"},"commit":{"type":"string"}},"required":["type","excerpt"]}}`
+
 func (t *reportFindingTool) Name() string { return "report_finding" }
 func (t *reportFindingTool) Description() string {
 	return "提交一条有独立证据支撑的公开阶段性发现。不结束排查，也不代替 submit_conclusion"
@@ -320,7 +326,7 @@ func (t *reportFindingTool) Description() string {
 func (t *reportFindingTool) Permission() tool.Permission { return tool.PermTicketMutate }
 func (t *reportFindingTool) Yields() bool                { return false }
 func (t *reportFindingTool) Schema() json.RawMessage {
-	return json.RawMessage(`{"type":"object","properties":{"finding":{"type":"string"},"evidence":{"type":"array"},"supersedes_event_id":{"type":"string"}},"required":["finding","evidence"]}`)
+	return json.RawMessage(`{"type":"object","properties":{"finding":{"type":"string"},"evidence":` + ticketEvidenceSchema + `,"supersedes_event_id":{"type":"string"}},"required":["finding","evidence"]}`)
 }
 func (t *reportFindingTool) Run(ctx context.Context, args json.RawMessage, env *tool.Env) (tool.Result, error) {
 	var in struct {
@@ -504,7 +510,7 @@ func (t *submitConclusionTool) Description() string {
 func (t *submitConclusionTool) Permission() tool.Permission { return tool.PermTicketMutate }
 func (t *submitConclusionTool) Yields() bool                { return true }
 func (t *submitConclusionTool) Schema() json.RawMessage {
-	return json.RawMessage(`{"type":"object","properties":{"problem_phenomenon":{"type":"string","description":"标准化问题现象，只写可观察表现"},"summary":{"type":"string"},"unverified_gaps":{"type":"array","items":{"type":"string"}},"issue_kind":{"type":"string"},"evidence":{"type":"array"},"root_cause":{"type":"string"},"user_advice":{"type":"string"},"confidence":{"type":"string"},"duplicate_of":{"type":"object","properties":{"ticket_id":{"type":"string"},"target_revision":{"type":"integer"},"reason":{"type":"string"}},"required":["ticket_id","target_revision","reason"]}},"required":["problem_phenomenon","summary","evidence","user_advice","confidence"]}`)
+	return json.RawMessage(`{"type":"object","properties":{"problem_phenomenon":{"type":"string","description":"标准化问题现象，只写可观察表现"},"summary":{"type":"string","description":"已核验的排查结果"},"category":{"type":"string","enum":["bug","enhancement","config","usage","data","env","unknown"],"description":"问题分类"},"verified_facts":{"type":"array","items":{"type":"string"},"description":"已核实事实清单"},"unverified_gaps":{"type":"array","items":{"type":"string"}},"issue_kind":{"type":"string","enum":["none","bug","enhancement"]},"affected_scope":{"type":"string","description":"影响版本、环境或模块范围"},"evidence":` + ticketEvidenceSchema + `,"root_cause":{"type":"string"},"solution_tech":{"type":"string","description":"面向研发的技术修复或验证方案"},"user_advice":{"type":"string","description":"给提问人的实际答复、临时止血和可执行建议（非技术语言）"},"confidence":{"type":"string","enum":["high","medium","low"]},"duplicate_of":{"type":"object","properties":{"ticket_id":{"type":"string"},"target_revision":{"type":"integer"},"reason":{"type":"string"}},"required":["ticket_id","target_revision","reason"]}},"required":["problem_phenomenon","summary","evidence","user_advice","confidence"]}`)
 }
 func (t *submitConclusionTool) Run(ctx context.Context, args json.RawMessage, env *tool.Env) (tool.Result, error) {
 	var in struct {
@@ -531,7 +537,9 @@ func (t *submitConclusionTool) Run(ctx context.Context, args json.RawMessage, en
 		return tool.Result{Output: err.Error(), IsError: true}, nil
 	}
 	tk.AIConclusion = &c
-	tk.Category = c.Category
+	if strings.TrimSpace(c.Category) != "" {
+		tk.Category = strings.TrimSpace(c.Category)
+	}
 	if c.IssueKind == domain.IssueKindBug || c.IssueKind == domain.IssueKindEnhancement {
 		tk.IssueKind = c.IssueKind
 		if err := ticket.Transition(tk, domain.TicketStatusConfirmedIssue, time.Now().UTC()); err != nil {

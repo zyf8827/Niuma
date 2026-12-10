@@ -100,7 +100,7 @@ func (s *Server) ticketSymptomImageURLs(ticketID, prefix string) []string {
 }
 
 func (s *Server) handlePublicTicketSymptomImage(w http.ResponseWriter, r *http.Request) {
-	if s.publicTicketLinkID(w, r) != "" {
+	if id, _ := s.publicTicketLinkID(w, r); id != "" {
 		s.handleTicketSymptomImage(w, r)
 	}
 }

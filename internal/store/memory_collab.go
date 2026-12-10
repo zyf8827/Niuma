@@ -100,8 +100,7 @@ func (m *MemoryStore) updateTicketLocked(t *domain.Ticket, events []*domain.Tick
 	if err := m.checkSourceKeysLocked(t.ID, events); err != nil {
 		return err
 	}
-	t.Revision++
-	m.tickets[t.ID] = cloneTicket(t)
+	m.saveTicketRevisionLocked(existing, t)
 	for _, event := range events {
 		if event != nil && event.SteersTicketAgent() {
 			cp := *event
@@ -111,6 +110,16 @@ func (m *MemoryStore) updateTicketLocked(t *domain.Ticket, events []*domain.Tick
 		m.appendTicketEventLocked(event, false)
 	}
 	return nil
+}
+
+func (m *MemoryStore) saveTicketRevisionLocked(existing, t *domain.Ticket) {
+	t.Revision++
+	next := cloneTicket(t)
+	next.StatusRevision = existing.StatusRevision
+	if existing.Status != t.Status {
+		next.StatusRevision = t.Revision
+	}
+	m.tickets[t.ID] = next
 }
 
 func (m *MemoryStore) restoreTicketLocked(t *domain.Ticket, snapshot *domain.Ticket, eventCount int, revision int64) {

@@ -133,16 +133,17 @@ func TestNotifyWiring_TicketTransitionsTimeoutsAndMarkFixed(t *testing.T) {
 	}
 	updates := prj.AgentConfig
 	updates.NotifyPolicy.TicketEventEmails = "ops@corp.com, lead@corp.com"
-	updates.NotifyPolicy.TicketEventWebhookURL = "https://oapi.dingtalk.com/robot/send?access_token=write-only-token"
-	updates.NotifyPolicy.TicketEventSignSecret = "write-only-signing-key"
+	updates.NotifyPolicy.TicketEventWebhookURL = "https://oapi.dingtalk.com/robot/send?access_token=ticket-webhook-token"
+	updates.NotifyPolicy.TicketEventSignSecret = "ticket-signing-key"
 	body, err := json.Marshal(updates)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// 工单通知的钉钉 Webhook 与加签密钥明文回显在保存与查询响应里。
 	response := request(http.MethodPut, settings, string(body), http.StatusOK)
-	if strings.Contains(string(response), "write-only") || !strings.Contains(string(response), `"has_ticket_event_webhook":true`) ||
-		!strings.Contains(string(response), `"has_ticket_event_sign_secret":true`) {
-		t.Fatalf("unexpected notification configuration response: %s", response)
+	if !strings.Contains(string(response), "access_token=ticket-webhook-token") ||
+		!strings.Contains(string(response), "ticket-signing-key") {
+		t.Fatalf("ticket notification webhook and sign secret should be echoed: %s", response)
 	}
 	request(http.MethodPut, settings, string(projectConfig), http.StatusOK)
 	saved, err := st.GetProject(ctx, prj.ID)
@@ -153,8 +154,11 @@ func TestNotifyWiring_TicketTransitionsTimeoutsAndMarkFixed(t *testing.T) {
 	}
 	request(http.MethodPut, settings, `{"notify_policy":{"ticket_event_webhook_url":"https://example.test/robot/send?access_token=secret"}}`, http.StatusBadRequest)
 	request(http.MethodPut, settings, `{"notify_policy":{"ticket_event_emails":"invalid"}}`, http.StatusBadRequest)
-	// Explicit empty strings clear the write-only settings.
-	request(http.MethodPut, settings, `{"notify_policy":{"ticket_event_webhook_url":"","ticket_event_sign_secret":"","ticket_event_emails":""}}`, http.StatusOK)
+	// 显式空字符串清除工单通知配置。
+	clearResp := request(http.MethodPut, settings, `{"notify_policy":{"ticket_event_webhook_url":"","ticket_event_sign_secret":"","ticket_event_emails":""}}`, http.StatusOK)
+	if strings.Contains(string(clearResp), "ticket-webhook-token") || strings.Contains(string(clearResp), "ticket-signing-key") {
+		t.Fatalf("cleared ticket notification settings should not be echoed: %s", clearResp)
+	}
 	request(http.MethodPut, settings, string(projectConfig), http.StatusOK)
 
 	post := func(path, body string, status int) []byte {

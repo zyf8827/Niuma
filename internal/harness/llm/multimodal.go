@@ -232,9 +232,21 @@ func (g *OpenAICompatGateway) TranscribeAudio(ctx context.Context, profileName, 
 // OCRImage calls OpenAI/vLLM standard /chat/completions vision endpoint for specialized OCR VLMs
 // (DeepSeek-OCR, PaddleOCR-VL, dots.ocr, Qwen-VL-OCR).
 func (g *OpenAICompatGateway) OCRImage(ctx context.Context, profileName, imageBase64, imageMIME, prompt string) (string, error) {
-	prof, prov, err := g.resolveProfile(profileName)
-	if err != nil {
-		return "", err
+	prof, ok := g.cfg.ModelProfiles[profileName]
+	if !ok {
+		return "", fmt.Errorf("model profile %q not found", profileName)
+	}
+	return g.OCRImageProfile(ctx, prof, imageBase64, imageMIME, prompt)
+}
+
+// OCRImageProfile runs a standalone single-turn image understanding or OCR request against the given profile.
+func (g *OpenAICompatGateway) OCRImageProfile(ctx context.Context, prof config.ModelProfile, imageBase64, imageMIME, prompt string) (string, error) {
+	prov, ok := g.cfg.Providers[prof.Provider]
+	if !ok {
+		return "", fmt.Errorf("provider %q not found", prof.Provider)
+	}
+	if prov.APIKey == "" && prov.APIKeyEnv != "" {
+		return "", fmt.Errorf("provider %q is missing credentials", prof.Provider)
 	}
 	if imageMIME == "" {
 		imageMIME = "image/png"

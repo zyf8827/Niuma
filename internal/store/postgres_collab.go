@@ -184,6 +184,7 @@ func updateTicketRow(ctx context.Context, tx pgx.Tx, t *domain.Ticket) (int64, e
 	err := tx.QueryRow(ctx, `
 		UPDATE tickets SET
 			title=$2, summary=$3, status=$4, handling_mode=$5, priority=$6, category=$7,
+			status_revision=CASE WHEN status IS DISTINCT FROM $4 THEN revision+1 ELSE status_revision END,
 			issue_kind=$8, affected_version=$9, fixed_version=$10, fix_ref=$11, fixed_at=$12, fixed_by=$13,
 			assignee_user_id=$14, ai_conclusion=$15, human_conclusion_md=$16, resolution=$17,
 			repo_snapshots=$18, tech_assist_prompt=$19, answered_at=$20, closed_at=$21,

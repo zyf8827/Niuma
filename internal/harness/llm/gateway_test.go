@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -441,5 +442,114 @@ func TestGateway_ProjectAndGlobalFallbackPrecedence(t *testing.T) {
 	got = gateway.candidates(primary, "dispatcher", "duty_chat")
 	if len(got) != 2 || got[1].Model != "scene" {
 		t.Fatalf("expected inherited system scene fallback, got %v", got)
+	}
+}
+
+func TestGateway_ActiveCandidateTracksFallback(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Model string }
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Model == "primary-vl" {
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"error":{"code":"1308","message":"quota exhausted"}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`))
+	}))
+	defer srv.Close()
+
+	gw := NewGateway(config.LLMConfig{
+		Providers: map[string]config.ProviderConfig{"test": {BaseURL: srv.URL}},
+		ModelProfiles: map[string]config.ModelProfile{
+			"primary": {
+				Provider:        "test",
+				Model:           "primary-vl",
+				InputModalities: []config.InputModality{config.InputImage},
+				Fallback:        []string{"text_fb"},
+			},
+			"text_fb": {
+				Provider: "test",
+				Model:    "fallback-text",
+			},
+		},
+	}, nil)
+
+	ctx := WithCallAttr(WithModelRun(t.Context()), CallAttr{Role: "ticket"})
+	before, ok := gw.ActiveCandidate(ctx, "primary", "ticket", "")
+	if !ok || before.Model != "primary-vl" || !before.SupportsInput(config.InputImage) {
+		t.Fatalf("expected primary before chat, got %+v ok=%v", before, ok)
+	}
+
+	if _, err := gw.Chat(ctx, ChatRequest{
+		ProfileName: "primary",
+		Messages:    []Message{{Role: "user", Content: "hi"}},
+	}); err != nil {
+		t.Fatalf("chat failed: %v", err)
+	}
+
+	after, ok := gw.ActiveCandidate(ctx, "primary", "ticket", "")
+	if !ok || after.Model != "fallback-text" || after.SupportsInput(config.InputImage) {
+		t.Fatalf("expected fallback-text after fallback, got %+v ok=%v", after, ok)
+	}
+}
+
+func TestGateway_HTTPErrorIncludesSafeSummaryAndDetectsContextLength(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Model string `json:"model"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.WriteHeader(http.StatusBadRequest)
+		switch req.Model {
+		case "param-err":
+			_, _ = w.Write([]byte(`{"error":{"code":"400","message":"Param Incorrect","param":"content is not set","type":""}}`))
+		default:
+			_, _ = w.Write([]byte(`{"error":{"code":"context_length_exceeded","message":"secret-key leaked echo: maximum context length is 128000 tokens","type":"invalid_request_error"}}`))
+		}
+	}))
+	defer srv.Close()
+
+	gw := NewGateway(config.LLMConfig{
+		Providers: map[string]config.ProviderConfig{
+			"mimo":     {BaseURL: srv.URL, APIKey: "secret-key"},
+			"deepseek": {BaseURL: "https://api.deepseek.com/v1", APIKey: "secret-key"},
+		},
+		ModelProfiles: map[string]config.ModelProfile{
+			"plain": {Provider: "mimo", Model: "param-err"},
+			"think": {Provider: "mimo", Model: "too-long", ThinkingReplay: config.ThinkingReplayAll},
+		},
+	}, nil)
+
+	// Non-thinking request preserves code/param/message.
+	_, err := gw.Chat(t.Context(), ChatRequest{
+		ProfileName: "plain",
+		Messages:    []Message{{Role: "user", Content: "hi"}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "param=content is not set") || !strings.Contains(err.Error(), "message=Param Incorrect") {
+		t.Fatalf("expected param and message in error, got %v", err)
+	}
+	if errors.Is(err, ErrContextLengthExceeded) {
+		t.Fatalf("param error must not be classified as context length exceeded: %v", err)
+	}
+
+	// Thinking-replayed request hides response message body, redacts secrets, and still exposes ErrContextLengthExceeded.
+	source := resolveThinkingReplay(gw.cfg.ModelProfiles["think"], gw.cfg.Providers["mimo"]).source
+	reasoning := "internal thought"
+	_, err = gw.Chat(t.Context(), ChatRequest{
+		ProfileName: "think",
+		Messages: []Message{{
+			Role:     "assistant",
+			Content:  "step",
+			Thinking: &Thinking{Source: source, chatThinking: chatThinking{ReasoningContent: &reasoning}},
+		}},
+	})
+	if err == nil || !errors.Is(err, ErrContextLengthExceeded) {
+		t.Fatalf("expected ErrContextLengthExceeded, got %v", err)
+	}
+	if strings.Contains(err.Error(), "secret-key") || strings.Contains(err.Error(), "leaked echo") {
+		t.Fatalf("thinking request must not echo error message body: %v", err)
+	}
+	if !strings.Contains(err.Error(), "code=context_length_exceeded") {
+		t.Fatalf("expected structured code in error: %v", err)
 	}
 }
