@@ -1,0 +1,13 @@
+# NiuMa 每日备份（数据库与关键数据文件），由 <服务名>-backup.timer 触发。
+# 由 scripts/prod.sh init 渲染后安装到 ~/.config/systemd/user/。执行的是上线时安装到
+# NIUMA_HOME/bin/prod.sh 的脚本副本，不受开发工作区改动的影响。
+[Unit]
+Description=NiuMa backup
+
+[Service]
+Type=oneshot
+WorkingDirectory=@NIUMA_HOME@
+Environment=HOME=%h
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Environment=NIUMA_HOME=@NIUMA_HOME@
+ExecStart=@NIUMA_HOME@/bin/prod.sh backup

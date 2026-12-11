@@ -1,0 +1,24 @@
+# NiuMa 生产服务（systemd 用户单元）。
+# 由 scripts/prod.sh init 渲染后安装到 ~/.config/systemd/user/<服务名>.service，不要直接使用本文件。
+[Unit]
+Description=NiuMa (production)
+# PostgreSQL 是 Docker 容器，开机时可能晚于本服务就绪。不限制重启频率，靠 Restart 重试到连上为止。
+StartLimitIntervalSec=0
+
+[Service]
+WorkingDirectory=@NIUMA_HOME@
+# 数据库连接串与代理设置
+EnvironmentFile=@NIUMA_HOME@/.env
+Environment=HOME=%h
+# dws 装在 nvm 的 node 目录下，不在系统 PATH 里
+Environment=PATH=@PROD_PATH@
+# 与开发环境一致。沙箱以 uid 10001 读知识库和附件，依赖这里生成的组权限和其他读权限。
+UMask=0002
+ExecStart=@NIUMA_HOME@/current/niuma -config @NIUMA_HOME@/config/niuma.yaml
+Restart=always
+RestartSec=5
+# 进程收到 SIGTERM 后最多用 10 秒收尾
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target

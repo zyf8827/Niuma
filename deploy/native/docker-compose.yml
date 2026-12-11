@@ -1,0 +1,26 @@
+# NiuMa 生产环境的 PostgreSQL。由 scripts/prod.sh init 复制到 NIUMA_HOME，
+# 口令与端口读自同目录的 .env，数据落在同目录的 pgdata/。
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    # Docker 已设为开机启动，数据库容器随之自动拉起
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: niuma
+      POSTGRES_USER: niuma
+      POSTGRES_PASSWORD: ${PG_PASSWORD:?请在 .env 中设置 PG_PASSWORD}
+    ports:
+      # 只绑定本机回环地址，不从局域网可达
+      - "127.0.0.1:${PG_PORT:-25487}:5432"
+    volumes:
+      - ./pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U niuma -d niuma"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
