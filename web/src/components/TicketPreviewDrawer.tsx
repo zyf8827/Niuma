@@ -4,6 +4,7 @@ import { Alert, Button, Card, Descriptions, Space, Spin, Tooltip, Typography } f
 import { api } from '../api/client';
 import type { Ticket } from '../types/domain';
 import { normalizeModelText } from '../utils/normalizeText';
+import { canMarkResolved as isTicketResolvable, canReturnToAI, formatTicketTime } from '../utils/ticketHelpers';
 import { HandlingModeTag, PriorityTag, TicketSourceTag, TicketStatusTag } from './TicketBadges';
 import { TicketTimeline } from './TicketTimeline';
 
@@ -17,18 +18,6 @@ interface TicketPreviewDrawerProps {
   onOpenFullPage: (ticketId: string) => void;
   onQuickAction: (ticket: Ticket, action: TicketQuickAction) => void;
   actionPending?: boolean;
-}
-
-function formatDateTime(value?: string) {
-  if (!value) return '-';
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return '-';
-  return d.toLocaleString('zh-CN', {
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
 }
 
 export function TicketPreviewDrawer({
@@ -59,16 +48,8 @@ export function TicketPreviewDrawer({
 
   const ticket = fetchedTicket ?? initialTicket;
 
-  const canReturnToAgent =
-    ticket?.handling_mode === 'human' &&
-    (ticket.status === 'human_handling' || ticket.status === 'escalated');
-
-  const canMarkResolved =
-    ticket &&
-    (ticket.can_mark_resolved ??
-      (ticket.status !== 'confirmed_issue' &&
-        (ticket.status !== 'closed' ||
-          ['', 'manual', 'auto_closed', 'unresolved', 'waiting_info_timeout'].includes(ticket.resolution ?? ''))));
+  const canReturnToAgent = ticket ? canReturnToAI(ticket) : false;
+  const canMarkResolved = ticket ? isTicketResolvable(ticket) : false;
 
   const answerText = normalizeModelText(
     ticket?.human_conclusion_md ||
@@ -208,8 +189,8 @@ export function TicketPreviewDrawer({
             <Descriptions size="small" column={2} bordered>
               <Descriptions.Item label="上报人">{ticket.reporter_name || '-'}</Descriptions.Item>
               <Descriptions.Item label="负责人">{ticket.assignee_name || '-'}</Descriptions.Item>
-              <Descriptions.Item label="创建时间">{formatDateTime(ticket.created_at)}</Descriptions.Item>
-              <Descriptions.Item label="最近活跃">{formatDateTime(ticket.last_activity_at || ticket.updated_at)}</Descriptions.Item>
+              <Descriptions.Item label="创建时间">{formatTicketTime(ticket.created_at)}</Descriptions.Item>
+              <Descriptions.Item label="最近活跃">{formatTicketTime(ticket.last_activity_at || ticket.updated_at)}</Descriptions.Item>
             </Descriptions>
 
             <Card size="small" title="问题摘要">

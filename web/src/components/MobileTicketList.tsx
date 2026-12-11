@@ -2,6 +2,7 @@ import { MoreOutlined } from '@ant-design/icons';
 import { Button, Dropdown, Empty, Pagination, Spin, Typography, type MenuProps } from 'antd';
 import type { KeyboardEvent } from 'react';
 import type { Ticket } from '../types/domain';
+import { formatTicketTime } from '../utils/ticketHelpers';
 import { HandlingModeTag, PriorityTag, TicketStatusTag } from './TicketBadges';
 
 const platforms: Record<string, string> = { web: 'Web', dingtalk: '钉钉', feishu: '飞书', wecom: '企业微信' };
@@ -18,13 +19,6 @@ function shortSource(ticket: Ticket): string {
   ]
     .filter(Boolean)
     .join(' · ');
-}
-
-function formatActivity(value?: string): string {
-  if (!value) return '';
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return '';
-  return d.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
 }
 
 // The table's row menu greys out what the ticket's state rules out; the phone menu leaves it out.
@@ -95,23 +89,28 @@ export function MobileTicketList({
                   <HandlingModeTag mode={ticket.handling_mode} />
                 )}
                 <span className="niuma-mticket__time">
-                  {formatActivity(ticket.last_activity_at || ticket.updated_at || ticket.created_at)}
+                  {formatTicketTime(ticket.last_activity_at || ticket.updated_at || ticket.created_at, '')}
                 </span>
               </div>
               <div className="niuma-mticket__title">{ticket.title}</div>
               <div className="niuma-mticket__meta">
                 <span className="niuma-mticket__source">{shortSource(ticket)}</span>
                 {items.length > 0 && (
-                  <Dropdown menu={{ items }} trigger={['click']} placement="bottomRight">
-                    <Button
-                      type="text"
-                      size="small"
-                      className="niuma-mticket__more"
-                      aria-label={`${ticket.number} 的操作`}
-                      icon={<MoreOutlined />}
-                      onClick={(event) => event.stopPropagation()}
-                    />
-                  </Dropdown>
+                  <div
+                    style={{ flex: 'none', marginLeft: 'auto' }}
+                    onClick={(event) => event.stopPropagation()}
+                    onKeyDown={(event) => event.stopPropagation()}
+                  >
+                    <Dropdown menu={{ items }} trigger={['click']} placement="bottomRight">
+                      <Button
+                        type="text"
+                        size="small"
+                        className="niuma-mticket__more"
+                        aria-label={`${ticket.number} 的操作`}
+                        icon={<MoreOutlined />}
+                      />
+                    </Dropdown>
+                  </div>
                 )}
               </div>
             </div>

@@ -66,6 +66,7 @@ import {
   type ProjectSection,
 } from '../layouts/projectSections';
 import type { AgentRole, ModelKind, ProjectAgentConfig, Ticket } from '../types/domain';
+import { canMarkResolved, canReturnToAI, formatTicketTime, ticketHasConclusion } from '../utils/ticketHelpers';
 import { COMPACT_LAYOUT_QUERY, useMediaQuery } from '../utils/useMediaQuery';
 
 const ROLE_LABELS: Record<AgentRole, string> = {
@@ -135,36 +136,6 @@ function AgentSectionTitle({ title, hint }: { title: string; hint?: string }) {
       ) : null}
     </Col>
   );
-}
-function canMarkResolved(tk: Ticket): boolean {
-  if (tk.can_mark_resolved !== undefined) return tk.can_mark_resolved;
-  if (tk.status === 'confirmed_issue') return false;
-  if (tk.status === 'closed') {
-    return ['', 'manual', 'auto_closed', 'unresolved', 'waiting_info_timeout'].includes(tk.resolution ?? '');
-  }
-  return true;
-}
-
-function ticketHasConclusion(tk: Ticket): boolean {
-  if (tk.human_conclusion_md?.trim()) return true;
-  const c = tk.ai_conclusion;
-  return Boolean(c && (c.evidence?.length ?? 0) > 0 && (c.summary?.trim() || c.user_advice?.trim()));
-}
-
-function canReturnToAI(tk: Ticket): boolean {
-  return tk.handling_mode === 'human' && (tk.status === 'human_handling' || tk.status === 'escalated');
-}
-
-function formatTicketTime(value?: string): string {
-  if (!value) return '-';
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return '-';
-  return d.toLocaleString('zh-CN', {
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
 }
 
 export function ProjectDetailPage() {
@@ -262,7 +233,22 @@ export function ProjectDetailPage() {
 
   const ticketPageCount = Math.max(1, Math.ceil(displayedTickets.length / MOBILE_TICKET_PAGE_SIZE));
   const currentTicketPage = Math.min(ticketPage, ticketPageCount);
-  const showPreview = Boolean(previewTicketId) && !compact;
+  // Switching projects via ProjectNav reuses this page instance; reset ticket list UI state so
+  // the previous project's preview, filters and selection never leak across projects.
+  const prevProjectId = useRef(projectId);
+  const projectChanged = prevProjectId.current !== projectId;
+  useEffect(() => {
+    if (prevProjectId.current === projectId) return;
+    prevProjectId.current = projectId;
+    setTicketQuery('');
+    setTicketStatus('');
+    setTicketReporter('');
+    setOnlyOpen(true);
+    setPreviewTicketId(null);
+    setSelectedRowKeys([]);
+    setOutcomeModal(null);
+  }, [projectId]);
+  const showPreview = Boolean(previewTicketId) && !compact && !projectChanged;
 
   // What was left is good for one visit.
   useEffect(() => {
