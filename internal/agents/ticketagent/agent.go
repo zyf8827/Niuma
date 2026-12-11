@@ -307,7 +307,7 @@ func (t *ticketNoteTool) Run(ctx context.Context, args json.RawMessage, _ *tool.
 	if err := json.Unmarshal(args, &in); err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
 	}
-	raw, _ := json.Marshal(map[string]string{"markdown": in.Markdown})
+	raw, _ := json.Marshal(map[string]string{"markdown": domain.NormalizeModelText(in.Markdown)})
 	_ = t.store.AppendTicketEvent(ctx, &domain.TicketEvent{
 		ID: domain.NewID("tevt"), TicketID: t.ticketID, Type: "agent_note", Actor: "agent:ticket", Payload: raw, CreatedAt: time.Now().UTC(),
 	})
@@ -346,8 +346,11 @@ func (t *reportFindingTool) Run(ctx context.Context, args json.RawMessage, env *
 	if !evidenceSupportsFinding(in.Evidence) {
 		return tool.Result{Output: "发现至少需要一条可独立核验的证据", IsError: true}, nil
 	}
+	for i := range in.Evidence {
+		in.Evidence[i].Excerpt = domain.NormalizeModelText(in.Evidence[i].Excerpt)
+	}
 	err = t.store.ProposeFinding(ctx, domain.FindingProposal{
-		TicketID: t.ticketID, ExpectedRevision: &tk.Revision, Finding: strings.TrimSpace(in.Finding), Evidence: in.Evidence,
+		TicketID: t.ticketID, ExpectedRevision: &tk.Revision, Finding: strings.TrimSpace(domain.NormalizeModelText(in.Finding)), Evidence: in.Evidence,
 		SupersedesEventID: strings.TrimSpace(in.Supersedes), Actor: "agent:ticket", CreatedAt: time.Now().UTC(),
 	})
 	if err != nil {
@@ -386,7 +389,7 @@ func (t *updateSummaryTool) Run(ctx context.Context, args json.RawMessage, env *
 	if err := json.Unmarshal(args, &in); err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
 	}
-	summary := strings.TrimSpace(in.Summary)
+	summary := strings.TrimSpace(domain.NormalizeModelText(in.Summary))
 	if summary == "" {
 		return tool.Result{Output: "summary is required", IsError: true}, nil
 	}
@@ -397,8 +400,9 @@ func (t *updateSummaryTool) Run(ctx context.Context, args json.RawMessage, env *
 	now := time.Now().UTC()
 	tk.Summary = summary
 	tk.UpdatedAt = now
+	payload, _ := json.Marshal(map[string]string{"summary": summary})
 	if err := t.store.UpdateTicket(ctx, tk, &domain.TicketEvent{
-		ID: domain.NewID("tevt"), TicketID: t.ticketID, Type: "summary_updated", Actor: "agent:ticket", Payload: args, CreatedAt: now,
+		ID: domain.NewID("tevt"), TicketID: t.ticketID, Type: "summary_updated", Actor: "agent:ticket", Payload: payload, CreatedAt: now,
 	}); err != nil {
 		return tool.Result{}, err
 	}
@@ -425,15 +429,19 @@ func (t *requestInfoTool) Schema() json.RawMessage {
 func (t *requestInfoTool) Run(ctx context.Context, args json.RawMessage, env *tool.Env) (tool.Result, error) {
 	var in struct {
 		Questions []string `json:"questions"`
+		Why       string   `json:"why,omitempty"`
 	}
 	if err := json.Unmarshal(args, &in); err != nil || len(in.Questions) < 1 || len(in.Questions) > 3 {
 		return tool.Result{Output: "请提供 1–3 个具体问题", IsError: true}, nil
 	}
-	for _, question := range in.Questions {
-		if strings.TrimSpace(question) == "" {
+	for i, question := range in.Questions {
+		normalized := strings.TrimSpace(domain.NormalizeModelText(question))
+		if normalized == "" {
 			return tool.Result{Output: "追问内容不能为空", IsError: true}, nil
 		}
+		in.Questions[i] = normalized
 	}
+	in.Why = strings.TrimSpace(domain.NormalizeModelText(in.Why))
 	tk, err := activeTicket(ctx, t.store, t.ticketID, env)
 	if err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
@@ -441,8 +449,9 @@ func (t *requestInfoTool) Run(ctx context.Context, args json.RawMessage, env *to
 	if err := ticket.Transition(tk, domain.TicketStatusWaitingInfo, time.Now().UTC()); err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
 	}
+	payload, _ := json.Marshal(in)
 	if err := t.store.UpdateTicket(ctx, tk, &domain.TicketEvent{
-		ID: domain.NewID("tevt"), TicketID: t.ticketID, Type: "agent_report", Actor: "agent:ticket", Payload: args, CreatedAt: time.Now().UTC(),
+		ID: domain.NewID("tevt"), TicketID: t.ticketID, Type: "agent_report", Actor: "agent:ticket", Payload: payload, CreatedAt: time.Now().UTC(),
 	}); err != nil {
 		return tool.Result{}, err
 	}
@@ -473,6 +482,13 @@ func (t *requestTechAssistTool) Run(ctx context.Context, args json.RawMessage, e
 	if err := json.Unmarshal(args, &in); err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
 	}
+	for i := range in.Questions {
+		in.Questions[i] = domain.NormalizeModelText(in.Questions[i])
+	}
+	for i := range in.VerifiedFacts {
+		in.VerifiedFacts[i] = domain.NormalizeModelText(in.VerifiedFacts[i])
+	}
+	in.Prompt = domain.NormalizeModelText(in.Prompt)
 	tk, err := activeTicket(ctx, t.store, t.ticketID, env)
 	if err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
@@ -489,8 +505,9 @@ func (t *requestTechAssistTool) Run(ctx context.Context, args json.RawMessage, e
 	if strings.TrimSpace(tk.TechAssistPrompt) == "" {
 		return tool.Result{Output: "请说明技术人员需要协助验证的问题或材料", IsError: true}, nil
 	}
+	payload, _ := json.Marshal(in)
 	ev := &domain.TicketEvent{
-		ID: domain.NewID("tevt"), TicketID: t.ticketID, Type: "tech_assist_requested", Actor: "agent:ticket", Payload: args, CreatedAt: now,
+		ID: domain.NewID("tevt"), TicketID: t.ticketID, Type: "tech_assist_requested", Actor: "agent:ticket", Payload: payload, CreatedAt: now,
 	}
 	tk.ActiveAssistID = ev.ID
 	if err := t.store.UpdateTicket(ctx, tk, ev); err != nil {
@@ -527,6 +544,7 @@ func (t *submitConclusionTool) Run(ctx context.Context, args json.RawMessage, en
 		return tool.Result{Output: err.Error(), IsError: true}, nil
 	}
 	c := in.Conclusion
+	domain.NormalizeConclusion(&c)
 	if err := runtime.ValidateConclusion(&c, env); err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
 	}
@@ -552,8 +570,13 @@ func (t *submitConclusionTool) Run(ctx context.Context, args json.RawMessage, en
 			return tool.Result{Output: err.Error(), IsError: true}, nil
 		}
 	}
+	in.Conclusion = c
+	if in.Duplicate != nil {
+		in.Duplicate.Reason = domain.NormalizeModelText(in.Duplicate.Reason)
+	}
+	payload, _ := json.Marshal(in)
 	event := &domain.TicketEvent{
-		ID: domain.NewID("tevt"), TicketID: t.ticketID, Type: "conclusion_set", Actor: "agent:ticket", Payload: args, CreatedAt: time.Now().UTC(),
+		ID: domain.NewID("tevt"), TicketID: t.ticketID, Type: "conclusion_set", Actor: "agent:ticket", Payload: payload, CreatedAt: time.Now().UTC(),
 	}
 	if in.Duplicate != nil {
 		duplicate := in.Duplicate
@@ -607,6 +630,17 @@ func (t *requestEscalationTool) Schema() json.RawMessage {
 	return json.RawMessage(`{"type":"object","properties":{"reason":{"type":"string"},"verified_facts":{"type":"array","items":{"type":"string"}}},"required":["reason"]}`)
 }
 func (t *requestEscalationTool) Run(ctx context.Context, args json.RawMessage, env *tool.Env) (tool.Result, error) {
+	var in struct {
+		Reason        string   `json:"reason"`
+		VerifiedFacts []string `json:"verified_facts,omitempty"`
+	}
+	if err := json.Unmarshal(args, &in); err != nil {
+		return tool.Result{Output: err.Error(), IsError: true}, nil
+	}
+	in.Reason = domain.NormalizeModelText(in.Reason)
+	for i := range in.VerifiedFacts {
+		in.VerifiedFacts[i] = domain.NormalizeModelText(in.VerifiedFacts[i])
+	}
 	tk, err := activeTicket(ctx, t.store, t.ticketID, env)
 	if err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
@@ -614,8 +648,9 @@ func (t *requestEscalationTool) Run(ctx context.Context, args json.RawMessage, e
 	if err := ticket.Transition(tk, domain.TicketStatusEscalated, time.Now().UTC()); err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
 	}
+	payload, _ := json.Marshal(in)
 	if err := t.store.UpdateTicket(ctx, tk, &domain.TicketEvent{
-		ID: domain.NewID("tevt"), TicketID: t.ticketID, Type: "agent_report", Actor: "agent:ticket", Payload: args, CreatedAt: time.Now().UTC(),
+		ID: domain.NewID("tevt"), TicketID: t.ticketID, Type: "agent_report", Actor: "agent:ticket", Payload: payload, CreatedAt: time.Now().UTC(),
 	}); err != nil {
 		return tool.Result{}, err
 	}

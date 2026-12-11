@@ -162,6 +162,7 @@ func (s *Server) handlePublicTicket(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "暂时无法读取工单")
 		return
 	}
+	tk = domain.CloneNormalizedTicket(tk)
 	view := publicTicket{
 		Source: s.ticketSource(r.Context(), tk, events), Number: tk.Number, Title: tk.Title, Status: tk.Status, Priority: tk.Priority,
 		CreatedAt: tk.CreatedAt, UpdatedAt: tk.UpdatedAt, FixedVersion: tk.FixedVersion, Resolution: tk.Resolution,
@@ -169,7 +170,7 @@ func (s *Server) handlePublicTicket(w http.ResponseWriter, r *http.Request) {
 		Milestones:        []ticket.Milestone{},
 	}
 	if symptom, err := s.store.GetSymptom(r.Context(), id); err == nil && symptom != nil {
-		view.SymptomText = symptom.Text
+		view.SymptomText = domain.NormalizeModelText(symptom.Text)
 	}
 	view.SymptomImages = s.ticketSymptomImageURLs(id, "/api/v1/public/tickets/"+url.PathEscape(id)+"/"+signature+"/symptom-images/")
 	view.Milestones = ticket.ProjectMilestones(events)

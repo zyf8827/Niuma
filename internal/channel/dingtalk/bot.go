@@ -335,6 +335,8 @@ func appendMentionTokens(text string, atUserIDs []string) string {
 }
 
 func (s *BotSender) SendMarkdown(ctx context.Context, webhookURL string, tk *domain.Ticket, title, md string, atUserIDs []string, isManualRelay bool) error {
+	title = domain.NormalizeModelText(title)
+	md = domain.NormalizeModelText(md)
 	if err := s.guard.Check(tk, md, isManualRelay); err != nil {
 		return err
 	}
@@ -455,6 +457,7 @@ func (s *WebhookSender) Capabilities() channel.Capabilities {
 }
 
 func (s *WebhookSender) SendText(ctx context.Context, convID, text string, mentionIDs []string) (string, error) {
+	text = domain.NormalizeModelText(text)
 	if s.resolveWebhook == nil {
 		return "", fmt.Errorf("dingtalk session webhook resolver not configured")
 	}

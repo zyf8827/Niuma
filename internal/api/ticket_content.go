@@ -37,11 +37,12 @@ type ticketDetail struct {
 }
 
 func (s *Server) presentTicket(ctx context.Context, tk *domain.Ticket) ticketDetail {
+	tk = domain.CloneNormalizedTicket(tk)
 	events, eventsErr := s.store.ListTicketEvents(ctx, tk.ID)
 	view := ticketDetail{Ticket: tk, Source: s.ticketSource(ctx, tk, events), ActiveAssistID: tk.ActiveAssistID, Revision: tk.Revision, CanMarkResolved: ticket.CanMarkResolved(tk)}
 	view.SymptomImages = s.ticketSymptomImageURLs(tk.ID, "/api/v1/tickets/"+url.PathEscape(tk.ID)+"/symptom-images/")
 	if item, err := s.store.GetSymptom(ctx, tk.ID); err == nil && item != nil {
-		view.SymptomText = item.Text
+		view.SymptomText = domain.NormalizeModelText(item.Text)
 		view.SymptomVersion = item.Version
 	}
 	if eventsErr == nil {

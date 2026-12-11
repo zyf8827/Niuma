@@ -166,6 +166,7 @@ var (
 
 // CleanPublicText strips contacts and secrets. Technical fragments stay internal.
 func CleanPublicText(raw string) (string, bool) {
+	raw = NormalizeModelText(raw)
 	text := strings.Join(strings.Fields(contactPattern.ReplaceAllString(secretPattern.ReplaceAllString(raw, ""), "")), " ")
 	if text == "" {
 		return "", false

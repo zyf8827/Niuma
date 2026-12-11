@@ -86,7 +86,7 @@ func (s *Server) ticketListItems(ctx context.Context, tickets []*domain.Ticket) 
 		if a, ok := byID[tk.SourceAccountID]; ok && a.ProjectID == tk.ProjectID && a.Platform == source.Platform {
 			source.BotName = a.Name
 		}
-		result = append(result, ticketListItem{Ticket: tk, Source: source})
+		result = append(result, ticketListItem{Ticket: domain.CloneNormalizedTicket(tk), Source: source})
 	}
 	return result
 }

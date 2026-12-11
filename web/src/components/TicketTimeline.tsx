@@ -3,6 +3,7 @@ import { Button, Card, Space, Tag, Timeline, Typography } from 'antd';
 import { useMemo, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { projectSectionPath } from '../layouts/projectSections';
+import { normalizeModelText } from '../utils/normalizeText';
 import { IssueKindTag, TicketStatusTag } from './TicketBadges';
 import type { IssueKind, TicketEvent, TicketStatus } from '../types/domain';
 
@@ -167,12 +168,15 @@ function payloadOf(ev: TicketEvent): Payload {
 }
 
 function textOf(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
+  return typeof value === 'string' ? normalizeModelText(value).trim() : '';
 }
 
 function textList(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
-  return value.filter((item): item is string => typeof item === 'string' && item.trim() !== '');
+  return value
+    .filter((item): item is string => typeof item === 'string')
+    .map((item) => normalizeModelText(item).trim())
+    .filter((item) => item !== '');
 }
 
 function numberOf(value: unknown): number | null {

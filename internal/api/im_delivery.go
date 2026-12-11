@@ -301,7 +301,7 @@ type queuedIMSender struct {
 func (*queuedIMSender) Capabilities() channel.Capabilities { return channel.Capabilities{} }
 
 func (s *queuedIMSender) SendText(ctx context.Context, convID, text string, mentions []string) (string, error) {
-	id, _, err := s.SendTicketText(ctx, nil, convID, text, mentions)
+	id, _, err := s.SendTicketText(ctx, nil, convID, domain.NormalizeModelText(text), mentions)
 	return id, err
 }
 
@@ -310,6 +310,7 @@ func (s *queuedIMSender) SendMarkdown(ctx context.Context, convID, title, text s
 }
 
 func (s *queuedIMSender) SendTicketText(ctx context.Context, tk *domain.Ticket, convID, text string, mentions []string) (string, bool, error) {
+	text = domain.NormalizeModelText(text)
 	in := store.IMInboundContext(ctx)
 	if in.ID == "" || convID != s.ref.ConversationID {
 		return "", false, errIMRouteUnavailable

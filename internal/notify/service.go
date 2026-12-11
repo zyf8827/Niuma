@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"niuma/internal/domain"
 )
 
 type Kind string
@@ -86,7 +88,7 @@ func NewService(smtpCfg SMTPConfig, dedupeWindow time.Duration) *Service {
 }
 
 func FormatTitle(m Message) string {
-	title := strings.TrimSpace(strings.NewReplacer("\r", " ", "\n", " ").Replace(m.Title))
+	title := strings.TrimSpace(strings.NewReplacer("\r", " ", "\n", " ").Replace(domain.NormalizeModelText(m.Title)))
 	prefix := "[转人工接管]"
 	switch m.Kind {
 	case KindTicketCreated:
@@ -104,6 +106,9 @@ func FormatTitle(m Message) string {
 
 // Send dispatches a notification to all targets with deduplication by (ticket, kind, level).
 func (s *Service) Send(ctx context.Context, level string, targets []Target, msg Message) (sent int, skipped bool, errs []error) {
+	msg.Title = domain.NormalizeModelText(msg.Title)
+	msg.Summary = domain.NormalizeModelText(msg.Summary)
+	msg.Reason = domain.NormalizeModelText(msg.Reason)
 	if msg.Timestamp.IsZero() {
 		msg.Timestamp = time.Now().UTC()
 	}
