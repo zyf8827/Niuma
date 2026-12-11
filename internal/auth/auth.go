@@ -30,11 +30,15 @@ type Service struct {
 	ttl      time.Duration
 }
 
+// 登录会话默认有效期。Resolve 校验通过时若剩余有效期不足一半就滑动续期，
+// 只要用户持续有操作，会话就一直不会过期。
+const sessionTTL = 30 * 24 * time.Hour
+
 func NewService(st store.Store) *Service {
 	return &Service{
 		store:    st,
 		sessions: make(map[string]sessionEntry),
-		ttl:      7 * 24 * time.Hour,
+		ttl:      sessionTTL,
 	}
 }
 
@@ -96,6 +100,16 @@ func (s *Service) Resolve(ctx context.Context, token string) (*domain.User, bool
 		_ = s.store.DeleteSession(ctx, token)
 		return nil, false
 	}
+	// 滑动续期：剩余有效期不足一半时延长到完整 TTL。阈值避免每个请求都写库，
+	// 活跃用户最多每半个 TTL 触发一次写入。store 不可用时同步内存兜底表。
+	if time.Now().UTC().Add(s.ttl / 2).After(expiresAt) {
+		expiresAt = time.Now().UTC().Add(s.ttl)
+		if err := s.store.CreateSession(ctx, token, userID, expiresAt); err != nil {
+			s.mu.Lock()
+			s.sessions[token] = sessionEntry{UserID: userID, ExpiresAt: expiresAt}
+			s.mu.Unlock()
+		}
+	}
 	u, err := s.store.GetUserByID(ctx, userID)
 	if err != nil || !u.Active {
 		return nil, false
@@ -137,6 +151,8 @@ func (s *Service) RequireAuth(next http.Handler) http.Handler {
 			http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
 			return
 		}
+		// Cookie 有效期跟随最近一次操作，避免服务端会话仍在续期而浏览器 Cookie 先过期。
+		s.SetSessionCookie(w, c.Value)
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, u)))
 	})
 }
