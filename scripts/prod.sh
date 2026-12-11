@@ -2,13 +2,11 @@
 # NiuMa 生产环境运维脚本：单二进制 + systemd 用户服务 + PostgreSQL 容器。
 # 流程与验证步骤见 docs/生产环境部署与迁移方案.md。
 # 用法：scripts/prod.sh <命令> [选项]
-#   init                初始化 NIUMA_HOME：生成配置与数据库口令，安装服务单元与备份定时器，启动 PostgreSQL
-#   deploy              构建并上线当前提交：备份库 → 切换 current → 重启 → 健康检查，失败时回退到上一版
+#   init                初始化 NIUMA_HOME：生成配置与数据库口令，安装服务单元，启动 PostgreSQL
+#   deploy              构建并上线当前提交：切换 current → 重启 → 健康检查，失败时回退到上一版
 #     --allow-dirty       允许工作区有未提交改动
-#     --no-backup         跳过上线前的数据库备份
 #     --no-rollback       健康检查失败时不自动回退
 #   rollback [版本目录]  回退到最近的另一个版本（或 releases/ 下指定的目录名）
-#   backup              备份数据库与关键数据文件
 #   status              查看服务、当前版本、健康检查与数据库状态
 # 环境变量：NIUMA_HOME（默认 ~/niuma）、NIUMA_SERVICE（niuma）、NIUMA_ADDR（:18488）、PG_PORT（25487）
 set -euo pipefail
@@ -24,7 +22,6 @@ SERVICE="${NIUMA_SERVICE:-niuma}"
 ADDR="${NIUMA_ADDR:-:18488}"
 PG_PORT="${PG_PORT:-25487}"
 KEEP_RELEASES=5
-BACKUP_KEEP_DAYS=14
 HEALTH_TIMEOUT=90
 HEALTH_URL="http://127.0.0.1:${ADDR##*:}/healthz"
 UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
@@ -34,6 +31,7 @@ die() { echo "错误：$*" >&2; exit 1; }
 
 require_home() {
   [ -f "$NIUMA_HOME/.env" ] || die "$NIUMA_HOME 尚未初始化，请先执行 scripts/prod.sh init"
+  NIUMA_HOME="$(cd "$NIUMA_HOME" && pwd -P)"
 }
 
 # 读取 .env 里的一个值。.env 由 init 生成，值都带双引号；这里不 source，避免口令里的特殊字符被 shell 解释。
@@ -104,7 +102,7 @@ cmd_init() {
   mkdir -p "$NIUMA_HOME"
   # 一律用真实路径：沙箱容器挂载的是宿主机路径，不希望里面出现软链。
   NIUMA_HOME="$(cd "$NIUMA_HOME" && pwd -P)"
-  mkdir -p "$NIUMA_HOME"/{bin,config,releases,data,pgdata,backup/db,backup/data}
+  mkdir -p "$NIUMA_HOME"/{config,releases,data,pgdata}
   # 沙箱以 uid 10001 运行，需要能逐级进入数据目录。
   chmod 755 "$NIUMA_HOME"
 
@@ -153,9 +151,6 @@ EOF
   fi
   mkdir -p "$UNIT_DIR"
   render "$REPO_ROOT/deploy/native/niuma.service.in" "$UNIT_DIR/$SERVICE.service"
-  render "$REPO_ROOT/deploy/native/niuma-backup.service.in" "$UNIT_DIR/$SERVICE-backup.service"
-  cp "$REPO_ROOT/deploy/native/niuma-backup.timer" "$UNIT_DIR/$SERVICE-backup.timer"
-  install -m 755 "$SELF" "$NIUMA_HOME/bin/prod.sh"
   systemctl --user daemon-reload
 
   log "启动 PostgreSQL"
@@ -176,11 +171,10 @@ EOF
 }
 
 cmd_deploy() {
-  local allow_dirty=0 no_backup=0 no_rollback=0 commit dirty="" id release previous
+  local allow_dirty=0 no_rollback=0 commit dirty="" id release previous
   while [ $# -gt 0 ]; do
     case "$1" in
       --allow-dirty) allow_dirty=1 ;;
-      --no-backup) no_backup=1 ;;
       --no-rollback) no_rollback=1 ;;
       *) die "未知选项：$1" ;;
     esac
@@ -212,7 +206,6 @@ cmd_deploy() {
   (cd "$REPO_ROOT" && "$GO" build -tags embedweb -o "$release/niuma" ./cmd/niuma)
   printf 'commit=%s%s\nbuilt_at=%s\n' "$commit" "$dirty" "$(date '+%Y-%m-%d %H:%M:%S')" > "$release/BUILD"
 
-  [ "$no_backup" = 1 ] || cmd_backup pre-upgrade
   previous="$(current_release || true)"
 
   log "切换到 $id 并重启 $SERVICE"
@@ -220,10 +213,8 @@ cmd_deploy() {
   systemctl --user restart "$SERVICE.service"
 
   if wait_healthy; then
-    # 上线成功后才设为开机自启；首次上线时这一步同时启用每日备份。
-    systemctl --user enable "$SERVICE.service" "$SERVICE-backup.timer" >/dev/null 2>&1
-    systemctl --user start "$SERVICE-backup.timer"
-    install -m 755 "$SELF" "$NIUMA_HOME/bin/prod.sh"
+    # 上线成功后才设为开机自启。
+    systemctl --user enable "$SERVICE.service" >/dev/null 2>&1
     prune_releases
     log "上线成功：$id"
     echo "健康检查：$HEALTH_URL    日志：journalctl --user -u $SERVICE -f"
@@ -275,31 +266,11 @@ cmd_rollback() {
   systemctl --user restart "$SERVICE.service"
   if wait_healthy; then
     log "已回退到 $(basename "$target")"
-    echo "注意：回退不会还原数据库。如果失败的版本执行过新的数据库迁移，先从 backup/db 恢复。"
+    echo "注意：回退不会还原数据库，失败版本执行过的迁移仍然生效。"
   else
     journalctl --user -u "$SERVICE.service" -n 40 --no-pager >&2 || true
     die "回退后仍不健康。立即查看日志：journalctl --user -u $SERVICE"
   fi
-}
-
-# 备份数据库和不可再生的数据文件。repos/ 可以重新克隆，worktrees/ 会自动重建，都不备份。
-cmd_backup() {
-  local stamp items=() p
-  require_home
-  stamp="$(date +%Y%m%d-%H%M%S)"
-  [ $# -eq 0 ] || stamp="$stamp-$1"
-  pg_env
-  pg_ready || die "PostgreSQL 不可用"
-  mkdir -p "$NIUMA_HOME/backup/db" "$NIUMA_HOME/backup/data"
-  pg_dump -Fc -f "$NIUMA_HOME/backup/db/niuma-$stamp.custom"
-  for p in kb memory attachments agent_sessions dws/profiles.json dws/identity.json system_config.yaml ticket-link.key dingtalk_state.json; do
-    [ -e "$NIUMA_HOME/data/$p" ] && items+=("$p")
-  done
-  if [ ${#items[@]} -gt 0 ]; then
-    tar -czf "$NIUMA_HOME/backup/data/niuma-data-$stamp.tar.gz" -C "$NIUMA_HOME/data" "${items[@]}"
-  fi
-  find "$NIUMA_HOME/backup" -type f -mtime +"$BACKUP_KEEP_DAYS" -delete
-  log "备份完成：$stamp"
 }
 
 cmd_status() {
@@ -318,7 +289,6 @@ cmd_status() {
   compose ps
   pg_env
   psql -Atc "select '数据库：'||current_database()||'，'||pg_size_pretty(pg_database_size(current_database()))"
-  echo "最近备份：$(ls -1t "$NIUMA_HOME"/backup/db/*.custom 2>/dev/null | head -1 || echo 无)"
   echo "日志：journalctl --user -u $SERVICE -f"
 }
 
@@ -326,10 +296,9 @@ case "$COMMAND" in
   init) cmd_init "$@" ;;
   deploy) cmd_deploy "$@" ;;
   rollback) cmd_rollback "$@" ;;
-  backup) cmd_backup "$@" ;;
   status) cmd_status "$@" ;;
   *)
-    sed -n '2,13p' "$SELF" | sed 's/^# \{0,1\}//'
+    sed -n '2,11p' "$SELF" | sed 's/^# \{0,1\}//'
     exit 1
     ;;
 esac
