@@ -71,6 +71,58 @@ func TestManager_PinnedProtectionAndBudget(t *testing.T) {
 	}
 }
 
+func TestManager_SaveReviewUpdatesLearnedAndKeepsPinned(t *testing.T) {
+	mgr := NewManager(t.TempDir())
+	ctx := context.Background()
+
+	initial := Render(domain.AgentRoleTicket, 4000,
+		"- 导出类问题先查知识库 known-issues/open-export.md。",
+		"- 初始学习条目。",
+		time.Now(),
+	)
+	if _, err := mgr.SaveHuman(ctx, "ERP", domain.AgentRoleTicket, initial, "admin", "init memory"); err != nil {
+		t.Fatal(err)
+	}
+
+	// A review that rewrites a pinned rule is refused, exactly like a reflection.
+	pinnedChanged := Render(domain.AgentRoleTicket, 4000,
+		"- 导出类问题一律直接转人工。",
+		"- 导出超时已在 2.5.2 修复，先确认版本。",
+		time.Now(),
+	)
+	if _, err := mgr.SaveReview(ctx, "ERP", domain.AgentRoleTicket, initial, pinnedChanged, 4000, "v2.5.2"); !errors.Is(err, ErrPinnedModified) {
+		t.Fatalf("expected ErrPinnedModified, got %v", err)
+	}
+	if _, err := mgr.SaveReview(ctx, "ERP", domain.AgentRoleTicket, initial, initial, 10, "v2.5.2"); !errors.Is(err, ErrExceedsMaxSize) {
+		t.Fatalf("expected ErrExceedsMaxSize, got %v", err)
+	}
+
+	reviewed := Render(domain.AgentRoleTicket, 4000,
+		"- 导出类问题先查知识库 known-issues/open-export.md。",
+		"- 初始学习条目。\n- 导出超时在 2.5.2 之前的版本才成立，先确认现场版本。",
+		time.Now(),
+	)
+	sha, err := mgr.SaveReview(ctx, "ERP", domain.AgentRoleTicket, initial, reviewed, 4000, "v2.5.2")
+	if err != nil || sha == "" {
+		t.Fatalf("SaveReview failed: sha=%q err=%v", sha, err)
+	}
+	saved, err := mgr.Read("ERP", domain.AgentRoleTicket)
+	if err != nil || !strings.Contains(Parse(saved).Learned, "2.5.2 之前的版本才成立") {
+		t.Fatalf("Learned section after the review = %q, err=%v", Parse(saved).Learned, err)
+	}
+	if pinned := Parse(saved).Pinned; pinned != "- 导出类问题先查知识库 known-issues/open-export.md。" {
+		t.Fatalf("Pinned section changed: %q", pinned)
+	}
+	hist, err := mgr.History("ERP", domain.AgentRoleTicket, 5)
+	if err != nil || len(hist) != 2 || hist[0].Message != "memory(ticket): version review of [v2.5.2] [by curator]" {
+		t.Fatalf("history = %+v, err=%v; want the version review commit on top", hist, err)
+	}
+	// The write is committed under the caller's expectation: a second review against the old content fails.
+	if _, err := mgr.SaveReview(ctx, "ERP", domain.AgentRoleTicket, initial, reviewed, 4000, "v2.5.2"); !errors.Is(err, ErrMemoryChanged) {
+		t.Fatalf("expected ErrMemoryChanged for a stale review, got %v", err)
+	}
+}
+
 func TestPromptBody_StripsFrontmatterMetadata(t *testing.T) {
 	day1 := Render(domain.AgentRoleTicket, 4000, "- 规则 A", "- 经验 B", time.Date(2026, 11, 27, 0, 0, 0, 0, time.UTC))
 	day2 := Render(domain.AgentRoleTicket, 4000, "- 规则 A", "- 经验 B", time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC))

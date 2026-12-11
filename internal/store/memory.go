@@ -58,6 +58,7 @@ type MemoryStore struct {
 	reflectedStatus  map[[2]string]int64
 	kbImportJobs     map[string]*domain.KBImportJob
 	releaseReviews   map[string]*domain.ReleaseReviewState
+	projectVersions  map[string]*domain.ProjectVersion
 	changes          changeBus
 }
 
@@ -87,6 +88,7 @@ func NewMemoryStore() *MemoryStore {
 		releaseReviews: make(map[string]*domain.ReleaseReviewState),
 
 		reflectedStatus: make(map[[2]string]int64),
+		projectVersions: make(map[string]*domain.ProjectVersion),
 	}
 }
 
@@ -292,6 +294,7 @@ func (m *MemoryStore) DeleteProject(_ context.Context, id, confirmation string) 
 	}
 	maps.DeleteFunc(m.projectRepos, func(_ string, repo *domain.ProjectRepo) bool { return repo.ProjectID == id })
 	maps.DeleteFunc(m.kbImportJobs, func(_ string, job *domain.KBImportJob) bool { return job.ProjectID == id })
+	maps.DeleteFunc(m.projectVersions, func(_ string, version *domain.ProjectVersion) bool { return version.ProjectID == id })
 	m.memoryChanges = slices.DeleteFunc(m.memoryChanges, func(change *domain.AgentMemoryChange) bool { return change.ProjectID == id })
 	maps.DeleteFunc(m.imAccounts, func(_ string, account domain.IMAccount) bool { return account.ProjectID == id })
 	maps.DeleteFunc(m.imGroupClaims, func(key [3]string, _ string) bool { return key[0] == id })
@@ -1085,5 +1088,6 @@ func (m *MemoryStore) FailInterruptedRuns(_ context.Context, reason string) (int
 			count++
 		}
 	}
+	count += m.failProjectVersionReviews(reason, now)
 	return count, nil
 }

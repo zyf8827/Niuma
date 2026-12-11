@@ -47,8 +47,12 @@
 | `POST /projects/{id}/external-sources/test` | 仅超管。测试项目外部知识源（MCP / 只读 SQL / 钉钉文档）连通性，返回 `ok` 与耗时 |
 | `GET /projects/{id}/repos` | 已登录可读。列出项目配置的代码仓库（含 `has_secret`、`last_synced_at` 与脱敏后的 `last_sync_error`，不含 `secret`） |
 | `POST /projects/{id}/repos`、`PUT`、`DELETE /projects/{id}/repos/{repo_id}` | 仅管理员。新增、更新、删除项目代码仓库；更新时 `secret` 留空保留原值，传 `clear_secret=true` 清除 |
-| `POST /projects/{id}/repos/branches` | 仅管理员。列出远端分支供下拉筛选，用 `git ls-remote` 实时查询，不依赖本地镜像与已配置的默认分支；最近提交的排在前面，`head` 是远端默认分支，镜像里没有的提交算最新且不带 `updated_at`。请求带 `repo_id` 时用已保存的地址与凭证，未保存的仓库传 `url` / `auth_type` / `username` / `secret`，留空字段沿用已保存的值（含 `secret`），因此查分支不需要重输凭证；远端不可达返回 522，错误文本已脱敏 |
+| `POST /projects/{id}/repos/branches` | 仅管理员。列出远端分支与标签供下拉筛选，用 `git ls-remote` 实时查询，不依赖本地镜像与已配置的默认分支。`items` 是分支，`head` 是远端默认分支，最近提交的排在前面，镜像里没有的提交算最新且不带 `updated_at`；`tags` 是标签，带注释的标签按它指向的提交列出。请求带 `repo_id` 时用已保存的地址与凭证，未保存的仓库传 `url` / `auth_type` / `username` / `secret`，留空字段沿用已保存的值（含 `secret`），因此查分支不需要重输凭证；远端不可达返回 522，错误文本已脱敏 |
 | `PATCH /projects/{id}/repos/{repo_id}` | 仅管理员。单独切换默认分支：请求体只收 `prod_branch`，其余字段与凭证保持不变 |
+| `GET /projects/{id}/versions` | 已登录可读。产品版本列表，最新在前。每条带 `repo_refs`（各仓库的引用 `ref`、解析后的提交 `commit`、上一版本的提交 `from_commit`、区间提交数 `commit_count`）、复核状态 `review_status`（`pending`、`running`、`completed`、`failed`、`skipped`）、总结 `summary` 与逐条结论 `review_items`（`kind` 为 `kb` 或 `memory`、`target`、`verdict` 为 `updated`、`unchanged`、`needs_human`、`reason`、`evidence`，以及写入产生的 Git 提交 `ref`） |
+| `POST /projects/{id}/versions` | 仅超管。记录新版本并启动复核，返回 201。请求体 `{version, repos:[{repo_id, ref}]}`，`ref` 是分支、标签或提交号，请求里没写的仓库沿用上一版本的引用与提交。版本号须是点分数字（可带前导 `v`，如 `2.5.1`、`v2.5.10`）且大于当前版本，否则 400，不支持回退；引用在仓库里找不到返回 400。首个版本和与上一版本之间没有代码变更的版本直接记为 `skipped`，不调用模型 |
+| `POST /projects/{id}/versions/{version_id}/review` | 仅超管。重新分析，返回 202；该版本的分析进行中返回 409 |
+| `DELETE /projects/{id}/versions/{version_id}` | 仅超管。只能删除最新的一条版本记录，否则 409；分析进行中不能删除。只删记录，这个版本的分析已经写入的知识库与角色记忆不回滚 |
 | `GET`、`PUT /projects/{id}/agent-memory/{role}` | 读取、人工编辑私有记忆（写 Git 提交与变更记录） |
 | `GET /projects/{id}/agent-memory/{role}/changes` | 记忆变更记录，按时间倒序分页。`limit` 默认 10、最大 100，`offset` 默认 0；返回 `items`（空页为 `[]`）与 `total` |
 | `GET /projects/{id}/agent-memory/{role}/changes/{commit}/diff` | 指定提交对该角色 `MEMORY.md` 的统一 diff：`commit`、`date`、`author`、`message`、`diff`（该提交未改动文件时为空串）。`commit` 不是十六进制对象名返回 `400`，提交不存在返回 `404` |
@@ -133,14 +137,16 @@ web/src/
 ├── types/domain.ts        # 与 Go 结构体一一对应的类型（snake_case）
 ├── App.tsx                # QueryClient、路由表、AuthGate（未登录显示 LoginPage）
 ├── layouts/               # AppLayout（顶栏加作用域栏的外壳）、ProjectScopeBar、TicketScopeBar、projectSections（项目分区的路径映射）、navigation（顶栏入口）、ProjectNav（顶栏的项目菜单）、recentProjects（最近选择的项目）
-├── components/            # PageHead、CommandPalette（⌘K 搜索）、CodeEditor（CodeMirror 6）、AccountsPanel、ProjectReposPanel、ProjectRuntimePanel、ProjectIMAccounts、IMAccountDebug、AgentExecutionRecords、TicketTimeline、TicketToolbar（工单列表的搜索与筛选）、MobileTicketList（紧凑布局的工单卡片）、kb/ProjectKBPanel、TicketBadges、LDAPSettingsButton
+├── components/            # PageHead、CommandPalette（⌘K 搜索）、CodeEditor（CodeMirror 6）、AccountsPanel、ProjectReposPanel、ProjectVersionsPanel、ProjectRuntimePanel、ProjectIMAccounts、IMAccountDebug、AgentExecutionRecords、TicketTimeline、TicketToolbar（工单列表的搜索与筛选）、MobileTicketList（紧凑布局的工单卡片）、kb/ProjectKBPanel、TicketBadges、LDAPSettingsButton
 ├── utils/                 # useMediaQuery（紧凑布局断点）、normalizeText
 └── pages/                 # Dashboard、TicketDetail、Projects、ProjectDetail、SystemSettings、Login
 ```
 
 路由：`/`、`/projects`、`/tickets/:id`、`/system`（`/agents`、`/tickets`、`/knowledge` 重定向至 `/projects`），以及项目分区 `/projects/:projectId/{section}`。对象分区是 `tickets`（工单）、`runtime`（运行状态）、`knowledge`（知识库）、`repos`（代码仓库）；配置分区在 `settings/` 下，有 `im`、`profile`、`agents`、`memory`。`/projects/:projectId` 跳转到 `tickets`，旧的 `?tab=<分区键>` 链接跳转到对应路径，分区键不变。分区与路径的对应关系只在 `layouts/projectSections.ts` 定义，作用域栏、命令面板和页面都从那里取。一次只看当前项目。
 
-工单时间线的知识沉淀记录会链接到项目知识库的具体条目，知识库通过 `doc` 查询参数定位文件。历史事件以保存的路径显示入口。
+工单时间线的知识沉淀记录会链接到项目知识库的具体条目，知识库通过 `doc` 查询参数定位文件。历史事件以保存的路径显示入口。「版本迭代」的分析详情也用同样的方式链接被核对的知识条目，记忆条目链到「项目设置 → 角色记忆」。
+
+「代码仓库」分区是上下两块：`ProjectReposPanel`（仓库表格）和 `ProjectVersionsPanel`（版本迭代）。超管以外的账号只能读，看不到「添加仓库」「新建版本」「重新分析」「删除」。版本表格在有分析进行时每 3 秒刷新一次，其余时间每分钟刷新。
 
 约定：
 

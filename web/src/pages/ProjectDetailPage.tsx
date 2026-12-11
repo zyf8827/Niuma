@@ -45,6 +45,7 @@ import { MobileTicketList } from '../components/MobileTicketList';
 import { ProjectTicketNotifications } from '../components/ProjectTicketNotifications';
 import { ProjectLifecycleSettings } from '../components/ProjectLifecycleSettings';
 import { ProjectReposPanel } from '../components/ProjectReposPanel';
+import { ProjectVersionsPanel } from '../components/ProjectVersionsPanel';
 import { HandlingModeTag, PriorityTag, TicketSourceTag, TicketStatusTag, priorityLevels } from '../components/TicketBadges';
 import { TicketPreviewDrawer, type TicketQuickAction } from '../components/TicketPreviewDrawer';
 import { TicketToolbar } from '../components/TicketToolbar';
@@ -904,7 +905,13 @@ export function ProjectDetailPage() {
 
       {pane('knowledge', <ProjectKBPanel projectId={projectId} projectKey={project.key} />)}
 
-      {pane('repos', <ProjectReposPanel projectId={projectId} readonly={!isSuperAdmin} />)}
+      {pane(
+        'repos',
+        <>
+          <ProjectReposPanel projectId={projectId} readonly={!isSuperAdmin} />
+          <ProjectVersionsPanel projectId={projectId} readonly={!isSuperAdmin} />
+        </>,
+      )}
 
       {/* Settings sections share a persistent left menu, like the system settings page. The
           wrapper stays mounted on object sections (hidden) so visited panes keep unsaved

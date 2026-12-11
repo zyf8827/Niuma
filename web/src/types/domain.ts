@@ -312,6 +312,8 @@ export interface RepoBranchList {
   // The branch the remote checks out by default.
   head?: string;
   items: RepoBranch[];
+  // The tags, newest first; an annotated tag stands by the commit it points at.
+  tags: RepoBranch[];
 }
 
 // What a branch picker asks the remote with. Fields left blank are filled in from the saved repository.
@@ -321,6 +323,56 @@ export interface RepoBranchQuery {
   auth_type: RepoAuthType;
   username?: string;
   secret?: string;
+}
+
+export type ProjectVersionReviewStatus = 'pending' | 'running' | 'completed' | 'failed' | 'skipped';
+
+// One repository's place in a product version.
+export interface ProjectVersionRepo {
+  repo_id: string;
+  repo_name: string;
+  // The branch, tag or commit the administrator picked.
+  ref: string;
+  commit: string;
+  // The commit the previous version had; absent when the repository had none.
+  from_commit?: string;
+  commit_count: number;
+}
+
+export type ProjectVersionVerdict = 'updated' | 'unchanged' | 'needs_human';
+
+// What a version review concluded about one knowledge entry or one role's memory.
+export interface ProjectVersionReviewItem {
+  // `kb` names a knowledge entry by path, `memory` a role's memory by role.
+  kind: 'kb' | 'memory';
+  target: string;
+  verdict: ProjectVersionVerdict;
+  reason: string;
+  // Commit hashes and other checkable references.
+  evidence?: string[];
+  // The git commit of the write, when the review updated the entry.
+  ref?: string;
+}
+
+export interface ProjectVersion {
+  id: string;
+  project_id: string;
+  version: string;
+  repo_refs: ProjectVersionRepo[];
+  review_status: ProjectVersionReviewStatus;
+  review_run_id?: string;
+  review_error?: string;
+  summary?: string;
+  review_items: ProjectVersionReviewItem[];
+  reviewed_at?: string;
+  created_by: string;
+  created_at: string;
+}
+
+export interface ProjectVersionInput {
+  version: string;
+  // The repositories named for the version. One left out keeps the ref of the previous version.
+  repos: { repo_id: string; ref: string }[];
 }
 
 export type TicketStatus =

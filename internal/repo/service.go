@@ -114,15 +114,7 @@ func (s *Service) ShowCommit(ctx context.Context, projectKey, repoName, commit s
 	if err != nil {
 		return "", err
 	}
-	if len(out) <= maxBytes {
-		return out, nil
-	}
-	// Cut at a valid UTF-8 rune boundary.
-	cut := maxBytes
-	for cut > 0 && !utf8.RuneStart(out[cut]) {
-		cut--
-	}
-	return out[:cut] + "\n…(truncated)", nil
+	return boundOutput(out, maxBytes), nil
 }
 
 // TagsContaining returns all sorted tags whose ancestry includes commit.
@@ -243,19 +235,21 @@ func mirrorCommit(ctx context.Context, mirror, branch string) (string, error) {
 	return strings.TrimSpace(out), err
 }
 
-// Branch is one branch head as the remote advertises it. UpdatedAt is the commit time when the local mirror
-// already has that commit, and nil otherwise.
+// Branch is one branch or tag head as the remote advertises it. UpdatedAt is the commit time when
+// the local mirror already has that commit, and nil otherwise.
 type Branch struct {
 	Name      string     `json:"name"`
 	Commit    string     `json:"commit"`
 	UpdatedAt *time.Time `json:"updated_at,omitempty"`
 }
 
-// BranchList is the outcome of one listing. Head is the branch the remote checks out by default; it is empty
-// when the remote does not say.
+// BranchList is the outcome of one listing. Head is the branch the remote checks out by default; it is
+// empty when the remote does not say. Tags holds the tag heads, an annotated tag by the commit it
+// points at.
 type BranchList struct {
 	Head  string   `json:"head,omitempty"`
 	Items []Branch `json:"items"`
+	Tags  []Branch `json:"tags"`
 }
 
 // ListRemoteBranches asks the remote which branches it has, so the list is current whatever the local mirror
@@ -275,7 +269,25 @@ func (s *Service) ListRemoteBranches(ctx context.Context, projectKey string, cfg
 // pickers show, and the HEAD symref names the branch the remote checks out by default. times maps a commit to
 // its commit time.
 func parseLsRemote(out string, times map[string]time.Time) BranchList {
-	list := BranchList{Items: []Branch{}}
+	list := BranchList{Items: []Branch{}, Tags: []Branch{}}
+	// An annotated tag is listed twice, as the tag object and as the commit it points at (`<tag>^{}`);
+	// the tag is kept by that commit.
+	tagIndex := map[string]int{}
+	addTag := func(name, commit string) {
+		if !utf8.ValidString(name) {
+			return
+		}
+		branch := Branch{Name: name, Commit: commit}
+		if committed := times[commit]; !committed.IsZero() {
+			branch.UpdatedAt = &committed
+		}
+		if i, seen := tagIndex[name]; seen {
+			list.Tags[i] = branch
+			return
+		}
+		tagIndex[name] = len(list.Tags)
+		list.Tags = append(list.Tags, branch)
+	}
 	for _, line := range strings.Split(out, "\n") {
 		left, right, ok := strings.Cut(line, "\t")
 		if !ok {
@@ -286,6 +298,10 @@ func parseLsRemote(out string, times map[string]time.Time) BranchList {
 			if name, isHead := strings.CutPrefix(target, "refs/heads/"); right == "HEAD" && isHead {
 				list.Head = name
 			}
+			continue
+		}
+		if tag, isTag := strings.CutPrefix(right, "refs/tags/"); isTag {
+			addTag(strings.TrimSuffix(tag, "^{}"), left)
 			continue
 		}
 		name, isHead := strings.CutPrefix(right, "refs/heads/")
@@ -305,6 +321,12 @@ func parseLsRemote(out string, times map[string]time.Time) BranchList {
 		}
 		return strings.Compare(a.Name, b.Name)
 	})
+	slices.SortStableFunc(list.Tags, func(a, b Branch) int {
+		if c := cmp.Compare(branchRank(b), branchRank(a)); c != 0 {
+			return c
+		}
+		return strings.Compare(b.Name, a.Name)
+	})
 	return list
 }
 
@@ -317,10 +339,10 @@ func branchRank(b Branch) int64 {
 	return b.UpdatedAt.Unix()
 }
 
-// mirrorBranchTimes reads the commit time of every branch the local mirror has. It is best effort: a mirror
-// that is missing or unreadable only costs the order and the timestamps.
+// mirrorBranchTimes reads the commit time of every branch and tag the local mirror has. It is best effort: a
+// mirror that is missing or unreadable only costs the order and the timestamps.
 func (s *Service) mirrorBranchTimes(ctx context.Context, projectKey string, cfg Config) map[string]time.Time {
-	out, err := runGit(ctx, s.mirrorPath(projectKey, cfg.Name), "for-each-ref", "--format=%(objectname) %(committerdate:unix)", "refs/heads")
+	out, err := runGit(ctx, s.mirrorPath(projectKey, cfg.Name), "for-each-ref", "--format=%(objectname) %(committerdate:unix)", "refs/heads", "refs/tags")
 	if err != nil {
 		return nil
 	}

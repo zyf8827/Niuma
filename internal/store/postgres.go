@@ -1243,5 +1243,12 @@ func (p *PostgresStore) FailInterruptedRuns(ctx context.Context, reason string) 
 	if err != nil {
 		return int(tag1.RowsAffected()), err
 	}
-	return int(tag1.RowsAffected() + tag2.RowsAffected()), nil
+	tag3, err := p.pool.Exec(ctx, `
+		UPDATE project_versions
+		SET review_status='failed', review_error=$1, reviewed_at=$2
+		WHERE review_status IN ('pending', 'running')`, reason, now)
+	if err != nil {
+		return int(tag1.RowsAffected() + tag2.RowsAffected()), err
+	}
+	return int(tag1.RowsAffected() + tag2.RowsAffected() + tag3.RowsAffected()), nil
 }

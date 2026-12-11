@@ -152,6 +152,18 @@ func (m *Manager) SaveHuman(_ context.Context, projectKey string, role domain.Ag
 
 // SaveReflection updates ONLY the Learned section, enforcing byte-identical Pinned protection and max_chars.
 func (m *Manager) SaveReflection(_ context.Context, projectKey string, role domain.AgentRole, expectedContent, proposedContent string, maxChars int, sourceTickets []string) (string, error) {
+	return m.saveLearned(projectKey, role, expectedContent, proposedContent, maxChars,
+		fmt.Sprintf("memory(%s): auto reflection from [%s]", role, strings.Join(sourceTickets, ", ")))
+}
+
+// SaveReview rewrites ONLY the Learned section on behalf of a version review, under the same
+// byte-identical Pinned protection and max_chars budget as SaveReflection.
+func (m *Manager) SaveReview(_ context.Context, projectKey string, role domain.AgentRole, expectedContent, proposedContent string, maxChars int, version string) (string, error) {
+	return m.saveLearned(projectKey, role, expectedContent, proposedContent, maxChars,
+		fmt.Sprintf("memory(%s): version review of [%s] [by curator]", role, version))
+}
+
+func (m *Manager) saveLearned(projectKey string, role domain.AgentRole, expectedContent, proposedContent string, maxChars int, commitMsg string) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := m.ensureRepo(projectKey); err != nil {
@@ -176,8 +188,7 @@ func (m *Manager) SaveReflection(_ context.Context, projectKey string, role doma
 	if maxChars > 0 && len([]rune(proposedContent)) > maxChars {
 		return "", fmt.Errorf("%w: %d > %d", ErrExceedsMaxSize, len([]rune(proposedContent)), maxChars)
 	}
-	msg := fmt.Sprintf("memory(%s): auto reflection from [%s]", role, strings.Join(sourceTickets, ", "))
-	return m.writeAndCommit(projectKey, role, proposedContent, msg)
+	return m.writeAndCommit(projectKey, role, proposedContent, commitMsg)
 }
 
 type CommitRecord struct {

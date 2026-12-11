@@ -111,6 +111,16 @@ type Store interface {
 	RecordProjectRepoSync(ctx context.Context, projectID, repoID string, syncedAt time.Time, syncErr string) error
 	DeleteProjectRepo(ctx context.Context, projectID, repoID string) error
 
+	// Project Versions
+	// ListProjectVersions returns the product versions of a project, newest first, each with its review.
+	ListProjectVersions(ctx context.Context, projectID string) ([]*domain.ProjectVersion, error)
+	GetProjectVersion(ctx context.Context, projectID, versionID string) (*domain.ProjectVersion, error)
+	// CreateProjectVersion stores a new version. The version number has to be unique in its project.
+	CreateProjectVersion(ctx context.Context, v *domain.ProjectVersion) error
+	// UpdateProjectVersionReview saves the outcome of a review: status, run, error, summary, items and time.
+	UpdateProjectVersionReview(ctx context.Context, v *domain.ProjectVersion) error
+	DeleteProjectVersion(ctx context.Context, projectID, versionID string) error
+
 	// Tickets & Timeline
 	CreateTicket(ctx context.Context, t *domain.Ticket, events ...*domain.TicketEvent) error
 	GetTicket(ctx context.Context, id string) (*domain.Ticket, error)
@@ -208,8 +218,8 @@ type Store interface {
 	GetKBImportJob(ctx context.Context, id string) (*domain.KBImportJob, error)
 	ListKBImportJobs(ctx context.Context, projectID string) ([]*domain.KBImportJob, error)
 
-	// FailInterruptedRuns marks any queued/running kb_import_jobs and running agent_runs
-	// left behind by a previous process exit as failed/interrupted.
+	// FailInterruptedRuns marks any queued/running kb_import_jobs, running agent_runs and in-flight
+	// project version reviews left behind by a previous process exit as failed/interrupted.
 	FailInterruptedRuns(ctx context.Context, reason string) (int, error)
 
 	// SetChangeNotifier reports ticket, run, and knowledge-import writes after they commit.

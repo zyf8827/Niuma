@@ -24,6 +24,8 @@ import type {
   ProjectAgentConfig,
   ProjectRepo,
   ProjectRepoInput,
+  ProjectVersion,
+  ProjectVersionInput,
   RepoBranchList,
   RepoBranchQuery,
   SandboxCheckReport,
@@ -115,6 +117,16 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify({ prod_branch: prodBranch }),
     }),
+
+  // Project Versions
+  listProjectVersions: (projectId: string) =>
+    request<{ items: ProjectVersion[] }>(`/api/v1/projects/${projectId}/versions`),
+  createProjectVersion: (projectId: string, body: ProjectVersionInput) =>
+    request<ProjectVersion>(`/api/v1/projects/${projectId}/versions`, { method: 'POST', body: JSON.stringify(body) }),
+  reviewProjectVersion: (projectId: string, versionId: string) =>
+    request<ProjectVersion>(`/api/v1/projects/${projectId}/versions/${versionId}/review`, { method: 'POST' }),
+  deleteProjectVersion: (projectId: string, versionId: string) =>
+    request<{ deleted: boolean }>(`/api/v1/projects/${projectId}/versions/${versionId}`, { method: 'DELETE' }),
 
   // Agent Private Memory
   getAgentMemory: (projectId: string, role: AgentRole) =>

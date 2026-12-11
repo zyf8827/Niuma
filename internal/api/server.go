@@ -78,6 +78,8 @@ type Server struct {
 	ticketWorkspaceBusy map[string]bool
 
 	memoryReflections sync.Map
+	// versionReviewMus holds, per project, the lock that keeps its version reviews one at a time.
+	versionReviewMus sync.Map
 }
 
 func (s *Server) SetScheduler(sched ScheduleLookup) {
@@ -165,6 +167,10 @@ func (s *Server) Router() http.Handler {
 			r.With(requireSuperAdmin).Delete("/projects/{id}/repos/{repo_id}", s.handleDeleteProjectRepo)
 			r.With(requireSuperAdmin).Post("/projects/{id}/repos/branches", s.handleListProjectRepoBranches)
 			r.With(requireSuperAdmin).Patch("/projects/{id}/repos/{repo_id}", s.handleUpdateProjectRepoBranch)
+			r.Get("/projects/{id}/versions", s.handleListProjectVersions)
+			r.With(requireSuperAdmin).Post("/projects/{id}/versions", s.handleCreateProjectVersion)
+			r.With(requireSuperAdmin).Post("/projects/{id}/versions/{version_id}/review", s.handleReviewProjectVersion)
+			r.With(requireSuperAdmin).Delete("/projects/{id}/versions/{version_id}", s.handleDeleteProjectVersion)
 
 			// Agent Private Memory (Role Memory)
 			r.With(requireMemoryRole).Get("/projects/{id}/agent-memory/{role}", s.handleGetAgentMemory)

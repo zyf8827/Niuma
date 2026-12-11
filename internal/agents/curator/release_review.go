@@ -509,6 +509,45 @@ type releaseReviewState struct {
 	summary        string
 }
 
+// kbReviewRun is what the knowledge tools of a curator review need from the run they belong to: the
+// project, the content each entry had when the run last saw it, the entries written so far, and the
+// label a write is committed under.
+type kbReviewRun interface {
+	project() string
+	// entryContent returns the content path had when the run last read or wrote it, and whether it has.
+	entryContent(path string) (string, bool)
+	noteEntry(path, content string)
+	// recordWrite notes an entry the run wrote. commit is the git commit the write produced.
+	recordWrite(path, content, commit string)
+	commitLabel(reason string) string
+}
+
+func (s *releaseReviewState) project() string { return s.projectKey }
+
+func (s *releaseReviewState) entryContent(path string) (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	content, ok := s.previousByPath[path]
+	return content, ok
+}
+
+func (s *releaseReviewState) noteEntry(path, content string) {
+	s.mu.Lock()
+	s.previousByPath[path] = content
+	s.mu.Unlock()
+}
+
+func (s *releaseReviewState) recordWrite(path, content, _ string) {
+	s.mu.Lock()
+	s.previousByPath[path] = content
+	if !slices.Contains(s.updatedDocs, path) {
+		s.updatedDocs = append(s.updatedDocs, path)
+	}
+	s.mu.Unlock()
+}
+
+func (s *releaseReviewState) commitLabel(reason string) string { return "release-review: " + reason }
+
 // --- Tool: git_inspect ---
 
 type releaseGitInspectTool struct {
@@ -617,7 +656,7 @@ func (t *releaseKBSearchTool) Run(_ context.Context, args json.RawMessage, _ *to
 
 type releaseKBReadTool struct {
 	kb    *builtin.Service
-	state *releaseReviewState
+	state kbReviewRun
 }
 
 func (t *releaseKBReadTool) Name() string { return "kb_read" }
@@ -640,13 +679,11 @@ func (t *releaseKBReadTool) Run(_ context.Context, args json.RawMessage, _ *tool
 	if err := json.Unmarshal(args, &in); err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
 	}
-	raw, _, err := t.kb.Read(t.state.projectKey, in.Path)
+	raw, _, err := t.kb.Read(t.state.project(), in.Path)
 	if err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
 	}
-	t.state.mu.Lock()
-	t.state.previousByPath[in.Path] = raw
-	t.state.mu.Unlock()
+	t.state.noteEntry(in.Path, raw)
 	return tool.Result{Output: raw}, nil
 }
 
@@ -662,7 +699,7 @@ var allowedKBDirsForReview = map[string]bool{
 
 type releaseKBWriteTool struct {
 	kb    *builtin.Service
-	state *releaseReviewState
+	state kbReviewRun
 }
 
 func (t *releaseKBWriteTool) Name() string { return "kb_write" }
@@ -696,32 +733,25 @@ func (t *releaseKBWriteTool) Run(_ context.Context, args json.RawMessage, _ *too
 	if !hasSlash || !allowedKBDirsForReview[topDir] || !strings.HasSuffix(strings.ToLower(clean), ".md") {
 		return tool.Result{Output: "path 必须位于 faq/runbooks/known-issues/modules/environment 下且以 .md 结尾", IsError: true}, nil
 	}
-	if t.kb.IsSuspended(t.state.projectKey, clean) {
+	if t.kb.IsSuspended(t.state.project(), clean) {
 		return tool.Result{Output: fmt.Sprintf("路径 %s 处于复核挂起状态，不能修改", clean), IsError: true}, nil
 	}
 	if !hasValidYAMLFrontmatter(in.Content) {
 		return tool.Result{Output: "content 必须以合法的 YAML frontmatter（--- ... ---）开头", IsError: true}, nil
 	}
 
-	t.state.mu.Lock()
-	prev, hadPrev := t.state.previousByPath[clean]
-	t.state.mu.Unlock()
+	prev, hadPrev := t.state.entryContent(clean)
 	if !hadPrev {
-		if existing, _, err := t.kb.Read(t.state.projectKey, clean); err == nil {
+		if existing, _, err := t.kb.Read(t.state.project(), clean); err == nil {
 			prev = existing
 		}
 	}
 
-	sha, err := t.kb.WriteIfUnchanged(t.state.projectKey, clean, prev, in.Content, "curator", "release-review: "+strings.TrimSpace(in.Reason))
+	sha, err := t.kb.WriteIfUnchanged(t.state.project(), clean, prev, in.Content, "curator", t.state.commitLabel(strings.TrimSpace(in.Reason)))
 	if err != nil {
 		return tool.Result{Output: err.Error(), IsError: true}, nil
 	}
-	t.state.mu.Lock()
-	t.state.previousByPath[clean] = in.Content
-	if !slices.Contains(t.state.updatedDocs, clean) {
-		t.state.updatedDocs = append(t.state.updatedDocs, clean)
-	}
-	t.state.mu.Unlock()
+	t.state.recordWrite(clean, in.Content, sha)
 
 	out, _ := json.Marshal(map[string]string{"path": clean, "git_commit": sha})
 	return tool.Result{Output: string(out)}, nil
