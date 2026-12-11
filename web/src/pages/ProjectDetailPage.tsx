@@ -1,6 +1,14 @@
 import {
+  CheckCircleOutlined,
+  CloseCircleOutlined,
+  DownOutlined,
+  ExportOutlined,
+  MoreOutlined,
   PlusOutlined,
+  RedoOutlined,
+  RobotOutlined,
   SaveOutlined,
+  StopOutlined,
   SyncOutlined,
 } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -8,8 +16,10 @@ import {
   Alert,
   Button,
   Card,
+  Checkbox,
   Col,
   ConfigProvider,
+  Dropdown,
   Form,
   Input,
   InputNumber,
@@ -21,10 +31,12 @@ import {
   Table,
   Tabs,
   Tag,
+  Tooltip,
   Typography,
   message,
 } from 'antd';
-import { useEffect, useState } from 'react';
+import type { MenuProps } from 'antd';
+import { useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Link, Navigate, NavLink, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { api } from '../api/client';
@@ -34,7 +46,8 @@ import { MemoryChangeHistory } from '../components/MemoryChangeHistory';
 import { ProjectTicketNotifications } from '../components/ProjectTicketNotifications';
 import { ProjectLifecycleSettings } from '../components/ProjectLifecycleSettings';
 import { ProjectReposPanel } from '../components/ProjectReposPanel';
-import { HandlingModeTag, IssueKindTag, PriorityTag, TicketSourceTag, TicketStatusTag, priorityLevels } from '../components/TicketBadges';
+import { HandlingModeTag, PriorityTag, TicketSourceTag, TicketStatusTag, priorityLevels } from '../components/TicketBadges';
+import { TicketPreviewDrawer, type TicketQuickAction } from '../components/TicketPreviewDrawer';
 import { ProjectKBPanel } from '../components/kb/ProjectKBPanel';
 import { ProjectIMAccounts } from '../components/ProjectIMAccounts';
 import { ProjectRuntimePanel } from '../components/ProjectRuntimePanel';
@@ -77,6 +90,37 @@ function AgentSectionTitle({ title, hint }: { title: string; hint?: string }) {
     </Col>
   );
 }
+function canMarkResolved(tk: Ticket): boolean {
+  if (tk.can_mark_resolved !== undefined) return tk.can_mark_resolved;
+  if (tk.status === 'confirmed_issue') return false;
+  if (tk.status === 'closed') {
+    return ['', 'manual', 'auto_closed', 'unresolved', 'waiting_info_timeout'].includes(tk.resolution ?? '');
+  }
+  return true;
+}
+
+function ticketHasConclusion(tk: Ticket): boolean {
+  if (tk.human_conclusion_md?.trim()) return true;
+  const c = tk.ai_conclusion;
+  return Boolean(c && (c.evidence?.length ?? 0) > 0 && (c.summary?.trim() || c.user_advice?.trim()));
+}
+
+function canReturnToAI(tk: Ticket): boolean {
+  return tk.handling_mode === 'human' && (tk.status === 'human_handling' || tk.status === 'escalated');
+}
+
+function formatTicketTime(value?: string): string {
+  if (!value) return '-';
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return '-';
+  return d.toLocaleString('zh-CN', {
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
 export function ProjectDetailPage() {
   const { projectId = '', '*': rest = '' } = useParams();
   const [searchParams] = useSearchParams();
@@ -115,6 +159,14 @@ export function ProjectDetailPage() {
   // Project tickets
   const [ticketQuery, setTicketQuery] = useState('');
   const [ticketStatus, setTicketStatus] = useState<string>('');
+  const [ticketReporter, setTicketReporter] = useState<string>('');
+  const [onlyOpen, setOnlyOpen] = useState(true);
+  const [previewTicketId, setPreviewTicketId] = useState<string | null>(null);
+  const [selectedRowKeys, setSelectedRowKeys] = useState<string[]>([]);
+  const [actionPending, setActionPending] = useState(false);
+  const [outcomeModal, setOutcomeModal] = useState<{ mode: 'close' | 'mark_resolved'; tickets: Ticket[] } | null>(null);
+  const [outcomeForm] = Form.useForm<{ resolution: string; human_conclusion_md?: string }>();
+  const outcomeResolution = Form.useWatch('resolution', outcomeForm) ?? 'resolved';
   const [newTicketOpen, setNewTicketOpen] = useState(false);
   const [newTicketForm] = Form.useForm<{ title: string; summary?: string; priority: string }>();
 
@@ -128,6 +180,311 @@ export function ProjectDetailPage() {
       }),
     enabled: !!projectId,
   });
+
+  const reporterOptions = useMemo(() => {
+    const names = new Set<string>();
+    for (const tk of ticketsData?.items ?? []) {
+      const name = tk.reporter_name?.trim();
+      if (name) names.add(name);
+    }
+    if (ticketReporter && !names.has(ticketReporter)) {
+      names.add(ticketReporter);
+    }
+    return Array.from(names)
+      .sort((a, b) => a.localeCompare(b, 'zh-CN'))
+      .map((name) => ({ value: name, label: name }));
+  }, [ticketsData?.items, ticketReporter]);
+
+  const displayedTickets = useMemo(() => {
+    return (ticketsData?.items ?? []).filter((tk) => {
+      if (onlyOpen && tk.status === 'closed') return false;
+      if (ticketReporter && (tk.reporter_name?.trim() || '') !== ticketReporter) return false;
+      return true;
+    });
+  }, [ticketsData?.items, onlyOpen, ticketReporter]);
+
+  const visibleSelectedTickets = useMemo(() => {
+    const selectedSet = new Set(selectedRowKeys);
+    return displayedTickets.filter((tk) => selectedSet.has(tk.id));
+  }, [displayedTickets, selectedRowKeys]);
+
+  const visibleSelectedKeys = useMemo(
+    () => visibleSelectedTickets.map((tk) => tk.id),
+    [visibleSelectedTickets],
+  );
+
+  const invalidateTicketQueries = (affectedIds: string[]) => {
+    qc.invalidateQueries({ queryKey: ['project-tickets', projectId] });
+    qc.invalidateQueries({ queryKey: ['tickets'] });
+    qc.invalidateQueries({ queryKey: ['agent-runtime'] });
+    if (previewTicketId && affectedIds.includes(previewTicketId)) {
+      qc.invalidateQueries({ queryKey: ['ticket', previewTicketId] });
+      qc.invalidateQueries({ queryKey: ['ticket-timeline', previewTicketId] });
+    }
+  };
+
+  const runTicketActions = async (
+    targets: Ticket[],
+    action: 'takeover' | 'return_to_ai' | 'reopen' | 'close' | 'mark_resolved',
+    options?: { reason?: string; outcome?: { resolution: string; human_conclusion_md?: string } },
+  ) => {
+    if (targets.length === 0) return;
+    setActionPending(true);
+    try {
+      const results = await Promise.allSettled(
+        targets.map((tk) => api.ticketAction(tk.id, action, options?.reason, options?.outcome)),
+      );
+      const succeededIds: string[] = [];
+      const errors: string[] = [];
+      results.forEach((res, idx) => {
+        if (res.status === 'fulfilled') {
+          succeededIds.push(targets[idx].id);
+        } else {
+          const msg = res.reason instanceof Error ? res.reason.message : '操作失败';
+          errors.push(`${targets[idx].number}：${msg}`);
+        }
+      });
+
+      if (succeededIds.length > 0) {
+        invalidateTicketQueries(succeededIds);
+        const doneSet = new Set(succeededIds);
+        setSelectedRowKeys((prev) => prev.filter((id) => !doneSet.has(id)));
+      }
+
+      const actionLabel: Record<typeof action, string> = {
+        takeover: '已转为人工处理',
+        return_to_ai: '已交回智能体继续处理',
+        reopen: '已重开',
+        close: '已关闭',
+        mark_resolved: '已标记为已解决',
+      };
+
+      if (errors.length === 0) {
+        message.success(
+          targets.length === 1
+            ? `${targets[0].number} ${actionLabel[action]}`
+            : `已处理 ${succeededIds.length} 个工单（${actionLabel[action]}）`,
+        );
+      } else if (succeededIds.length > 0) {
+        message.warning(`成功 ${succeededIds.length} 个，失败 ${errors.length} 个：${errors[0]}`);
+      } else {
+        message.error(errors[0]);
+      }
+      return errors.length === 0;
+    } finally {
+      setActionPending(false);
+    }
+  };
+
+  const openOutcomeModal = (mode: 'close' | 'mark_resolved', targets: Ticket[]) => {
+    const eligible =
+      mode === 'close'
+        ? targets.filter((t) => t.status !== 'closed')
+        : targets.filter((t) => canMarkResolved(t));
+    if (eligible.length === 0) {
+      message.info(mode === 'close' ? '所选工单均已关闭' : '所选工单当前状态不支持标记已解决');
+      return;
+    }
+    outcomeForm.setFieldsValue({
+      resolution: 'resolved',
+      human_conclusion_md: eligible.length === 1 ? (eligible[0].human_conclusion_md ?? '') : '',
+    });
+    setOutcomeModal({ mode, tickets: eligible });
+  };
+
+  const confirmBatchAction = (action: 'takeover' | 'return_to_ai' | 'reopen', targets: Ticket[]) => {
+    const eligible =
+      action === 'takeover'
+        ? targets.filter((t) => t.status !== 'closed' && t.handling_mode === 'ai')
+        : action === 'return_to_ai'
+          ? targets.filter((t) => canReturnToAI(t))
+          : targets.filter((t) => t.status === 'closed');
+    if (eligible.length === 0) {
+      const emptyMsg =
+        action === 'takeover'
+          ? '所选工单中没有可转为人工处理的 AI 工单'
+          : action === 'return_to_ai'
+            ? '所选工单中没有可交回智能体的工单'
+            : '所选工单中没有已关闭的工单';
+      message.info(emptyMsg);
+      return;
+    }
+    const reason = action === 'takeover' ? '转为人工处理，停止自动回复' : undefined;
+    if (eligible.length === 1) {
+      void runTicketActions(eligible, action, { reason });
+      return;
+    }
+    const titles: Record<typeof action, string> = {
+      takeover: '批量转为人工处理',
+      return_to_ai: '批量交回智能体处理',
+      reopen: '批量重开工单',
+    };
+    Modal.confirm({
+      title: titles[action],
+      content: `将对 ${eligible.length} 个符合条件的工单执行操作（共选中 ${targets.length} 个），确认继续吗？`,
+      okText: '确认执行',
+      cancelText: '取消',
+      onOk: () => runTicketActions(eligible, action, { reason }),
+    });
+  };
+
+  const handleQuickAction = (tk: Ticket, action: TicketQuickAction) => {
+    if (action === 'close' || action === 'mark_resolved') {
+      openOutcomeModal(action, [tk]);
+      return;
+    }
+    const reason = action === 'takeover' ? '转为人工处理，停止自动回复' : undefined;
+    void runTicketActions([tk], action, { reason });
+  };
+
+  const rowStatusMenuItems = (record: Ticket): MenuProps['items'] => [
+    {
+      key: 'mark_resolved',
+      icon: <CheckCircleOutlined />,
+      label: '标记已解决',
+      disabled: !canMarkResolved(record),
+      onClick: () => openOutcomeModal('mark_resolved', [record]),
+    },
+    {
+      key: 'takeover',
+      icon: <StopOutlined />,
+      label: '转为人工处理',
+      disabled: record.status === 'closed' || record.handling_mode !== 'ai',
+      onClick: () => void runTicketActions([record], 'takeover', { reason: '转为人工处理，停止自动回复' }),
+    },
+    {
+      key: 'return_to_ai',
+      icon: <RobotOutlined />,
+      label: '智能体继续处理',
+      disabled: !canReturnToAI(record),
+      onClick: () => void runTicketActions([record], 'return_to_ai'),
+    },
+    { type: 'divider' },
+    {
+      key: 'close',
+      icon: <CloseCircleOutlined />,
+      label: '关闭工单',
+      disabled: record.status === 'closed',
+      onClick: () => openOutcomeModal('close', [record]),
+    },
+    {
+      key: 'reopen',
+      icon: <RedoOutlined />,
+      label: '重开工单',
+      disabled: record.status !== 'closed',
+      onClick: () => void runTicketActions([record], 'reopen'),
+    },
+  ];
+
+  const batchStatusMenuItems: MenuProps['items'] = [
+    {
+      key: 'mark_resolved',
+      icon: <CheckCircleOutlined />,
+      label: '标记已解决',
+      onClick: () => openOutcomeModal('mark_resolved', visibleSelectedTickets),
+    },
+    {
+      key: 'takeover',
+      icon: <StopOutlined />,
+      label: '转为人工处理',
+      onClick: () => confirmBatchAction('takeover', visibleSelectedTickets),
+    },
+    {
+      key: 'return_to_ai',
+      icon: <RobotOutlined />,
+      label: '智能体继续处理',
+      onClick: () => confirmBatchAction('return_to_ai', visibleSelectedTickets),
+    },
+    {
+      key: 'reopen',
+      icon: <RedoOutlined />,
+      label: '重开工单',
+      onClick: () => confirmBatchAction('reopen', visibleSelectedTickets),
+    },
+  ];
+
+  const ticketTimeColumn = {
+    title: '时间',
+    key: 'time',
+    width: 108,
+    render: (_: unknown, record: Ticket) => {
+      const activeAt = record.last_activity_at || record.updated_at || record.created_at;
+      return (
+        <Tooltip
+          title={
+            <div>
+              <div>创建时间：{formatTicketTime(record.created_at)}</div>
+              <div>最近活跃：{formatTicketTime(activeAt)}</div>
+            </div>
+          }
+        >
+          <Typography.Text type="secondary" style={{ fontSize: 12, fontVariantNumeric: 'tabular-nums' }}>
+            {formatTicketTime(activeAt)}
+          </Typography.Text>
+        </Tooltip>
+      );
+    },
+  };
+
+  const ticketActionColumn = {
+    title: '操作',
+    key: 'actions',
+    width: 108,
+    align: 'right' as const,
+    render: (_: unknown, record: Ticket) => (
+      <div className="niuma-row-actions" onClick={(e) => e.stopPropagation()}>
+        <Tooltip title="进入详情页">
+          <Button
+            type="text"
+            size="small"
+            aria-label="进入详情页"
+            className="niuma-row-action-btn"
+            icon={<ExportOutlined />}
+            onClick={() => navigate(`/tickets/${record.id}`)}
+          />
+        </Tooltip>
+        {record.status !== 'closed' ? (
+          <Tooltip title="关闭工单">
+            <Button
+              type="text"
+              size="small"
+              aria-label="关闭工单"
+              className="niuma-row-action-btn niuma-row-action-btn--close"
+              icon={<CloseCircleOutlined />}
+              onClick={() => openOutcomeModal('close', [record])}
+            />
+          </Tooltip>
+        ) : (
+          <Tooltip title="重开工单">
+            <Button
+              type="text"
+              size="small"
+              aria-label="重开工单"
+              className="niuma-row-action-btn"
+              icon={<RedoOutlined />}
+              onClick={() => void runTicketActions([record], 'reopen')}
+            />
+          </Tooltip>
+        )}
+        <Dropdown menu={{ items: rowStatusMenuItems(record) }} trigger={['click']} placement="bottomRight">
+          <Tooltip title="修改状态">
+            <Button
+              type="text"
+              size="small"
+              aria-label="修改状态"
+              className="niuma-row-action-btn"
+              icon={<MoreOutlined />}
+            />
+          </Tooltip>
+        </Dropdown>
+      </div>
+    ),
+  };
+
+  const needsOutcomeConclusion = outcomeModal
+    ? (outcomeModal.mode === 'close' && outcomeResolution !== 'resolved') ||
+      outcomeModal.tickets.some((tk) => !ticketHasConclusion(tk))
+    : false;
 
   const createTicketMut = useMutation({
     mutationFn: (vals: { title: string; summary?: string; priority: string }) => api.createTicket(projectId, vals),
@@ -324,62 +681,161 @@ export function ProjectDetailPage() {
   return (
     <>
       {pane('tickets', (
-        <Card size="small" className="niuma-table-card niuma-table-card--with-toolbar" styles={{ body: { padding: 0 } }}>
-          <div className="niuma-toolbar">
-            <Space wrap style={{ flex: '1 1 280px' }}>
-              <Input.Search
-                allowClear
-                style={{ width: '100%', maxWidth: 240 }}
-                placeholder="搜索工单编号或标题"
-                value={ticketQuery}
-                onChange={(e) => setTicketQuery(e.target.value)}
+        <div className={previewTicketId ? 'niuma-ticket-split' : undefined}>
+          <div className={previewTicketId ? 'niuma-ticket-split__list' : undefined}>
+            <Card size="small" className="niuma-table-card niuma-table-card--with-toolbar" styles={{ body: { padding: 0 } }}>
+              <div className="niuma-toolbar">
+                <Space wrap style={{ flex: '1 1 280px' }}>
+                  <Input.Search
+                    allowClear
+                    style={{ width: '100%', maxWidth: 240 }}
+                    placeholder="搜索工单编号或标题"
+                    value={ticketQuery}
+                    onChange={(e) => setTicketQuery(e.target.value)}
+                  />
+                  <Select
+                    allowClear
+                    style={{ width: 140 }}
+                    placeholder="筛选状态"
+                    value={ticketStatus || undefined}
+                    onChange={(v) => {
+                      const next = v ?? '';
+                      setTicketStatus(next);
+                      if (next === 'closed') {
+                        setOnlyOpen(false);
+                      }
+                    }}
+                    options={[
+                      { value: 'investigating', label: '排查中' },
+                      { value: 'waiting_info', label: '待补充' },
+                      { value: 'waiting_tech_assist', label: '待技术协助' },
+                      { value: 'confirmed_issue', label: '已确认缺陷' },
+                      { value: 'answered', label: '已答复' },
+                      { value: 'escalated', label: '已转人工' },
+                      { value: 'human_handling', label: '人工处理中' },
+                      { value: 'closed', label: '已关闭' },
+                    ]}
+                  />
+                  <Select
+                    allowClear
+                    showSearch
+                    style={{ width: 140 }}
+                    placeholder="筛选上报人"
+                    value={ticketReporter || undefined}
+                    onChange={(v) => setTicketReporter(v ?? '')}
+                    options={reporterOptions}
+                  />
+                  <Checkbox
+                    checked={onlyOpen}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setOnlyOpen(checked);
+                      if (checked && ticketStatus === 'closed') {
+                        setTicketStatus('');
+                      }
+                    }}
+                  >
+                    只显示打开的工单
+                  </Checkbox>
+                </Space>
+                <Button type="primary" icon={<PlusOutlined />} onClick={() => setNewTicketOpen(true)}>
+                  新建工单
+                </Button>
+              </div>
+              {visibleSelectedTickets.length > 0 && (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: 8,
+                    padding: '8px 16px',
+                    background: '#f8fafc',
+                    borderBottom: '1px solid var(--niuma-border)',
+                  }}
+                >
+                  <Space size={8}>
+                    <Typography.Text style={{ fontSize: 13 }}>
+                      已选 <Typography.Text strong>{visibleSelectedTickets.length}</Typography.Text> 项
+                    </Typography.Text>
+                    <Button type="link" size="small" onClick={() => setSelectedRowKeys([])}>
+                      清空
+                    </Button>
+                  </Space>
+                  <Space size={8} wrap>
+                    <Button
+                      size="small"
+                      loading={actionPending}
+                      onClick={() => openOutcomeModal('close', visibleSelectedTickets)}
+                    >
+                      批量关闭
+                    </Button>
+                    <Dropdown menu={{ items: batchStatusMenuItems }} trigger={['click']} disabled={actionPending}>
+                      <Button size="small" loading={actionPending}>
+                        批量修改状态 <DownOutlined />
+                      </Button>
+                    </Dropdown>
+                  </Space>
+                </div>
+              )}
+              {/* Column widths include the 16px cell padding of .niuma-table-card--with-toolbar. */}
+              <Table<Ticket>
+                size="small"
+                rowKey="id"
+                tableLayout="fixed"
+                loading={ticketsLoading}
+                dataSource={displayedTickets}
+                rowClassName={(record) => (record.id === previewTicketId ? 'niuma-ticket-row--active' : '')}
+                rowSelection={{
+                  selectedRowKeys: visibleSelectedKeys,
+                  onChange: (keys) => setSelectedRowKeys(keys as string[]),
+                }}
+                onRow={(record) => ({
+                  onClick: (e) => {
+                    const target = e.target as HTMLElement;
+                    if (target.closest('.niuma-row-actions, .ant-table-selection-column, button, a, .ant-dropdown-trigger')) return;
+                    setPreviewTicketId(record.id);
+                  },
+                  style: { cursor: 'pointer' },
+                })}
+                columns={
+                  previewTicketId
+                    ? [
+                        { title: '编号', dataIndex: 'number', width: 96, ellipsis: true, render: (v: string) => <Typography.Text strong>{v}</Typography.Text> },
+                        { title: '标题', dataIndex: 'title', ellipsis: true },
+                        { title: '状态', dataIndex: 'status', width: 100, render: (s, item) => <TicketStatusTag status={s} resolution={item.resolution} /> },
+                        ticketTimeColumn,
+                        ticketActionColumn,
+                      ]
+                    : [
+                        { title: '编号', dataIndex: 'number', width: 96, ellipsis: true, render: (v: string) => <Typography.Text strong>{v}</Typography.Text> },
+                        { title: '标题', dataIndex: 'title', ellipsis: true },
+                        { title: '来源', width: 220, ellipsis: true, render: (_, item) => <TicketSourceTag source={item.source} /> },
+                        { title: '状态', dataIndex: 'status', width: 100, render: (s, item) => <TicketStatusTag status={s} resolution={item.resolution} /> },
+                        { title: '模式', dataIndex: 'handling_mode', width: 94, render: (m) => <HandlingModeTag mode={m} /> },
+                        { title: '优先级', dataIndex: 'priority', width: 84, render: (v: string) => <PriorityTag priority={v} /> },
+                        { title: '上报人', dataIndex: 'reporter_name', width: 96, ellipsis: true, render: (v: string) => v || '-' },
+                        ticketTimeColumn,
+                        ticketActionColumn,
+                      ]
+                }
               />
-              <Select
-                allowClear
-                style={{ width: 150 }}
-                placeholder="筛选状态"
-                value={ticketStatus || undefined}
-                onChange={(v) => setTicketStatus(v ?? '')}
-                options={[
-                  { value: 'investigating', label: '排查中' },
-                  { value: 'waiting_info', label: '待补充' },
-                  { value: 'waiting_tech_assist', label: '待技术协助' },
-                  { value: 'confirmed_issue', label: '已确认缺陷' },
-                  { value: 'answered', label: '已答复' },
-                  { value: 'escalated', label: '已转人工' },
-                  { value: 'human_handling', label: '人工处理中' },
-                  { value: 'closed', label: '已关闭' },
-                ]}
-              />
-            </Space>
-            <Button type="primary" icon={<PlusOutlined />} onClick={() => setNewTicketOpen(true)}>
-              新建工单
-            </Button>
+            </Card>
           </div>
-          {/* Column widths include the 16px cell padding of .niuma-table-card--with-toolbar. */}
-          <Table<Ticket>
-            size="small"
-            rowKey="id"
-            tableLayout="fixed"
-            scroll={{ x: 832 }}
-            loading={ticketsLoading}
-            dataSource={ticketsData?.items ?? []}
-            onRow={(record) => ({
-              onClick: () => navigate(`/tickets/${record.id}`),
-              style: { cursor: 'pointer' },
-            })}
-            columns={[
-              { title: '编号', dataIndex: 'number', width: 116, ellipsis: true, render: (v: string) => <Typography.Text strong>{v}</Typography.Text> },
-              { title: '标题', dataIndex: 'title', ellipsis: true },
-              { title: '来源', render: (_, item) => <TicketSourceTag source={item.source} /> },
-              { title: '状态', dataIndex: 'status', width: 126, render: (s, item) => <TicketStatusTag status={s} resolution={item.resolution} /> },
-              { title: '模式', dataIndex: 'handling_mode', width: 108, render: (m) => <HandlingModeTag mode={m} /> },
-              { title: '类型', dataIndex: 'issue_kind', width: 100, render: (k) => <IssueKindTag kind={k} /> },
-              { title: '优先级', dataIndex: 'priority', width: 96, render: (v: string) => <PriorityTag priority={v} /> },
-              { title: '上报人', dataIndex: 'reporter_name', width: 126, ellipsis: true, render: (v: string) => v || '-' },
-            ]}
+          <TicketPreviewDrawer
+            ticketId={previewTicketId}
+            initialTicket={displayedTickets.find((tk) => tk.id === previewTicketId)}
+            open={Boolean(previewTicketId)}
+            onClose={() => setPreviewTicketId(null)}
+            onOpenFullPage={(id) => {
+              setPreviewTicketId(null);
+              navigate(`/tickets/${id}`);
+            }}
+            onQuickAction={handleQuickAction}
+            actionPending={actionPending}
           />
-        </Card>
+        </div>
       ))}
 
       {/* Remounted on each visit so the topology replays its entrance and flow animations. */}
@@ -902,6 +1358,75 @@ export function ProjectDetailPage() {
           </Form.Item>
           <Form.Item name="summary" label="问题描述">
             <CodeEditor minHeight={140} placeholder="补充现象、复现步骤、报错信息等..." />
+          </Form.Item>
+        </Form>
+      </Modal>
+
+      <Modal
+        title={
+          outcomeModal
+            ? outcomeModal.mode === 'close'
+              ? outcomeModal.tickets.length > 1
+                ? `批量关闭工单（${outcomeModal.tickets.length} 个）`
+                : `关闭工单 · ${outcomeModal.tickets[0]?.number ?? ''}`
+              : outcomeModal.tickets.length > 1
+                ? `批量标记已解决（${outcomeModal.tickets.length} 个）`
+                : `标记已解决 · ${outcomeModal.tickets[0]?.number ?? ''}`
+            : ''
+        }
+        open={Boolean(outcomeModal)}
+        okText={outcomeModal?.mode === 'close' ? '保存并关闭' : '确认已解决'}
+        confirmLoading={actionPending}
+        onOk={() => outcomeForm.submit()}
+        onCancel={() => {
+          setOutcomeModal(null);
+          outcomeForm.resetFields();
+        }}
+      >
+        <Form
+          form={outcomeForm}
+          layout="vertical"
+          initialValues={{ resolution: 'resolved' }}
+          onFinish={async (vals) => {
+            if (!outcomeModal) return;
+            const resolution = outcomeModal.mode === 'mark_resolved' ? 'resolved' : vals.resolution || 'resolved';
+            const note = vals.human_conclusion_md?.trim() || undefined;
+            const ok = await runTicketActions(outcomeModal.tickets, outcomeModal.mode, {
+              outcome: { resolution, human_conclusion_md: note },
+            });
+            if (ok) {
+              setOutcomeModal(null);
+              outcomeForm.resetFields();
+            }
+          }}
+        >
+          {outcomeModal?.mode === 'close' && (
+            <Form.Item name="resolution" label="处理结果" rules={[{ required: true }]}>
+              <Select
+                options={[
+                  { value: 'resolved', label: '已解决' },
+                  { value: 'unresolved', label: '未解决关闭' },
+                  { value: 'duplicate', label: '重复工单' },
+                  { value: 'invalid', label: '无效问题' },
+                ]}
+              />
+            </Form.Item>
+          )}
+          <Form.Item
+            name="human_conclusion_md"
+            label="处理结论"
+            rules={
+              needsOutcomeConclusion
+                ? [{ required: true, whitespace: true, message: '请填写处理结论' }]
+                : undefined
+            }
+            extra={
+              needsOutcomeConclusion
+                ? '所选工单中存在尚无结论的工单，或非“已解决”关闭，需填写处理结论。'
+                : '留空则沿用工单已有结论。'
+            }
+          >
+            <Input.TextArea rows={3} placeholder="说明解决方式、原因或备注..." />
           </Form.Item>
         </Form>
       </Modal>
