@@ -21,8 +21,9 @@ import (
 // AgentRuntimeSnapshot is the operator view of channels and agents.
 // Status values are stable codes; the web UI supplies the Chinese labels.
 type AgentRuntimeSnapshot struct {
-	Summary  AgentRuntimeSummary   `json:"summary"`
-	Projects []ProjectAgentRuntime `json:"projects"`
+	Summary            AgentRuntimeSummary   `json:"summary"`
+	TicketPoolIdleDays int                   `json:"ticket_pool_idle_days"`
+	Projects           []ProjectAgentRuntime `json:"projects"`
 }
 
 type AgentRuntimeSummary struct {
@@ -115,12 +116,13 @@ func (s *Server) handleAgentRuntime(w http.ResponseWriter, r *http.Request) {
 		accountsByProject[account.ProjectID] = append(accountsByProject[account.ProjectID], account)
 	}
 
-	snap := buildAgentRuntime(projects, tickets, runs, jobs, usage)
-
 	s.cfgMu.RLock()
 	llmCfg := s.cfg.LLM
 	sched := s.scheduler
+	idleDays := s.cfg.Retention.TicketPoolIdleWindow()
 	s.cfgMu.RUnlock()
+
+	snap := buildAgentRuntime(projects, tickets, runs, jobs, usage, time.Now().UTC(), idleDays)
 
 	authErr := ""
 	if s.dingtalk != nil {
@@ -380,9 +382,10 @@ func orderedProjectForRuntime(projects []*domain.Project, id string) *domain.Pro
 }
 
 // buildAgentRuntime joins the live records into one topology per project.
-// Closed tickets are omitted. IM account nodes are assembled with live connection state.
+// Closed tickets and tickets idle beyond ticketPoolIdleDays are omitted from the agent pool.
+// IM account nodes are assembled with live connection state.
 // usage holds each ticket's ticket-agent totals.
-func buildAgentRuntime(projects []*domain.Project, tickets []*domain.Ticket, runs []*domain.AgentRun, jobs []*domain.KBImportJob, usage []store.TicketLLMUsage) AgentRuntimeSnapshot {
+func buildAgentRuntime(projects []*domain.Project, tickets []*domain.Ticket, runs []*domain.AgentRun, jobs []*domain.KBImportJob, usage []store.TicketLLMUsage, now time.Time, ticketPoolIdleDays int) AgentRuntimeSnapshot {
 	ordered := make([]*domain.Project, 0, len(projects))
 	for _, prj := range projects {
 		if prj != nil {
@@ -436,7 +439,10 @@ func buildAgentRuntime(projects []*domain.Project, tickets []*domain.Ticket, run
 		}
 	}
 
-	snap := AgentRuntimeSnapshot{Projects: []ProjectAgentRuntime{}}
+	snap := AgentRuntimeSnapshot{
+		TicketPoolIdleDays: ticketPoolIdleDays,
+		Projects:           []ProjectAgentRuntime{},
+	}
 	usageByTicket := make(map[string]store.TicketLLMUsage, len(usage))
 	for _, u := range usage {
 		usageByTicket[u.TicketID] = u
@@ -488,7 +494,13 @@ func buildAgentRuntime(projects []*domain.Project, tickets []*domain.Ticket, run
 			Agents:     []RuntimeNode{},
 		}
 
-		openTickets := openByProject[prj.ID]
+		rawOpen := openByProject[prj.ID]
+		openTickets := make([]*domain.Ticket, 0, len(rawOpen))
+		for _, tk := range rawOpen {
+			if ticketInAgentPool(tk, ticketRuns[tk.ID], now, ticketPoolIdleDays) {
+				openTickets = append(openTickets, tk)
+			}
+		}
 		sort.Slice(openTickets, func(i, j int) bool {
 			si := ticketAgentStatus(openTickets[i], ticketRuns[openTickets[i].ID])
 			sj := ticketAgentStatus(openTickets[j], ticketRuns[openTickets[j].ID])
@@ -617,6 +629,44 @@ func buildMemoryReflectNode(prj *domain.Project, runs []*domain.AgentRun) Runtim
 	facts = append(facts, RuntimeFact{Label: "历史反思", Value: fmt.Sprintf("%d 次", countRoleRuns(runs, prj.ID, domain.AgentRoleMemoryReflect))})
 	node.Facts = facts
 	return node
+}
+
+func ticketLastUpdatedAt(tk *domain.Ticket, run *domain.AgentRun) time.Time {
+	var latest time.Time
+	consider := func(t time.Time) {
+		if !t.IsZero() && (latest.IsZero() || t.After(latest)) {
+			latest = t
+		}
+	}
+	if tk != nil {
+		consider(tk.LastActivityAt)
+		consider(tk.UpdatedAt)
+		consider(tk.CreatedAt)
+	}
+	if run != nil {
+		consider(run.StartedAt)
+		if run.EndedAt != nil {
+			consider(*run.EndedAt)
+		}
+	}
+	return latest
+}
+
+func ticketInAgentPool(tk *domain.Ticket, run *domain.AgentRun, now time.Time, idleDays int) bool {
+	if tk == nil || tk.Status == domain.TicketStatusClosed {
+		return false
+	}
+	if run != nil && run.Status == "running" {
+		return true
+	}
+	if idleDays <= 0 || now.IsZero() {
+		return true
+	}
+	lastUpdated := ticketLastUpdatedAt(tk, run)
+	if lastUpdated.IsZero() {
+		return true
+	}
+	return now.Sub(lastUpdated) <= time.Duration(idleDays)*24*time.Hour
 }
 
 func ticketNode(tk *domain.Ticket, run *domain.AgentRun) RuntimeNode {

@@ -1540,7 +1540,11 @@ func (s *Server) handleUpdateSystemConfig(w http.ResponseWriter, r *http.Request
 		s.notifier = newNotifyService(s.cfg.Notify)
 	}
 	if body.Retention != nil {
-		s.cfg.Retention = *body.Retention
+		next := *body.Retention
+		if next.TicketPoolIdleDays <= 0 {
+			next.TicketPoolIdleDays = s.cfg.Retention.TicketPoolIdleWindow()
+		}
+		s.cfg.Retention = next
 	}
 	resp := s.systemConfigBody(embeddingChanged)
 	persistErr := config.SaveRuntimeConfig(s.cfg.Storage.DataDir, s.cfg)
@@ -1587,6 +1591,8 @@ type publicServerConfig struct {
 func (s *Server) systemConfigBody(embeddingChanged bool) map[string]any {
 	ch := s.cfg.Channel
 	ch.DingTalkPollIntervalSec = ch.DwsPollSeconds()
+	ret := s.cfg.Retention
+	ret.TicketPoolIdleDays = ret.TicketPoolIdleWindow()
 	resp := map[string]any{
 		"server": publicServerConfig{
 			PublicBaseURL:        s.cfg.Server.PublicBaseURL,
@@ -1600,7 +1606,7 @@ func (s *Server) systemConfigBody(embeddingChanged bool) map[string]any {
 			config.NotifyConfig
 			HasSMTPPassword bool `json:"has_smtp_password"`
 		}{s.cfg.Notify, s.cfg.Notify.SMTPPassword != ""},
-		"retention":         s.cfg.Retention,
+		"retention":         ret,
 		"embedding_changed": embeddingChanged,
 	}
 	if embeddingChanged {

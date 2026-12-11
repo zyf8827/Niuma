@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -41,7 +42,7 @@ func TestBuildAgentRuntime_Statuses(t *testing.T) {
 		{ID: "active", ProjectID: prj.ID, Filename: "kb.zip", Status: domain.KBImportStatusRunning, RunID: "kb-run", Model: "migrator", CreatedAt: now},
 	}
 
-	snap := buildAgentRuntime([]*domain.Project{prj, other, nil}, tickets, runs, jobs, nil)
+	snap := buildAgentRuntime([]*domain.Project{prj, other, nil}, tickets, runs, jobs, nil, now, config.DefaultTicketPoolIdleDays)
 	if snap.Summary.Projects != 2 || snap.Summary.Running != 2 || snap.Summary.Queued != 1 || snap.Summary.WaitingHuman != 1 || snap.Summary.WaitingInfo != 1 || snap.Summary.Silenced != 1 || snap.Summary.Failed != 1 {
 		t.Fatalf("summary %+v", snap.Summary)
 	}
@@ -84,7 +85,7 @@ func TestBuildAgentRuntime_Statuses(t *testing.T) {
 
 	failedOnly := buildAgentRuntime([]*domain.Project{prj}, nil, nil, []*domain.KBImportJob{
 		{ID: "bad", ProjectID: prj.ID, Filename: "bad.zip", Status: domain.KBImportStatusFailed, Error: "boom", CreatedAt: now},
-	}, nil)
+	}, nil, now, config.DefaultTicketPoolIdleDays)
 	if failedOnly.Projects[0].Agents[0].Status != "failed" || failedOnly.Summary.Failed != 1 {
 		t.Fatalf("failed import: %+v", failedOnly.Projects[0].Agents[0])
 	}
@@ -394,5 +395,211 @@ func TestRuntimeWork_OverlappingMemoryReflection(t *testing.T) {
 	}
 	if node := buildMemoryReflectNode(prj, runs); node.Status != "idle" {
 		t.Fatalf("reflection finished, got %+v", node)
+	}
+}
+
+func TestBuildAgentRuntime_FiltersStaleTickets(t *testing.T) {
+	now := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
+	prj := &domain.Project{ID: "prj_1", Key: "ERP", Name: "ERP", Status: "active"}
+	endedRecent := now.Add(-12 * time.Hour)
+	tickets := []*domain.Ticket{
+		{
+			ID: "closed-plain", ProjectID: prj.ID, Number: "ERP-1", Title: "已关闭",
+			Status: domain.TicketStatusClosed, HandlingMode: domain.HandlingModeAI, LastActivityAt: now,
+		},
+		{
+			ID: "closed-resolved", ProjectID: prj.ID, Number: "ERP-2", Title: "已解决",
+			Status: domain.TicketStatusClosed, Resolution: "resolved", HandlingMode: domain.HandlingModeAI, LastActivityAt: now,
+		},
+		{
+			ID: "stale-answered", ProjectID: prj.ID, Number: "ERP-3", Title: "超过3天未更新已答复",
+			Status: domain.TicketStatusAnswered, HandlingMode: domain.HandlingModeAI, LastActivityAt: now.Add(-(3*24*time.Hour + time.Minute)),
+		},
+		{
+			ID: "stale-investigating", ProjectID: prj.ID, Number: "ERP-4", Title: "超过3天未更新排查中",
+			Status: domain.TicketStatusInvestigating, HandlingMode: domain.HandlingModeAI, LastActivityAt: now.Add(-4 * 24 * time.Hour),
+		},
+		{
+			ID: "stale-waiting-info", ProjectID: prj.ID, Number: "ERP-5", Title: "超过3天未更新待补充",
+			Status: domain.TicketStatusWaitingInfo, HandlingMode: domain.HandlingModeAI, LastActivityAt: now.Add(-5 * 24 * time.Hour),
+		},
+		{
+			ID: "stale-confirmed", ProjectID: prj.ID, Number: "ERP-6", Title: "超过3天未更新已确认缺陷",
+			Status: domain.TicketStatusConfirmedIssue, HandlingMode: domain.HandlingModeAI, LastActivityAt: now.Add(-6 * 24 * time.Hour),
+		},
+		{
+			ID: "boundary-3d", ProjectID: prj.ID, Number: "ERP-7", Title: "刚好3天仍在池中",
+			Status: domain.TicketStatusAnswered, HandlingMode: domain.HandlingModeAI, LastActivityAt: now.Add(-3 * 24 * time.Hour),
+		},
+		{
+			ID: "updated-at-recent", ProjectID: prj.ID, Number: "ERP-8", Title: "仅UpdatedAt较新",
+			Status: domain.TicketStatusWaitingInfo, HandlingMode: domain.HandlingModeAI,
+			LastActivityAt: now.Add(-10 * 24 * time.Hour), UpdatedAt: now.Add(-2 * 24 * time.Hour),
+		},
+		{
+			ID: "run-ended-recent", ProjectID: prj.ID, Number: "ERP-9", Title: "最近刚结束运行",
+			Status: domain.TicketStatusInvestigating, HandlingMode: domain.HandlingModeAI,
+			LastActivityAt: now.Add(-10 * 24 * time.Hour), UpdatedAt: now.Add(-10 * 24 * time.Hour),
+		},
+		{
+			ID: "stale-still-running", ProjectID: prj.ID, Number: "ERP-10", Title: "超期但仍在运行",
+			Status: domain.TicketStatusInvestigating, HandlingMode: domain.HandlingModeAI,
+			LastActivityAt: now.Add(-10 * 24 * time.Hour), UpdatedAt: now.Add(-10 * 24 * time.Hour),
+		},
+	}
+	runs := []*domain.AgentRun{
+		{
+			ID: "run-recent", ProjectID: prj.ID, TicketID: "run-ended-recent", Role: domain.AgentRoleTicket,
+			Status: "completed", StartedAt: now.Add(-13 * time.Hour), EndedAt: &endedRecent,
+		},
+		{
+			ID: "run-live", ProjectID: prj.ID, TicketID: "stale-still-running", Role: domain.AgentRoleTicket,
+			Status: "running", StartedAt: now.Add(-10 * 24 * time.Hour),
+		},
+	}
+
+	snap := buildAgentRuntime([]*domain.Project{prj}, tickets, runs, nil, nil, now, 3)
+	if snap.TicketPoolIdleDays != 3 {
+		t.Fatalf("TicketPoolIdleDays = %d, want 3", snap.TicketPoolIdleDays)
+	}
+	if snap.Summary.Running != 1 || snap.Summary.WaitingInfo != 1 || snap.Summary.Queued != 0 {
+		t.Fatalf("summary should omit stale/closed tickets: %+v", snap.Summary)
+	}
+
+	gotTickets := map[string]bool{}
+	for _, node := range snap.Projects[0].Agents {
+		if node.Kind == "ticket" {
+			gotTickets[node.ID] = true
+		}
+	}
+	for _, wantIn := range []string{"boundary-3d", "updated-at-recent", "run-ended-recent", "stale-still-running"} {
+		if !gotTickets[wantIn] {
+			t.Fatalf("ticket %s should stay in pool, got %+v", wantIn, gotTickets)
+		}
+	}
+	for _, wantOut := range []string{"closed-plain", "closed-resolved", "stale-answered", "stale-investigating", "stale-waiting-info", "stale-confirmed"} {
+		if gotTickets[wantOut] {
+			t.Fatalf("ticket %s should be filtered out, got %+v", wantOut, gotTickets)
+		}
+	}
+}
+
+func TestAgentRuntime_AppliesSystemTicketPoolIdleDays(t *testing.T) {
+	ctx := context.Background()
+	st := store.NewMemoryStore()
+	hash, err := auth.HashPassword("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateUser(ctx, &domain.User{
+		ID: "admin", Username: "admin", PasswordHash: hash, Role: domain.RoleSuperAdmin, Active: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateProject(ctx, &domain.Project{ID: "prj_1", Key: "ERP", Name: "ERP", Status: "active"}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if err := st.CreateTicket(ctx, &domain.Ticket{
+		ID: "t_recent", ProjectID: "prj_1", Number: "ERP-1", Title: "2天前更新",
+		Status: domain.TicketStatusAnswered, HandlingMode: domain.HandlingModeAI,
+		LastActivityAt: now.Add(-48 * time.Hour), CreatedAt: now.Add(-48 * time.Hour), UpdatedAt: now.Add(-48 * time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateTicket(ctx, &domain.Ticket{
+		ID: "t_old", ProjectID: "prj_1", Number: "ERP-2", Title: "5天前更新",
+		Status: domain.TicketStatusAnswered, HandlingMode: domain.HandlingModeAI,
+		LastActivityAt: now.Add(-5 * 24 * time.Hour), CreatedAt: now.Add(-5 * 24 * time.Hour), UpdatedAt: now.Add(-5 * 24 * time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.Default()
+	cfg.Storage.DataDir = t.TempDir()
+	authSvc := auth.NewService(st)
+	_, token, err := authSvc.Login(ctx, "admin", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := NewServer(cfg, st, authSvc, nil, nil, nil, slog.Default())
+	handler := srv.Router()
+
+	getRuntime := func() AgentRuntimeSnapshot {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/agent-runtime", nil)
+		req.AddCookie(&http.Cookie{Name: auth.CookieName, Value: token})
+		resp := httptest.NewRecorder()
+		handler.ServeHTTP(resp, req)
+		if resp.Code != http.StatusOK {
+			t.Fatalf("GET /api/v1/agent-runtime status=%d body=%s", resp.Code, resp.Body.String())
+		}
+		var snap AgentRuntimeSnapshot
+		if err := json.Unmarshal(resp.Body.Bytes(), &snap); err != nil {
+			t.Fatal(err)
+		}
+		return snap
+	}
+
+	ticketIDs := func(snap AgentRuntimeSnapshot) []string {
+		var ids []string
+		for _, n := range snap.Projects[0].Agents {
+			if n.Kind == "ticket" {
+				ids = append(ids, n.ID)
+			}
+		}
+		return ids
+	}
+
+	// Default 3 days: t_recent stays, t_old is filtered.
+	snap := getRuntime()
+	if snap.TicketPoolIdleDays != 3 {
+		t.Fatalf("default TicketPoolIdleDays = %d, want 3", snap.TicketPoolIdleDays)
+	}
+	if ids := ticketIDs(snap); len(ids) != 1 || ids[0] != "t_recent" {
+		t.Fatalf("default pool = %v, want [t_recent]", ids)
+	}
+
+	// Update retention with ticket_pool_idle_days=1; also check unset falls back to previous/default.
+	putReq := httptest.NewRequest(http.MethodPut, "/api/v1/system/config", strings.NewReader(`{"retention":{"agent_events_days":90,"ticket_pool_idle_days":1}}`))
+	putReq.AddCookie(&http.Cookie{Name: auth.CookieName, Value: token})
+	putResp := httptest.NewRecorder()
+	handler.ServeHTTP(putResp, putReq)
+	if putResp.Code != http.StatusOK {
+		t.Fatalf("PUT /api/v1/system/config status=%d body=%s", putResp.Code, putResp.Body.String())
+	}
+
+	snap = getRuntime()
+	if snap.TicketPoolIdleDays != 1 {
+		t.Fatalf("updated TicketPoolIdleDays = %d, want 1", snap.TicketPoolIdleDays)
+	}
+	if ids := ticketIDs(snap); len(ids) != 0 {
+		t.Fatalf("1-day pool = %v, want empty", ids)
+	}
+
+	// Reset restores default 3 days.
+	resetReq := httptest.NewRequest(http.MethodPost, "/api/v1/system/config/reset", nil)
+	resetReq.AddCookie(&http.Cookie{Name: auth.CookieName, Value: token})
+	resetResp := httptest.NewRecorder()
+	handler.ServeHTTP(resetResp, resetReq)
+	if resetResp.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/system/config/reset status=%d body=%s", resetResp.Code, resetResp.Body.String())
+	}
+
+	snap = getRuntime()
+	if snap.TicketPoolIdleDays != 3 {
+		t.Fatalf("reset TicketPoolIdleDays = %d, want 3", snap.TicketPoolIdleDays)
+	}
+	if ids := ticketIDs(snap); len(ids) != 1 || ids[0] != "t_recent" {
+		t.Fatalf("reset pool = %v, want [t_recent]", ids)
+	}
+
+	// Verify persisted config reloads cleanly and keeps ticket_pool_idle_days fallback when omitted.
+	reloaded := config.Default()
+	if err := config.ApplyRuntimeConfig(cfg.Storage.DataDir, reloaded); err != nil {
+		t.Fatalf("ApplyRuntimeConfig: %v", err)
+	}
+	if reloaded.Retention.TicketPoolIdleDays != 3 {
+		t.Fatalf("reloaded TicketPoolIdleDays = %d, want 3", reloaded.Retention.TicketPoolIdleDays)
 	}
 }

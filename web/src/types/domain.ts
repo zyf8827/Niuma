@@ -256,6 +256,7 @@ export interface SystemConfigPayload {
   };
   retention: {
     agent_events_days: number;
+    ticket_pool_idle_days: number;
   };
 }
 
@@ -426,6 +427,7 @@ export interface Ticket {
   resolution?: string;
   repo_snapshots?: RepoSnapshot[];
   tech_assist_prompt?: string;
+  last_activity_at?: string;
   created_at: string;
   updated_at: string;
 }
@@ -574,6 +576,7 @@ export interface AgentRuntimeSnapshot {
     silenced: number;
     failed: number;
   };
+  ticket_pool_idle_days?: number;
   projects: ProjectAgentRuntime[];
 }
 

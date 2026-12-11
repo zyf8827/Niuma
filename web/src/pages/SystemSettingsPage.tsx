@@ -369,6 +369,7 @@ export function SystemSettingsPage() {
       }
       qc.invalidateQueries({ queryKey: ['system-config'] });
       qc.invalidateQueries({ queryKey: ['system-defaults'] });
+      qc.invalidateQueries({ queryKey: ['agent-runtime'] });
     },
     onError: (e: Error) => message.error(e.message),
   });
@@ -398,6 +399,7 @@ export function SystemSettingsPage() {
       message.success('已恢复默认配置');
       qc.invalidateQueries({ queryKey: ['system-config'] });
       qc.invalidateQueries({ queryKey: ['system-defaults'] });
+      qc.invalidateQueries({ queryKey: ['agent-runtime'] });
     },
     onError: (e: Error) => message.error(e.message),
   });
@@ -671,6 +673,15 @@ export function SystemSettingsPage() {
                         extra="超过保留期的运行明细（模型请求、工具调用记录）每天自动清理，运行记录本身保留。"
                       >
                         <InputNumber min={7} max={3650} style={{ width: '100%' }} />
+                      </Form.Item>
+                    </Col>
+                    <Col xs={24} sm={12} md={8}>
+                      <Form.Item
+                        name={['retention', 'ticket_pool_idle_days']}
+                        label="工单池无更新移除天数"
+                        extra="超过设定天数没有更新内容的工单会自动从「工单处理 Agent」池中移除（不关闭工单）；已关闭或已解决的工单也会自动过滤。"
+                      >
+                        <InputNumber min={1} max={365} style={{ width: '100%' }} />
                       </Form.Item>
                     </Col>
                   </Row>

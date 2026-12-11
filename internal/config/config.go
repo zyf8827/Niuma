@@ -142,8 +142,20 @@ type NotifyConfig struct {
 	DefaultTechAssistOnTimeout      string `yaml:"default_tech_assist_on_timeout" json:"default_tech_assist_on_timeout"` // remind_only | escalate
 }
 
+const DefaultTicketPoolIdleDays = 3
+
 type RetentionConfig struct {
-	AgentEventsDays int `yaml:"agent_events_days" json:"agent_events_days"`
+	AgentEventsDays    int `yaml:"agent_events_days" json:"agent_events_days"`
+	TicketPoolIdleDays int `yaml:"ticket_pool_idle_days" json:"ticket_pool_idle_days"`
+}
+
+// TicketPoolIdleWindow returns the configured idle-day threshold for the ticket agent pool,
+// defaulting to DefaultTicketPoolIdleDays when unset or non-positive.
+func (c RetentionConfig) TicketPoolIdleWindow() int {
+	if c.TicketPoolIdleDays <= 0 {
+		return DefaultTicketPoolIdleDays
+	}
+	return c.TicketPoolIdleDays
 }
 
 const EmbeddingRole = "embedding"
@@ -372,7 +384,8 @@ func Default() *Config {
 			DefaultTechAssistOnTimeout:      "remind_only",
 		},
 		Retention: RetentionConfig{
-			AgentEventsDays: 180,
+			AgentEventsDays:    180,
+			TicketPoolIdleDays: DefaultTicketPoolIdleDays,
 		},
 		LLM: LLMConfig{
 			DefaultModelProfile: "strong",

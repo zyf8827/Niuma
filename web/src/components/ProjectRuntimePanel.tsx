@@ -597,6 +597,7 @@ export function ProjectRuntimePanel({ projectId }: { projectId: string }) {
     { label: '异常 / 失败', value: failedCount, color: '#dc2626', pulse: failedCount > 0 },
   ];
 
+  const idleDays = data.ticket_pool_idle_days ?? 3;
   const tickets = project.agents.filter((node) => node.kind === 'ticket');
   const others = project.agents.filter((node) => node.kind !== 'ticket');
   const openTicket = (ticketId: string) => navigate(`/tickets/${ticketId}`);
@@ -661,9 +662,13 @@ export function ProjectRuntimePanel({ projectId }: { projectId: string }) {
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             <AgentGrid
               title="工单处理 Agent"
-              subtitle={tickets.length > 0 ? `${tickets.length} 个未关闭工单（点击卡片进入工单）` : undefined}
+              subtitle={
+                tickets.length > 0
+                  ? `${tickets.length} 个活跃工单 · 自动过滤已关闭/已解决及超过 ${idleDays} 天未更新（点击卡片进入工单）`
+                  : undefined
+              }
               nodes={tickets}
-              empty="当前没有未关闭工单"
+              empty={`当前没有活跃工单（已关闭/已解决及超过 ${idleDays} 天未更新的工单已自动过滤）`}
               nowMs={nowMs}
               onOpen={openTicket}
             />

@@ -124,7 +124,11 @@ func ApplyRuntimeConfig(dataDir string, cfg *Config) error {
 		cfg.Notify = *ov.Notify
 	}
 	if ov.Retention != nil {
-		cfg.Retention = *ov.Retention
+		ret := *ov.Retention
+		if ret.TicketPoolIdleDays <= 0 {
+			ret.TicketPoolIdleDays = cfg.Retention.TicketPoolIdleWindow()
+		}
+		cfg.Retention = ret
 	}
 	// The LDAP section replaces the startup one as a whole. It is applied last so that an
 	// invalid entry leaves the other sections in place and the caller keeps the YAML/env

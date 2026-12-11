@@ -119,7 +119,7 @@ func TestBuildAgentRuntime_TicketUsage(t *testing.T) {
 		{TicketID: "live", Calls: 1, TokensIn: 30, CachedTokensIn: 20, TokensOut: 10},
 		{TicketID: "elsewhere", Calls: 9, TokensIn: 999, TokensOut: 999},
 	}
-	snap := buildAgentRuntime([]*domain.Project{prj}, tickets, runs, nil, usage)
+	snap := buildAgentRuntime([]*domain.Project{prj}, tickets, runs, nil, usage, now, config.DefaultTicketPoolIdleDays)
 	node := snap.Projects[0].Agents[0]
 	if node.ID != "live" || node.Calls != 1 || node.TokensIn != 30 || node.CachedTokensIn != 20 || node.TokensOut != 10 {
 		t.Fatalf("ticket card %+v", node)
