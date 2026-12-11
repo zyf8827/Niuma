@@ -209,3 +209,26 @@ exit 2
 		t.Fatalf("expected credential write error, got %+v", session)
 	}
 }
+
+func TestDwsClient_DisablesAuditLogUnlessConfigured(t *testing.T) {
+	tmp := t.TempDir()
+	script := filepath.Join(tmp, "dws")
+	if err := os.WriteFile(script, []byte(`#!/bin/sh
+printf '%s' "$DWS_AUDIT"
+`), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DWS_AUDIT", "")
+	client := NewDwsClient(tmp)
+	client.Binary = script
+	out, err := client.run(context.Background(), "version")
+	if err != nil || strings.TrimSpace(string(out)) != "off" {
+		t.Fatalf("expected the audit log off by default, got %q err=%v", out, err)
+	}
+
+	t.Setenv("DWS_AUDIT", "1")
+	out, err = client.run(context.Background(), "version")
+	if err != nil || strings.TrimSpace(string(out)) != "1" {
+		t.Fatalf("expected the operator's audit setting to be kept, got %q err=%v", out, err)
+	}
+}

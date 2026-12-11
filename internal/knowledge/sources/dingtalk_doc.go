@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -56,8 +57,13 @@ func (d *DingTalkDocSource) run(ctx context.Context, args ...string) ([]byte, er
 	tctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(tctx, d.binary, args...)
+	cmd.Env = cmd.Environ()
 	if d.cfg.ConfigDir != "" {
-		cmd.Env = append(cmd.Environ(), "DWS_CONFIG_DIR="+d.cfg.ConfigDir)
+		cmd.Env = append(cmd.Env, "DWS_CONFIG_DIR="+d.cfg.ConfigDir)
+	}
+	if strings.TrimSpace(os.Getenv("DWS_AUDIT")) == "" {
+		// Same default as the dws client in channel/dingtalk: the CLI's audit log stays off.
+		cmd.Env = append(cmd.Env, "DWS_AUDIT=off")
 	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

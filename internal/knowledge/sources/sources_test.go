@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -61,5 +63,22 @@ func TestMCPSource_ListAndCall(t *testing.T) {
 	out, err := src.CallTool(context.Background(), "search_logs", json.RawMessage(`{"q":"timeout"}`))
 	if err != nil || !strings.Contains(out, "matched 3 lines") {
 		t.Fatalf("unexpected CallTool output: %q err=%v", out, err)
+	}
+}
+
+func TestDingTalkDocSource_DisablesDwsAuditLogByDefault(t *testing.T) {
+	tmp := t.TempDir()
+	script := filepath.Join(tmp, "dws")
+	if err := os.WriteFile(script, []byte(`#!/bin/sh
+printf '%s' "$DWS_AUDIT"
+`), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DWS_AUDIT", "")
+	source := NewDingTalkDocSource(DingTalkDocConfig{ID: "doc", ConfigDir: filepath.Join(tmp, "dws-cfg")})
+	source.binary = script
+	out, err := source.run(context.Background(), "version")
+	if err != nil || strings.TrimSpace(string(out)) != "off" {
+		t.Fatalf("expected the dws audit log off by default, got %q err=%v", out, err)
 	}
 }

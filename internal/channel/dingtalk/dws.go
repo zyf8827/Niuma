@@ -396,7 +396,7 @@ func dwsRateLimited(raw []byte) bool {
 
 // dwsEnv selects the assistant configuration. The CLI resolves its own credential storage.
 func dwsEnv(configDir string) ([]string, error) {
-	env := os.Environ()
+	env := dwsAuditOff(os.Environ())
 	if configDir == "" {
 		return env, nil
 	}
@@ -408,6 +408,16 @@ func dwsEnv(configDir string) ([]string, error) {
 		return nil, err
 	}
 	return append(env, "DWS_CONFIG_DIR="+dir), nil
+}
+
+// dwsAuditOff turns off the CLI's own audit log unless the operator set DWS_AUDIT in the process
+// environment. Polling makes dws write one record per returned message, close to 90 MB a day for a
+// few groups, and nothing in NiuMa reads the log. dws accepts 0, false and off as disabling values.
+func dwsAuditOff(env []string) []string {
+	if strings.TrimSpace(os.Getenv("DWS_AUDIT")) != "" {
+		return env
+	}
+	return append(env, "DWS_AUDIT=off")
 }
 
 func (c *DwsClient) run(ctx context.Context, args ...string) ([]byte, error) {
