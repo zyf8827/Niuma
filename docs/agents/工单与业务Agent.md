@@ -177,4 +177,5 @@ DWS 拉取的消息先进入同项目、同 Bot、同群的上下文。关联任
 - 进程内 ticker 调度器，每个任务一个 goroutine，panic 与错误只打日志。
 - `autoclose_answered` 每 10 分钟扫描已答复工单。按项目的 `lifecycle.answered_autoclose_days` 判断，默认 3 天。关闭时同事务写入时间线，已确认缺陷保持原状态。
 - `waiting_ticket_timeouts` 每分钟检查等待补充和等待技术协助。等待补充按 `waiting_info_autoclose_hours` 关单。技术协助配置为 `escalate` 时按 `tech_assist_timeout_minutes` 转人工并写入时间线，`remind_only` 发送提醒。
-- `workspace_cleanup` 每小时一次，启动时在仓库同步之后也跑一次，删除已关闭工单的沙箱工作区 `workspaces/<ticket_id>`。关闭包括人工关闭、标记已解决、标记已修复和各类自动关单；库里已不存在的工单目录一并删除。工作区里是工单 Agent 排查时下载或抽取的文件，对外结论和证据摘录在时间线里，工单重开后从空工作区开始。被运行占用或正在删除的工作区会跳过，重开的工单撞上删除时等下一轮再启动。发版复核和知识库迁移的工作区用完后自行删除，不受影响。
+- `workspace_cleanup` 每小时一次，启动时在仓库同步之后也跑一次，删除已关闭工单的沙箱工作区 `workspaces/<ticket_id>`。关闭包括人工关闭、标记已解决、标记已修复和各类自动关单；库里已不存在的工单目录一并删除，超过系统保留期（`retention.agent_events_days`）没有更新的未关闭工单也在清理之列。工作区里是工单 Agent 排查时下载或抽取的文件，对外结论和证据摘录在时间线里，工单重开后从空工作区开始。被运行占用或正在删除的工作区会跳过，重开的工单撞上删除时等下一轮再启动。发版复核和知识库迁移的工作区用完后自行删除，不受影响。
+- `agent_events_cleanup` 和 `attachment_cleanup` 每 24 小时各跑一次，共用系统设置里的「历史数据保留天数」（`retention.agent_events_days`，默认 180 天）。前者删除保留期之前的运行明细（模型请求、工具调用记录），运行记录本身保留。后者删除超过保留期没有更新的工单、以及库里已不存在的工单的附件目录下除图片以外的文件，包括 `.retracted/` 里撤回的材料；`symptom_images/` 的问题图片副本、图片附件和隐藏的记录文件不动。被删的 `tech_assist/` 文件记入该工单附件目录下的 `.expired.json`，附件列表接口继续以 `preview: "expired"` 返回，工单详情页把它们以及协作补充、时间线里的同名附件标为「已过期」，不再提供预览和下载。

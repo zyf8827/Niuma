@@ -194,6 +194,43 @@ func TestTechAssistFiles_DownloadsActiveContent(t *testing.T) {
 	}
 }
 
+func TestTechAssistFiles_ListsDeletedAttachmentsAsExpired(t *testing.T) {
+	handler, token, dataDir := newTechAssistFixture(t)
+	ticketDir := filepath.Join(dataDir, "attachments", "tkt_1")
+	writeAssistFile(t, filepath.Join(ticketDir, "tech_assist"), "gateway.log", "old-log")
+	// gateway.log is stored again under its recorded name, so it is live rather than expired.
+	writeAssistFile(t, ticketDir, expiredAttachmentsFile,
+		`{"file_01ARZ3NDEKTSV4RRFFQ69G5FAV_report.pdf":20480,"gateway.log":7,"../secret.txt":1}`)
+
+	list := techAssistGET(t, handler, token, "/api/v1/tickets/tkt_1/tech-assist/files")
+	if list.Code != http.StatusOK {
+		t.Fatalf("list status %d: %s", list.Code, list.Body)
+	}
+	want := `{"items":[{"name":"gateway.log","size":7,"preview":"text"},` +
+		`{"name":"file_01ARZ3NDEKTSV4RRFFQ69G5FAV_report.pdf","size":20480,"preview":"expired"}]}`
+	if got := strings.TrimSpace(list.Body.String()); got != want {
+		t.Fatalf("list = %s, want %s", got, want)
+	}
+}
+
+func TestTechAssistFiles_ListsExpiredWithoutAttachmentDirectory(t *testing.T) {
+	handler, token, dataDir := newTechAssistFixture(t)
+	writeAssistFile(t, filepath.Join(dataDir, "attachments", "tkt_1"), expiredAttachmentsFile, `{"gateway.log":7}`)
+
+	list := techAssistGET(t, handler, token, "/api/v1/tickets/tkt_1/tech-assist/files")
+	if list.Code != http.StatusOK {
+		t.Fatalf("list status %d: %s", list.Code, list.Body)
+	}
+	if got := strings.TrimSpace(list.Body.String()); got != `{"items":[{"name":"gateway.log","size":7,"preview":"expired"}]}` {
+		t.Fatalf("list = %s", got)
+	}
+	// The record does not bring the file back.
+	file := techAssistGET(t, handler, token, techAssistFilePath("tkt_1", "gateway.log"))
+	if file.Code != http.StatusNotFound {
+		t.Fatalf("expired file status %d: %s", file.Code, file.Body)
+	}
+}
+
 func newTechAssistFixture(t *testing.T) (http.Handler, string, string) {
 	t.Helper()
 	ctx := context.Background()

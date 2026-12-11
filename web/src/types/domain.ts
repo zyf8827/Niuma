@@ -435,7 +435,8 @@ export interface Ticket {
 export interface TechAssistFile {
   name: string;
   size: number;
-  preview: 'text' | 'image' | 'download';
+  // expired: 已过保留期被清理的附件，只保留名称和大小
+  preview: 'text' | 'image' | 'download' | 'expired';
 }
 
 export type IMPlatform = 'dingtalk' | 'feishu' | 'wecom';

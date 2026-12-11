@@ -4,9 +4,11 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"niuma/internal/config"
 	"niuma/internal/domain"
+	"niuma/internal/harness/sandbox"
 	"niuma/internal/store"
 )
 
@@ -71,6 +73,34 @@ func TestCleanupTicketWorkspaces_KeepsOpenTicketsAndOtherWorkspaces(t *testing.T
 	}
 }
 
+func TestCleanupTicketWorkspaces_RemovesWorkspaceOfExpiredTicket(t *testing.T) {
+	s, st, root := workspaceCleanupServer(t)
+	// 400 days old with the default 180-day window; a ticket without timestamps never expires.
+	tickets := []*domain.Ticket{
+		{ID: "tkt_stale", Number: "TJ-8", Status: domain.TicketStatusEscalated, LastActivityAt: time.Now().UTC().AddDate(0, 0, -400)},
+		{ID: "tkt_active", Number: "TJ-9", Status: domain.TicketStatusEscalated, LastActivityAt: time.Now().UTC()},
+		{ID: "tkt_undated", Number: "TJ-10", Status: domain.TicketStatusInvestigating},
+	}
+	for _, tk := range tickets {
+		if err := st.CreateTicket(t.Context(), tk); err != nil {
+			t.Fatal(err)
+		}
+		seedWorkspace(t, root, tk.ID)
+	}
+
+	if err := s.CleanupTicketWorkspaces(t.Context()); err != nil {
+		t.Fatalf("cleanup failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "tkt_stale")); !os.IsNotExist(err) {
+		t.Fatalf("workspace of the expired ticket is still present: %v", err)
+	}
+	for _, name := range []string{"tkt_active", "tkt_undated"} {
+		if _, err := os.Stat(filepath.Join(root, name)); err != nil {
+			t.Fatalf("workspace %s was removed: %v", name, err)
+		}
+	}
+}
+
 func TestCleanupTicketWorkspaces_SkipsWorkspaceHeldByRun(t *testing.T) {
 	s, st, root := workspaceCleanupServer(t)
 	if err := st.CreateTicket(t.Context(), &domain.Ticket{ID: "tkt_reopened", Number: "TJ-3", Status: domain.TicketStatusClosed}); err != nil {
@@ -104,5 +134,62 @@ func TestCleanupTicketWorkspaces_ToleratesMissingDirectory(t *testing.T) {
 
 	if err := s.CleanupTicketWorkspaces(t.Context()); err != nil {
 		t.Fatalf("cleanup without a workspaces directory failed: %v", err)
+	}
+}
+
+func TestCleanupTicketWorkspaces_FallsBackToSandboxOnPermissionError(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permission bits")
+	}
+	cfg := config.Default()
+	cfg.Storage.DataDir = t.TempDir()
+	root := filepath.Join(cfg.Storage.DataDir, "workspaces")
+	lockedDir := filepath.Join(root, "tkt_locked", "dlog", "desktop-crash")
+	if err := os.MkdirAll(lockedDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(lockedDir, "crash.log"), []byte("boom"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(lockedDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chmod(lockedDir, 0o700)
+	})
+
+	bin := t.TempDir()
+	fakeDocker := `#!/bin/sh
+set -eu
+ws=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = "-v" ]; then
+    shift
+    case "$1" in
+      *:/workspace:rw) ws="${1%:/workspace:rw}" ;;
+    esac
+  fi
+  shift
+done
+[ -n "$ws" ] || exit 2
+chmod -R u+rwX "$ws"
+find "$ws" -mindepth 1 -delete
+`
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(fakeDocker), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	st := store.NewMemoryStore()
+	if err := st.CreateTicket(t.Context(), &domain.Ticket{ID: "tkt_locked", Number: "TJ-4", Status: domain.TicketStatusClosed}); err != nil {
+		t.Fatal(err)
+	}
+	s := NewServer(cfg, st, nil, nil, nil, sandbox.NewManager(cfg.Sandbox), nil)
+
+	if err := s.CleanupTicketWorkspaces(t.Context()); err != nil {
+		t.Fatalf("cleanup with sandbox fallback failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "tkt_locked")); !os.IsNotExist(err) {
+		t.Fatalf("locked workspace is still present: %v", err)
 	}
 }

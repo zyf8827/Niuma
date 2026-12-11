@@ -75,7 +75,7 @@
 | `GET /tickets/{id}/assist-deliveries` | 逐目标技术协助通知回执，隐藏收件人、配置指纹和凭证 |
 | `POST /tickets/{id}/assist-deliveries/{delivery_id}/retry` | 重试本轮协助的指定目标，已受理的目标不可重发 |
 | `POST /tickets/{id}/knowledge-review` | 提交原单复核理由和 expected_input_version，选择重新核验或继续停用 |
-| `GET /tickets/{id}/tech-assist/files` | 已登录即可。列出该工单 `tech_assist/` 下的普通文件，兼容旧文件名与 `file_<唯一ID>_原名`。不含目录、符号链接和其他非普通文件；目录不存在时 `items` 为空 |
+| `GET /tickets/{id}/tech-assist/files` | 已登录即可。列出该工单 `tech_assist/` 下的普通文件，兼容旧文件名与 `file_<唯一ID>_原名`。不含目录、符号链接和其他非普通文件；目录不存在时 `items` 为空。被保留期清理删除的附件仍会列出，`preview` 为 `expired`，只带原文件名和大小，不能再下载 |
 | `GET /tickets/{id}/tech-assist/file?name=` | 已登录即可。按单个文件名读取上述目录中的一个普通文件。txt、text、log、md、markdown、json、yaml、yml、csv、toml、ini、conf、cfg 以 `text/plain` 内联。png、jpg、jpeg、jfif、gif、webp 以内联光栅图返回。HTML、SVG 及其他类型仅以 `application/octet-stream` 附件下载，并设置 `X-Content-Type-Options: nosniff` 与 `Content-Security-Policy: sandbox`，避免活动内容同源内联。拒绝目录外路径、目录和符号链接。详情页文本预览最多读取前 256 KiB |
 | `POST /tickets/{id}/mark-fixed` | `{fixed_version, fix_ref, note_md, notify_reporter}`；`note_md` 会覆盖人工结论 |
 | `POST /tickets/{id}/relay-reply` | 独立 Bot 工单携带 `client_request_id`，返回 202 与 `delivery_id`。平台确认后写入人工代发时间线。 |
@@ -105,7 +105,7 @@
 
 ## 4. 配置接口的语义
 
-- `PUT /system/config` 里 `sandbox / channel / harness / notify / retention` 是**整段替换**；`llm` 是逐字段合并，provider 的 `api_key` 可写但不回显（留空保留原值，响应通过 `has_api_key` 表示是否已配置）。调用方必须回传完整段落。 `channel.dingtalk_poll_interval_sec` 为所有项目共用的 dws 拉取间隔，范围 10–300 秒，默认 30 秒。`server` 只接受 `public_base_url`：空字符串清空，省略该段则保留原值。地址须是 `http` 或 `https` 根地址，不能带账号、路径、参数或锚点，末尾斜杠会被去掉。管理台在「系统设置 → 基础设置」编辑。该地址用于独立 IM 账号回调、机器人消息和结论卡片中的工单链接，以及邮件和群通知里的处理链接。响应另有 `default_public_base_url`：配置为空时链接使用这个本机地址（`http://127.0.0.1` 加监听端口）。正式部署必须填写外部地址。
+- `PUT /system/config` 里 `sandbox / channel / harness / notify / retention` 是**整段替换**；`llm` 是逐字段合并，provider 的 `api_key` 可写但不回显（留空保留原值，响应通过 `has_api_key` 表示是否已配置）。调用方必须回传完整段落。`retention.agent_events_days` 是保留窗口（管理台显示为「历史数据保留天数」，默认 180 天），同时决定运行明细、非图片工单附件的清理和超期未更新工单工作区的删除。 `channel.dingtalk_poll_interval_sec` 为所有项目共用的 dws 拉取间隔，范围 10–300 秒，默认 30 秒。`server` 只接受 `public_base_url`：空字符串清空，省略该段则保留原值。地址须是 `http` 或 `https` 根地址，不能带账号、路径、参数或锚点，末尾斜杠会被去掉。管理台在「系统设置 → 基础设置」编辑。该地址用于独立 IM 账号回调、机器人消息和结论卡片中的工单链接，以及邮件和群通知里的处理链接。响应另有 `default_public_base_url`：配置为空时链接使用这个本机地址（`http://127.0.0.1` 加监听端口）。正式部署必须填写外部地址。
 - 系统设置的「模型配置」顶部管理供应商，每个预设可建立多条连接。列表展示连接名称、供应商预设、标识、端点和凭证状态，编辑弹窗维护端点和凭证。连接通过独立标识供模型档位引用。页面提供供应商和常用模型预设，也接受自定义模型 ID 和 OpenAI 兼容 Base URL。系统「模型配置 → Agent 模型」按 Agent 并排显示主模型和备用模型。场景备用配置由 `llm.role_fallback_profiles` 保存有序的系统档位引用，`llm.default_fallback_profiles` 保存未配置场景或角色时使用的通用备用档位。项目在「Agent 设置」的对应 Agent 标签页通过 `agent_config.models.role_fallback_profiles` 覆盖系统档位，清空后继承系统配置。模型档位编辑器维护该档位的 `fallback`。全局最大尝试次数在「执行与运行」设置。Coding / Token Plan 使用各自的套餐端点和凭证，按供应商的许可场景使用。
 - `api_key`、`session_secret`、SMTP 密码与 LDAP 绑定密码永远不出现在响应里（`json:"-"`），`api_key_env` 可见。超级管理员可写入 `notify.smtp_password` 更新 SMTP 密码，省略时保留，空字符串清除。响应以 `notify.has_smtp_password` 表示配置状态。响应里的 `server` 只有 `public_base_url`。
 - `reset` 把 `server`、`database`、`storage` 之外的段落恢复为 `config.Default()`（默认仅预置对话大模型，其余多模态与向量能力默认留空）。`public_base_url` 属于 `server`，恢复默认时保留。

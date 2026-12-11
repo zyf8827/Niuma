@@ -3,10 +3,12 @@ package api
 import (
 	"errors"
 	"io/fs"
+	"maps"
 	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -20,10 +22,11 @@ var (
 type techAssistFile struct {
 	Name    string `json:"name"`
 	Size    int64  `json:"size"`
-	Preview string `json:"preview"` // text | image | download
+	Preview string `json:"preview"` // text | image | download | expired
 }
 
-// handleListTechAssistFiles lists regular files already stored for one ticket.
+// handleListTechAssistFiles lists regular files already stored for one ticket, plus the
+// attachments the retention cleanup deleted, marked as expired.
 func (s *Server) handleListTechAssistFiles(w http.ResponseWriter, r *http.Request) {
 	ticketID, dataDir, ok := s.techAssistLocation(w, r)
 	if !ok {
@@ -82,30 +85,44 @@ func (s *Server) techAssistLocation(w http.ResponseWriter, r *http.Request) (str
 }
 
 func listTechAssistFiles(dataDir, ticketID string) ([]techAssistFile, error) {
-	root, err := openTechAssistRoot(dataDir, ticketID)
+	ticketDir, err := openTicketAttachmentRoot(dataDir, ticketID)
 	if err != nil {
 		return nil, err
 	}
-	defer root.Close()
-	entries, err := fs.ReadDir(root.FS(), ".")
-	if err != nil {
+	defer ticketDir.Close()
+	items := make([]techAssistFile, 0)
+	present := map[string]bool{}
+	if root, err := openRealDir(ticketDir, "tech_assist"); err == nil {
+		defer root.Close()
+		entries, err := fs.ReadDir(root.FS(), ".")
+		if err != nil {
+			return nil, err
+		}
+		for _, ent := range entries {
+			name := ent.Name()
+			if !validSinglePathName(name) {
+				continue
+			}
+			info, err := ent.Info()
+			if err != nil || !info.Mode().IsRegular() {
+				continue
+			}
+			present[name] = true
+			items = append(items, techAssistFile{
+				Name:    name,
+				Size:    info.Size(),
+				Preview: techAssistPreview(name),
+			})
+		}
+	} else if !os.IsNotExist(err) && !errors.Is(err, errTechAssistNotFile) {
 		return nil, err
 	}
-	items := make([]techAssistFile, 0, len(entries))
-	for _, ent := range entries {
-		name := ent.Name()
-		if !validSinglePathName(name) {
-			continue
+	// Attachments the retention cleanup deleted stay listed, unless the name is in use again.
+	expired := loadExpiredAttachments(ticketDir)
+	for _, name := range slices.Sorted(maps.Keys(expired)) {
+		if validSinglePathName(name) && !present[name] {
+			items = append(items, techAssistFile{Name: name, Size: expired[name], Preview: "expired"})
 		}
-		info, err := ent.Info()
-		if err != nil || !info.Mode().IsRegular() {
-			continue
-		}
-		items = append(items, techAssistFile{
-			Name:    name,
-			Size:    info.Size(),
-			Preview: techAssistPreview(name),
-		})
 	}
 	return items, nil
 }

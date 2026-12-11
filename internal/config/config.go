@@ -145,6 +145,8 @@ type NotifyConfig struct {
 const DefaultTicketPoolIdleDays = 3
 
 type RetentionConfig struct {
+	// AgentEventsDays is the retention window of run detail events, ticket workspaces and
+	// non-image ticket attachments alike.
 	AgentEventsDays    int `yaml:"agent_events_days" json:"agent_events_days"`
 	TicketPoolIdleDays int `yaml:"ticket_pool_idle_days" json:"ticket_pool_idle_days"`
 }

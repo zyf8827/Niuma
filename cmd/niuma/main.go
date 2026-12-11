@@ -100,6 +100,7 @@ func main() {
 	sched.Add("worktree_cleanup", 6*time.Hour, srv.PruneWorktrees)
 	sched.Add("workspace_cleanup", time.Hour, srv.CleanupTicketWorkspaces)
 	sched.Add("agent_events_cleanup", 24*time.Hour, srv.CleanupAgentEvents)
+	sched.Add("attachment_cleanup", 24*time.Hour, srv.CleanupExpiredAttachments)
 	sched.Add("memory_reflect", time.Minute, srv.RunDueMemoryReflections)
 	sched.Add("dingtalk_poll", time.Second, srv.PollDingTalkGroups)
 	sched.Add("dws_correlation", 10*time.Second, srv.CorrelateDwsMessages)

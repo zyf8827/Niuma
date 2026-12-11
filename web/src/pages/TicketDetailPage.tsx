@@ -32,7 +32,7 @@ import {
   message,
 } from 'antd';
 import type { UploadFile } from 'antd/es/upload/interface';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useParams } from 'react-router-dom';
 import { api } from '../api/client';
 import { AgentExecutionRecords } from '../components/AgentExecutionRecords';
@@ -152,6 +152,11 @@ export function TicketDetailPage() {
     queryFn: () => api.listTechAssistFiles(id),
     enabled: !!id,
   });
+  // Attachments the retention cleanup deleted. The list keeps their names, marked as expired.
+  const expiredFiles = useMemo(
+    () => (assistFileList?.items ?? []).filter((file) => file.preview === 'expired').map((file) => file.name),
+    [assistFileList],
+  );
   const textPreviewFile = assistFileList?.items.find((file) => file.name === textPreviewName && file.preview === 'text');
   const textPreview = useQuery({
     queryKey: ['ticket-tech-assist-text', id, textPreviewName],
@@ -441,8 +446,7 @@ export function TicketDetailPage() {
                     items: menuActions.map((action) => ({
                       key: action.key,
                       icon: action.icon,
-                      label: action.label,
-                      href: action.href,
+                      label: action.href ? <a href={action.href}>{action.label}</a> : action.label,
                       danger: action.danger,
                       disabled: action.disabled,
                       onClick: action.href ? undefined : action.onClick,
@@ -642,12 +646,16 @@ export function TicketDetailPage() {
                                     )}
                                     {!!payload?.files?.length && (
                                       <Space wrap>
-                                        {payload.files.map((name, index) => (
-                                          <Button key={`${name}-${index}`} size="small" icon={<DownloadOutlined />}
-                                            href={api.techAssistFileURL(id, name)} download={attachmentDisplayName(name)}>
-                                            {attachmentDisplayName(name)}
-                                          </Button>
-                                        ))}
+                                        {payload.files.map((name, index) =>
+                                          expiredFiles.includes(name) ? (
+                                            <Tag key={`${name}-${index}`}>{attachmentDisplayName(name)}（已过期）</Tag>
+                                          ) : (
+                                            <Button key={`${name}-${index}`} size="small" icon={<DownloadOutlined />}
+                                              href={api.techAssistFileURL(id, name)} download={attachmentDisplayName(name)}>
+                                              {attachmentDisplayName(name)}
+                                            </Button>
+                                          ),
+                                        )}
                                       </Space>
                                     )}
                                   </Space>
@@ -682,6 +690,7 @@ export function TicketDetailPage() {
                                   <Space wrap>
                                     <Typography.Text style={{ wordBreak: 'break-all' }}>{attachmentDisplayName(file.name)}</Typography.Text>
                                     <Typography.Text type="secondary">{formatFileSize(file.size)}</Typography.Text>
+                                    {file.preview === 'expired' && <Tag>已过期</Tag>}
                                     {file.preview === 'text' && (
                                       <Button
                                         size="small"
@@ -701,14 +710,16 @@ export function TicketDetailPage() {
                                         预览
                                       </Button>
                                     )}
-                                    <Button
-                                      size="small"
-                                      icon={<DownloadOutlined />}
-                                      href={api.techAssistFileURL(id, file.name)}
-                                      download={file.name}
-                                    >
-                                      下载
-                                    </Button>
+                                    {file.preview !== 'expired' && (
+                                      <Button
+                                        size="small"
+                                        icon={<DownloadOutlined />}
+                                        href={api.techAssistFileURL(id, file.name)}
+                                        download={file.name}
+                                      >
+                                        下载
+                                      </Button>
+                                    )}
                                   </Space>
                                   {file.name === textPreviewName && file.preview === 'text' && (
                                     textPreview.isFetching ? (
@@ -734,7 +745,7 @@ export function TicketDetailPage() {
                       timelineItems.length === 0 ? (
                         <Typography.Text type="secondary">暂无时间线记录</Typography.Text>
                       ) : (
-                        <TicketTimeline events={timelineItems} projectId={ticket.project_id} />
+                        <TicketTimeline events={timelineItems} projectId={ticket.project_id} expiredFiles={expiredFiles} />
                       ),
                   },
                   ...(!compact

@@ -167,3 +167,49 @@ func TestPrepareWorkspaceSharesLegacyFilesWithSandboxGroup(t *testing.T) {
 		t.Fatalf("existing file lacks group write: %v %v", fileInfo, err)
 	}
 }
+
+func TestBuildWorkspaceCleanupArgs_UsesHardenedIsolatedContainer(t *testing.T) {
+	args, err := BuildWorkspaceCleanupArgs("", "", "/data/workspaces/tkt_1")
+	if err != nil {
+		t.Fatalf("BuildWorkspaceCleanupArgs failed: %v", err)
+	}
+	for _, want := range []string{
+		"run",
+		"--rm",
+		"--network=none",
+		"--read-only",
+		"--user",
+		"10001:10001",
+		"--group-add",
+		"--cpus",
+		"--memory",
+		"--pids-limit",
+		"/data/workspaces/tkt_1:/workspace:rw",
+		"niuma-agent-runtime:3.12",
+	} {
+		if !slices.Contains(args, want) {
+			t.Fatalf("expected arg %q in %v", want, args)
+		}
+	}
+	for _, arg := range args {
+		if strings.Contains(arg, "/readonly") {
+			t.Fatalf("cleanup container must not mount /readonly: %v", args)
+		}
+	}
+}
+
+func TestClearWorkspace_RejectsSymlinkTarget(t *testing.T) {
+	root := t.TempDir()
+	realDir := filepath.Join(root, "real")
+	if err := os.MkdirAll(realDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(realDir, link); err != nil {
+		t.Fatal(err)
+	}
+	m := &Manager{}
+	if err := m.ClearWorkspace(t.Context(), link); err == nil {
+		t.Fatalf("expected symlink workspace to be rejected")
+	}
+}

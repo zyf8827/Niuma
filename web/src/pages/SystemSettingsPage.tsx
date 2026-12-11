@@ -669,8 +669,8 @@ export function SystemSettingsPage() {
                     <Col xs={24} sm={12} md={8}>
                       <Form.Item
                         name={['retention', 'agent_events_days']}
-                        label="执行明细保留天数"
-                        extra="超过保留期的运行明细（模型请求、工具调用记录）每天自动清理，运行记录本身保留。"
+                        label="历史数据保留天数"
+                        extra="超过保留期后每天自动清理：运行明细（模型请求、工具调用记录，运行记录本身保留）、工单的沙箱工作区、工单附件中除图片以外的文件（清理后在页面上标记为已过期）。已关闭工单的沙箱工作区在关闭后即删除。"
                       >
                         <InputNumber min={7} max={3650} style={{ width: '100%' }} />
                       </Form.Item>

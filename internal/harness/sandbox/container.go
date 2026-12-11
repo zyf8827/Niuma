@@ -265,6 +265,59 @@ func (m *Manager) RemoveContainer(ctx context.Context, name string) error {
 	return err
 }
 
+// BuildWorkspaceCleanupArgs returns hardened docker run arguments for clearing files created by
+// the sandbox user inside one workspace directory.
+func BuildWorkspaceCleanupArgs(image, runAs, workspaceDir string) ([]string, error) {
+	if strings.TrimSpace(workspaceDir) == "" {
+		return nil, fmt.Errorf("per-agent WorkspaceDir is required")
+	}
+	if image == "" {
+		image = "niuma-agent-runtime:3.12"
+	}
+	if runAs == "" {
+		runAs = "10001:10001"
+	}
+	return []string{
+		"run", "--rm",
+		"--network=none",
+		"--read-only",
+		"--tmpfs", "/tmp:rw,noexec,nosuid,size=64m",
+		"--user", runAs,
+		"--group-add", strconv.Itoa(SharedGroupID()),
+		"--cpus", "1",
+		"--memory", "256m",
+		"--pids-limit", "64",
+		"-w", ContainerWorkspaceDir,
+		"-v", absMountPath(workspaceDir) + ":" + ContainerWorkspaceDir + ":rw",
+		image,
+		"bash", "-lc", "chmod -R u+rwX,g+rwX /workspace 2>/dev/null || true; find /workspace -mindepth 1 -delete 2>/dev/null || true",
+	}, nil
+}
+
+// ClearWorkspace uses the sandbox user to restore group-write permissions and remove contents
+// inside workspaceDir when the host process cannot delete subdirectories extracted with 0755 or
+// stricter permissions.
+func (m *Manager) ClearWorkspace(ctx context.Context, workspaceDir string) error {
+	info, err := os.Lstat(workspaceDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("workspace is not a directory: %s", workspaceDir)
+	}
+	args, err := BuildWorkspaceCleanupArgs(m.cfg.DefaultImage, m.cfg.RunAs, workspaceDir)
+	if err != nil {
+		return err
+	}
+	cctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	_, err = runCmd(cctx, "docker", args...)
+	return err
+}
+
 // Exec runs a bash command inside the sandbox container with timeout and line/UTF-8 safe truncation.
 func (m *Manager) Exec(ctx context.Context, containerName, hostWorkspaceDir, command string, timeout time.Duration) (string, error) {
 	if timeout <= 0 {

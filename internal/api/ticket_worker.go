@@ -144,7 +144,7 @@ func (s *Server) processTicketAgentEvent(ctx context.Context, runFor time.Durati
 		return s.store.CompleteTicketAgentEvent(ctx, ev.ID, token)
 	}
 	if !s.claimTicketWorkspace(tk.ID) {
-		// The workspace of the closed ticket is still being removed; start on the next pass.
+		// The workspace of the ticket is still being removed; start on the next pass.
 		return s.store.RenewTicketAgentLease(ctx, ev.ID, token, time.Now().UTC().Add(5*time.Second))
 	}
 	defer s.releaseTicketWorkspace(tk.ID)
@@ -636,7 +636,7 @@ func ticketAttachmentInventory(root string) string {
 	for _, dir := range []string{"tech_assist", "."} {
 		entries, _ := os.ReadDir(filepath.Join(root, dir))
 		for _, entry := range entries {
-			if !entry.Type().IsRegular() || !validSinglePathName(entry.Name()) {
+			if !entry.Type().IsRegular() || !validSinglePathName(entry.Name()) || strings.HasPrefix(entry.Name(), ".") {
 				continue
 			}
 			count++

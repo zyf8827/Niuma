@@ -423,7 +423,7 @@ function describeConclusion(p: Payload, actor: string): Description {
   };
 }
 
-function describeEvent(ev: TicketEvent, projectId: string): Description {
+function describeEvent(ev: TicketEvent, projectId: string, expiredFiles: ReadonlySet<string>): Description {
   const p = payloadOf(ev);
   const meta = eventMeta[ev.type] ?? { label: ev.type || '未知事件', color: 'default', dot: 'blue' as const };
   const base = { label: meta.label, color: meta.color, dot: meta.dot, actor: actorLabel(ev, p) };
@@ -573,6 +573,7 @@ function describeEvent(ev: TicketEvent, projectId: string): Description {
                 {files.map((name, index) => (
                   <Tag key={`${name}-${index}`} style={{ marginInlineEnd: 0 }}>
                     {attachmentDisplayName(name)}
+                    {expiredFiles.has(name) && '（已过期）'}
                   </Tag>
                 ))}
               </Space>
@@ -773,9 +774,24 @@ export function TicketHandoffCard({ event }: { event: TicketEvent }) {
   );
 }
 
-export function TicketTimeline({ events, projectId }: { events: TicketEvent[]; projectId: string }) {
+const noExpiredFiles: readonly string[] = [];
+
+export function TicketTimeline({
+  events,
+  projectId,
+  expiredFiles = noExpiredFiles,
+}: {
+  events: TicketEvent[];
+  projectId: string;
+  // Attachments removed by the retention cleanup; the timeline keeps their names, marked as expired.
+  expiredFiles?: readonly string[];
+}) {
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
-  const described = useMemo(() => events.map((ev) => ({ ev, ...describeEvent(ev, projectId) })), [events, projectId]);
+  const expired = useMemo(() => new Set(expiredFiles), [expiredFiles]);
+  const described = useMemo(
+    () => events.map((ev) => ({ ev, ...describeEvent(ev, projectId, expired) })),
+    [events, projectId, expired],
+  );
   const allExpanded = described.length > 0 && described.every((item) => !!expandedIds[item.ev.id]);
 
   const toggle = (id: string) => setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
