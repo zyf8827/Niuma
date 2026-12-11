@@ -85,13 +85,11 @@ export function AccountsPanel() {
     if (!editing) return;
     const body: UpdateUserInput = {
       display_name: values.display_name,
+      role: values.role,
       dingtalk_user_id: values.dingtalk_user_id,
       active: values.active,
     };
-    if (editing.auth_source !== 'ldap') {
-      body.role = values.role;
-      if (values.password) body.password = values.password;
-    }
+    if (editing.auth_source !== 'ldap' && values.password) body.password = values.password;
     updateUser.mutate({ id: editing.id, body });
   }
 
@@ -223,14 +221,8 @@ export function AccountsPanel() {
           <Form.Item name="display_name" label="显示名称" rules={[{ required: true, whitespace: true, message: '请填写显示名称' }]}>
             <Input />
           </Form.Item>
-          <Form.Item
-            name="role"
-            label="角色"
-            extra={ldapAccount ? 'LDAP 账号不能切换角色' : undefined}
-            rules={[{ required: true, message: '请选择角色' }]}
-          >
+          <Form.Item name="role" label="角色" rules={[{ required: true, message: '请选择角色' }]}>
             <Select
-              disabled={ldapAccount}
               options={[
                 { value: 'engineer', label: '普通账号' },
                 { value: 'super_admin', label: '管理员' },

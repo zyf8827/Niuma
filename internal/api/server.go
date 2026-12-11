@@ -254,7 +254,7 @@ func (s *Server) Router() http.Handler {
 
 func requireSuperAdmin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if user := auth.CurrentUser(r.Context()); user.Role != domain.RoleSuperAdmin || user.AuthSource == domain.AuthLDAP {
+		if user := auth.CurrentUser(r.Context()); user.Role != domain.RoleSuperAdmin {
 			writeErr(w, http.StatusForbidden, "此操作仅限超级管理员")
 			return
 		}

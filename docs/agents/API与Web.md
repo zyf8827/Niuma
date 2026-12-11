@@ -14,7 +14,7 @@
 - `POST /auth/login` 支持内部账号（bcrypt）以及启用后的 LDAP 账号。两种登录共享会话机制。会话令牌存 Store（`auth_sessions` 表），TTL 7 天：重启后仍有效。
 - LDAP 先使用服务账号在 Base DN 下搜索单一匹配，再使用用户凭证绑定。默认采用 LDAPS 或 StartTLS 并校验服务端证书。管理员可为 `ldap://` 显式开启明文连接。LDAP 首次登录建普通账号，与同名内部账号分别存储。
 - Cookie 名 `niuma_session`，带 `HttpOnly`、`SameSite=Lax`、`Path=/`。
-- 已登录账号可访问所有项目、处理工单与编辑知识库。管理员可创建项目和内部账号、修改后台与 Project 配置，以及管理角色记忆。历史项目管理员、研发和只读角色均获得普通账号的权限。已有成员数据保留，当前授权不读取成员记录。
+- 已登录账号可访问所有项目、处理工单与编辑知识库。管理员可创建项目和内部账号、修改后台与 Project 配置，以及管理角色记忆。管理员身份只看 `role`：内部账号与 LDAP 账号都能在账号管理里设为管理员或降回普通账号，改动对已登录的会话立即生效。历史项目管理员、研发和只读角色均获得普通账号的权限。已有成员数据保留，当前授权不读取成员记录。
 - handler 里用 `auth.CurrentUser(r.Context())` 取当前用户；事件里的 actor 记为 `human:<用户名>`。
 - 浏览器跨源写操作由 Go 的 `CrossOriginProtection` 拒绝。开发环境使用 Vite 同源代理。
 
@@ -37,7 +37,7 @@
 | `GET/DELETE /projects/{id}/im/accounts/{account_id}/debug` | 仅超管。查询或清空指定机器人近 200 条脱敏回调记录，覆盖钉钉、飞书、企业微信。各账号单独留存，进程重启后清空。GET 的 `dispatcher_model_blocked` 表示当前账号有消息在等待调度模型配置。 |
 | `GET /me` | 当前用户 |
 | `GET /users`、`POST /users` | 超管读取账号列表或创建本地账号，密码须 6 至 72 字节 |
-| `PUT /users/{id}`、`DELETE /users/{id}` | 超管编辑账号（姓名、角色、启停、钉钉 ID、重置密码）或删除账号；禁止自删/停用自己或最后一个管理员 |
+| `PUT /users/{id}`、`DELETE /users/{id}` | 超管编辑账号（姓名、角色、启停、钉钉 ID）或删除账号，重置密码仅限内部账号。不能删除、停用或降级当前登录的账号；不论有几个 LDAP 管理员，都必须保留至少一个启用中的内部管理员 |
 | `GET /projects`、`POST /projects` | 项目列表、创建（key 自动转大写） |
 | `GET /projects/{id}` | 项目详情，附 `resolved_models` |
 | `PATCH /projects/{id}` | 仅超管。用 `{name}` 修改项目显示名称，项目代号与链接保持原样 |

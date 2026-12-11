@@ -84,6 +84,8 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, u)
 }
 
+// countOtherActiveAdmins counts active admins other than excludeID that can log in without
+// LDAP. One of them must always remain so the backend stays reachable when LDAP is unavailable.
 func (s *Server) countOtherActiveAdmins(ctx context.Context, excludeID string) (int, error) {
 	users, err := s.store.ListUsers(ctx)
 	if err != nil {
@@ -128,10 +130,6 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	if body.Role != nil {
 		switch *body.Role {
 		case domain.RoleSuperAdmin:
-			if target.AuthSource == domain.AuthLDAP {
-				writeErr(w, http.StatusBadRequest, "LDAP 账号不能设为管理员")
-				return
-			}
 			nextRole = domain.RoleSuperAdmin
 		case "", domain.RoleProjectAdmin, domain.RoleEngineer, domain.RoleViewer:
 			nextRole = domain.RoleEngineer
@@ -162,7 +160,7 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if others == 0 {
-			writeErr(w, http.StatusBadRequest, "系统至少需要保留一个启用中的管理员账号")
+			writeErr(w, http.StatusBadRequest, "系统至少需要保留一个启用中的内部管理员账号")
 			return
 		}
 	}
@@ -228,7 +226,7 @@ func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if others == 0 {
-			writeErr(w, http.StatusBadRequest, "不能删除最后一个启用中的管理员账号")
+			writeErr(w, http.StatusBadRequest, "不能删除最后一个启用中的内部管理员账号")
 			return
 		}
 	}
