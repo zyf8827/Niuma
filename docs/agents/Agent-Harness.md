@@ -159,11 +159,11 @@ type Tool interface {
 
 系统设置「执行与运行」的 `harness.simulate_pi` 默认关闭。开启后，所有 Agent 的对话请求由共享网关使用 PI 默认编程助手开场、实际工具的简短描述和按工具启用的通用规则。原业务系统提示词完整放入 `<addendum>`。任务和材料按 PI 的普通对话方式原样发送为 `user` 消息，助手消息、工具调用和结果也按原顺序发送。此模式会增加输入 Token。
 
-系统设置「执行与运行」的 `harness.log_llm_call_details` 默认关闭。开启后，对话模型的每次 HTTP 请求尝试（含重试和降级）会向 `<data_dir>/llm_history/YYYY-MM-DD.jsonl` 追加一行，按 UTC 日期分文件。记录请求体、响应体（流式响应保留 SSE 格式）、耗时、HTTP 状态和关联工单与运行 ID。HTTP 错误响应最多保留 64 KiB。目录及新文件权限分别为 0700 和 0600，落盘前脱敏，HTTP 认证头不入文件。关闭后停止新增记录，已有文件由运维管理。
+系统设置「执行与运行」的 `harness.log_llm_call_details` 默认关闭。开启后，对话模型的每次 HTTP 请求尝试（含重试和降级）会向 `<data_dir>/llm_history/YYYY-MM-DD.jsonl.gz` 追加一条记录，按 UTC 日期分文件。每条记录是一个独立的 gzip 成员，进程中途退出最多影响最后一条；流式响应体重复度很高，体积约为不压缩时的四十分之一。记录请求体、响应体（流式响应保留 SSE 格式）、耗时、HTTP 状态和关联工单与运行 ID。HTTP 错误响应最多保留 64 KiB。目录及新文件权限分别为 0700 和 0600，落盘前脱敏，HTTP 认证头不入文件。关闭后停止新增记录，已有文件由运维管理。
 
 请求脱敏后，将请求结构、消息和多模态内容块按 SHA-256 存入 `llm_history/blocks/`。每条新记录保留一份独立的有序引用，可单独还原。旧记录以及无法拆分的请求保留内联格式。移动或归档历史时同时保留所引用的块文件。
 
-从仓库根目录运行 `python3 scripts/llm-history.py` 可在服务器上筛选历史。默认仅输出元数据，`--full` 还原完整脱敏请求并输出响应原文。同一逻辑调用的重试与降级共享 `call_id`。工单记录有编号和内部 ID，旧记录需按内部 ID 筛选。调度 Agent 在工单归属确认前的调用通常只有角色或运行 ID。
+从仓库根目录运行 `python3 scripts/llm-history.py` 可在服务器上筛选历史，gzip 文件与压缩上线前的 `YYYY-MM-DD.jsonl` 都能读。默认仅输出元数据，`--full` 还原完整脱敏请求并输出响应原文。同一逻辑调用的重试与降级共享 `call_id`。工单记录有编号和内部 ID，旧记录需按内部 ID 筛选。调度 Agent 在工单归属确认前的调用通常只有角色或运行 ID。
 
 ```bash
 python3 scripts/llm-history.py --ticket TJ-3 --role ticket

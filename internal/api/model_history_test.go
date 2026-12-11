@@ -1,6 +1,7 @@
 package api
 
 import (
+	"compress/gzip"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -49,8 +50,17 @@ func TestModelCallHistory_OptInRecordsStreamingBodyWithoutCredentials(t *testing
 	if _, err := gateway.Chat(ctx, request); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(dir, time.Now().UTC().Format("2006-01-02")+".jsonl")
-	raw, err := os.ReadFile(path)
+	path := filepath.Join(dir, time.Now().UTC().Format("2006-01-02")+".jsonl.gz")
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	reader, err := gzip.NewReader(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := io.ReadAll(reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,5 +108,30 @@ func TestModelCallHistory_ReusesPrefixAndMediaAcrossRequests(t *testing.T) {
 	files, err := os.ReadDir(filepath.Join(dir, "blocks"))
 	if err != nil || len(files) != 6 {
 		t.Fatalf("expected six unique blocks, got %d, %v", len(files), err)
+	}
+}
+
+func TestLLMHistory_AppendsEachRecordAsItsOwnGzipMember(t *testing.T) {
+	dir := t.TempDir()
+	first := []byte(`{"call_id":"lchat_1"}`)
+	second := []byte(`{"call_id":"lchat_2"}`)
+	if err := appendLLMHistory(dir, "2026-12-10.jsonl.gz", first); err != nil {
+		t.Fatal(err)
+	}
+	if err := appendLLMHistory(dir, "2026-12-10.jsonl.gz", second); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Open(filepath.Join(dir, "2026-12-10.jsonl.gz"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	reader, err := gzip.NewReader(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := io.ReadAll(reader)
+	if err != nil || string(raw) != string(first)+"\n"+string(second)+"\n" {
+		t.Fatalf("unexpected history content: %q, %v", raw, err)
 	}
 }

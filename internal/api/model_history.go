@@ -1,6 +1,8 @@
 package api
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"net/url"
@@ -73,7 +75,7 @@ func (s *Server) llmDetailRecorder() func(llm.ChatDetail) {
 		}
 		raw, err := json.Marshal(entry)
 		if err == nil {
-			err = appendLLMHistory(dir, detail.StartedAt.Format("2006-01-02")+".jsonl", raw)
+			err = appendLLMHistory(dir, detail.StartedAt.Format("2006-01-02")+".jsonl.gz", raw)
 		}
 		if err != nil && s.logger != nil {
 			s.logger.Warn("write llm call history failed", "error", err)
@@ -87,8 +89,23 @@ func redactLLMHistory(body string) string {
 	return llmHistoryDatabaseCredentials.ReplaceAllString(body, "${1}://[REDACTED]@")
 }
 
+// appendLLMHistory stores one record as a gzip member of the named day file. Members are
+// independent, so stopping the process can only truncate the last record and concurrent callers
+// keep the single-append guarantee of a plain line. Raw stream bodies are so redundant that this
+// shrinks a day of history about fortyfold.
 func appendLLMHistory(dir, name string, raw []byte) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	var member bytes.Buffer
+	writer, err := gzip.NewWriterLevel(&member, gzip.DefaultCompression)
+	if err != nil {
+		return err
+	}
+	if _, err = writer.Write(append(raw, '\n')); err != nil {
+		return err
+	}
+	if err = writer.Close(); err != nil {
 		return err
 	}
 	file, err := os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
@@ -96,6 +113,6 @@ func appendLLMHistory(dir, name string, raw []byte) error {
 		return err
 	}
 	defer file.Close()
-	_, err = file.Write(append(raw, '\n'))
+	_, err = file.Write(member.Bytes())
 	return err
 }

@@ -2,6 +2,7 @@
 """Filter the server's private model call history and emit matching JSONL."""
 
 import argparse
+import gzip
 import hashlib
 import json
 import re
@@ -43,10 +44,14 @@ def main():
     if not any((args.ticket, args.role, args.run, args.call)):
         parser.error("specify at least one of --ticket, --role, --run or --call")
     matched = False
-    for path in sorted(args.dir.glob("????-??-??.jsonl")):
-        if (args.since and path.stem < args.since) or (args.until and path.stem > args.until):
+    # Each record is one gzip member; files written before that are plain JSONL and stay readable.
+    paths = sorted(args.dir.glob("????-??-??.jsonl")) + sorted(args.dir.glob("????-??-??.jsonl.gz"))
+    for path in paths:
+        date = path.name[:10]
+        if (args.since and date < args.since) or (args.until and date > args.until):
             continue
-        with path.open(encoding="utf-8") as history:
+        opener = gzip.open if path.name.endswith(".gz") else open
+        with opener(path, "rt", encoding="utf-8") as history:
             for number, line in enumerate(history, 1):
                 try:
                     record = json.loads(line)
