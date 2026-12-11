@@ -129,7 +129,7 @@ docker compose -f deploy/docker-compose.yml up -d postgres
 # 1. 首次安装前端依赖
 cd web && pnpm install && cd ..
 
-# 2. 一条命令同时启动后端（:18487）与前端（:18488，代理 /api），保存代码自动热加载
+# 2. 一条命令同时启动后端（:28487）与前端（:28488，代理 /api），保存代码自动热加载
 make dev
 
 # 或分开在两个终端启动：make dev-backend（后端热加载）、make dev-web（Vite HMR）

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 开发环境后端：监视 Go 源码变化，自动重新构建并重启服务。
-# 用法：scripts/dev-backend.sh [透传给 niuma 的参数]，默认等价 `go run ./cmd/niuma server`。
+# 用法：scripts/dev-backend.sh [透传给 niuma 的参数]，默认监听 :28487（可用 NIUMA_ADDR 覆盖），其余等价 `go run ./cmd/niuma server`。
 # 先构建、构建成功才重启旧进程；构建失败时旧服务继续运行，等下一次保存再重试。
 set -u
 cd "$(dirname "$0")/.."
@@ -11,6 +11,9 @@ if [ -f .env ]; then
   . ./.env
   set +a
 fi
+
+# 开发前端（Vite，28488）把 /api 代理到这里；18487/18488 留给可能部署在同一台机器上的生产环境。
+export NIUMA_ADDR="${NIUMA_ADDR:-:28487}"
 
 if [ -z "${NIUMA_DATABASE_URL:-}" ]; then
   if (exec 3<>/dev/tcp/127.0.0.1/15487) 2>/dev/null; then
