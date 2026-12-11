@@ -6,6 +6,7 @@ import type { CSSProperties, KeyboardEvent, ReactNode } from 'react';
 import { matchPath, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { api } from '../api/client';
 import type { User } from '../types/domain';
+import { COMPACT_LAYOUT_QUERY, useMediaQuery } from '../utils/useMediaQuery';
 import { DEFAULT_PROJECT_SECTION, parseProjectSectionPath, projectSectionPath } from './projectSections';
 import {
   RECENT_PROJECTS_LIMIT,
@@ -32,13 +33,17 @@ const DISMISS_GRACE_MS = 200;
 // projects, the most recently opened first, a search box under the list that narrows it to every
 // project by name or key, and the full list at the end; on touch devices, or for keyboard users,
 // the caret opens the same menu. The label is a link to where it points: the project in view, the
-// list page, or the last project opened.
+// list page, or the last project opened. The compact layout has no label, so there the whole
+// entry opens the menu, and always on click: a desktop browser emulating a phone still reports
+// `(hover: hover)`.
 export function ProjectNav({ user, icon }: { user: User; icon: ReactNode }) {
   const location = useLocation();
   const navigate = useNavigate();
   const { data } = useQuery({ queryKey: ['projects'], queryFn: api.listProjects });
   const [menuOpen, setMenuOpen] = useState(false);
   const projects = data?.items;
+  const compact = useMediaQuery(COMPACT_LAYOUT_QUERY);
+  const menuOnHover = HOVERABLE && !compact;
 
   const projectMatch = matchPath('/projects/:projectId/*', location.pathname);
   const routeProjectId = projectMatch?.params.projectId;
@@ -225,7 +230,7 @@ export function ProjectNav({ user, icon }: { user: User; icon: ReactNode }) {
 
   return (
     <Dropdown
-      trigger={HOVERABLE ? ['hover'] : ['click']}
+      trigger={menuOnHover ? ['hover'] : ['click']}
       placement="bottomLeft"
       open={open}
       onOpenChange={changeOpen}
@@ -246,9 +251,16 @@ export function ProjectNav({ user, icon }: { user: User; icon: ReactNode }) {
           to={target}
           className="niuma-topnav-split-main"
           onClick={(event) => {
+            event.stopPropagation();
+            if (compact) {
+              // Nothing shows where the label leads; the icon opens the menu, which lists the rest.
+              event.preventDefault();
+              if (open) dismiss();
+              else changeOpen(true);
+              return;
+            }
             // With a click trigger (touch), the bubbled click would open the menu again; and
             // navigating dismisses the menu, whether hovering or the caret opened it.
-            event.stopPropagation();
             dismiss();
             if (target === location.pathname) event.preventDefault();
           }}

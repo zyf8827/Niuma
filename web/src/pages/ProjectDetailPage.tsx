@@ -4,7 +4,6 @@ import {
   DownOutlined,
   ExportOutlined,
   MoreOutlined,
-  PlusOutlined,
   RedoOutlined,
   RobotOutlined,
   SaveOutlined,
@@ -16,7 +15,6 @@ import {
   Alert,
   Button,
   Card,
-  Checkbox,
   Col,
   ConfigProvider,
   Dropdown,
@@ -36,18 +34,20 @@ import {
   message,
 } from 'antd';
 import type { MenuProps } from 'antd';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { Link, Navigate, NavLink, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Link, Navigate, NavLink, useNavigate, useNavigationType, useParams, useSearchParams } from 'react-router-dom';
 import { api } from '../api/client';
 import { CHAT_SCENARIOS } from '../modelScenarios';
 import { CodeEditor } from '../components/CodeEditor';
 import { MemoryChangeHistory } from '../components/MemoryChangeHistory';
+import { MobileTicketList } from '../components/MobileTicketList';
 import { ProjectTicketNotifications } from '../components/ProjectTicketNotifications';
 import { ProjectLifecycleSettings } from '../components/ProjectLifecycleSettings';
 import { ProjectReposPanel } from '../components/ProjectReposPanel';
 import { HandlingModeTag, PriorityTag, TicketSourceTag, TicketStatusTag, priorityLevels } from '../components/TicketBadges';
 import { TicketPreviewDrawer, type TicketQuickAction } from '../components/TicketPreviewDrawer';
+import { TicketToolbar } from '../components/TicketToolbar';
 import { ProjectKBPanel } from '../components/kb/ProjectKBPanel';
 import { ProjectIMAccounts } from '../components/ProjectIMAccounts';
 import { ProjectRuntimePanel } from '../components/ProjectRuntimePanel';
@@ -66,6 +66,7 @@ import {
   type ProjectSection,
 } from '../layouts/projectSections';
 import type { AgentRole, ModelKind, ProjectAgentConfig, Ticket } from '../types/domain';
+import { COMPACT_LAYOUT_QUERY, useMediaQuery } from '../utils/useMediaQuery';
 
 const ROLE_LABELS: Record<AgentRole, string> = {
   dispatcher: '调度 Agent',
@@ -75,6 +76,51 @@ const ROLE_LABELS: Record<AgentRole, string> = {
   memory_reflect: '记忆反思',
   kb_migrator: '知识库导入',
 };
+
+// Tickets per page in the phone layout, which has no room for the table's pager controls.
+const MOBILE_TICKET_PAGE_SIZE = 20;
+
+// Where the phone layout left a project's ticket list. It opens every ticket on its own page, and
+// a page that was rerouted comes back too short for the browser to restore its scroll, so the
+// list keeps its filters, page and scroll offset until the next visit.
+interface TicketListView {
+  query: string;
+  status: string;
+  reporter: string;
+  onlyOpen: boolean;
+  page: number;
+  scrollY: number;
+}
+
+const ticketListViewKey = (projectId: string) => `niuma:ticket-list:${projectId}`;
+
+function readTicketListView(projectId: string): TicketListView | null {
+  try {
+    const stored: unknown = JSON.parse(sessionStorage.getItem(ticketListViewKey(projectId)) ?? 'null');
+    if (!stored || typeof stored !== 'object') return null;
+    const { query, status, reporter, onlyOpen, page, scrollY } = stored as Partial<TicketListView>;
+    if (typeof query !== 'string' || typeof status !== 'string' || typeof reporter !== 'string') return null;
+    return {
+      query,
+      status,
+      reporter,
+      onlyOpen: onlyOpen !== false,
+      page: typeof page === 'number' && page >= 1 ? Math.floor(page) : 1,
+      scrollY: typeof scrollY === 'number' && scrollY >= 0 ? scrollY : 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function storeTicketListView(projectId: string, view: TicketListView | null) {
+  try {
+    if (view) sessionStorage.setItem(ticketListViewKey(projectId), JSON.stringify(view));
+    else sessionStorage.removeItem(ticketListViewKey(projectId));
+  } catch {
+    // Without storage the list starts from its defaults on the way back.
+  }
+}
 
 function AgentSectionTitle({ title, hint }: { title: string; hint?: string }) {
   return (
@@ -125,6 +171,7 @@ export function ProjectDetailPage() {
   const { projectId = '', '*': rest = '' } = useParams();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
+  const navigationType = useNavigationType();
   const qc = useQueryClient();
 
   // The URL names the section. A section stays mounted once visited, only hidden,
@@ -157,11 +204,21 @@ export function ProjectDetailPage() {
   const isSuperAdmin = me?.user.role === 'super_admin';
 
   // Project tickets
-  const [ticketQuery, setTicketQuery] = useState('');
-  const [ticketStatus, setTicketStatus] = useState<string>('');
-  const [ticketReporter, setTicketReporter] = useState<string>('');
-  const [onlyOpen, setOnlyOpen] = useState(true);
+  // In the compact layout the tickets are cards, paged here, and open on their own page.
+  const compact = useMediaQuery(COMPACT_LAYOUT_QUERY);
+  // Going back to the cards from a ticket brings the list back as it was left. Arriving any
+  // other way starts it from the defaults.
+  const [leftView] = useState(() => (compact && navigationType === 'POP' ? readTicketListView(projectId) : null));
+  const [ticketQuery, setTicketQuery] = useState(leftView?.query ?? '');
+  const [ticketStatus, setTicketStatus] = useState<string>(leftView?.status ?? '');
+  const [ticketReporter, setTicketReporter] = useState<string>(leftView?.reporter ?? '');
+  const [onlyOpen, setOnlyOpen] = useState(leftView?.onlyOpen ?? true);
   const [previewTicketId, setPreviewTicketId] = useState<string | null>(null);
+  // The page belongs to one project and one set of filters; another list starts at the first page.
+  const ticketListKey = JSON.stringify([projectId, ticketQuery, ticketStatus, ticketReporter, onlyOpen]);
+  const [ticketPageState, setTicketPageState] = useState({ list: ticketListKey, page: leftView?.page ?? 1 });
+  const ticketPage = ticketPageState.list === ticketListKey ? ticketPageState.page : 1;
+  const setTicketPage = (page: number) => setTicketPageState({ list: ticketListKey, page });
   const [selectedRowKeys, setSelectedRowKeys] = useState<string[]>([]);
   const [actionPending, setActionPending] = useState(false);
   const [outcomeModal, setOutcomeModal] = useState<{ mode: 'close' | 'mark_resolved'; tickets: Ticket[] } | null>(null);
@@ -202,6 +259,29 @@ export function ProjectDetailPage() {
       return true;
     });
   }, [ticketsData?.items, onlyOpen, ticketReporter]);
+
+  const ticketPageCount = Math.max(1, Math.ceil(displayedTickets.length / MOBILE_TICKET_PAGE_SIZE));
+  const currentTicketPage = Math.min(ticketPage, ticketPageCount);
+  const showPreview = Boolean(previewTicketId) && !compact;
+
+  // What was left is good for one visit.
+  useEffect(() => {
+    storeTicketListView(projectId, null);
+  }, [projectId]);
+
+  const restoreScrollY = leftView?.scrollY ?? 0;
+  const scrollRestored = useRef(false);
+  // The tickets pane mounts in the render after the page's first, and its cards are what give
+  // the page its height back. A frame after that, so later than the section effect above.
+  const ticketsPaneShown = visited.includes('tickets');
+  useEffect(() => {
+    if (scrollRestored.current || restoreScrollY === 0 || !ticketsData || !ticketsPaneShown) return;
+    const frame = requestAnimationFrame(() => {
+      scrollRestored.current = true;
+      window.scrollTo({ top: restoreScrollY });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [restoreScrollY, ticketsData, ticketsPaneShown]);
 
   const visibleSelectedTickets = useMemo(() => {
     const selectedSet = new Set(selectedRowKeys);
@@ -681,68 +761,29 @@ export function ProjectDetailPage() {
   return (
     <>
       {pane('tickets', (
-        <div className={previewTicketId ? 'niuma-ticket-split' : undefined}>
-          <div className={previewTicketId ? 'niuma-ticket-split__list' : undefined}>
+        <div className={showPreview ? 'niuma-ticket-split' : undefined}>
+          <div className={showPreview ? 'niuma-ticket-split__list' : undefined}>
             <Card size="small" className="niuma-table-card niuma-table-card--with-toolbar" styles={{ body: { padding: 0 } }}>
-              <div className="niuma-toolbar">
-                <Space wrap style={{ flex: '1 1 280px' }}>
-                  <Input.Search
-                    allowClear
-                    style={{ width: '100%', maxWidth: 240 }}
-                    placeholder="搜索工单编号或标题"
-                    value={ticketQuery}
-                    onChange={(e) => setTicketQuery(e.target.value)}
-                  />
-                  <Select
-                    allowClear
-                    style={{ width: 140 }}
-                    placeholder="筛选状态"
-                    value={ticketStatus || undefined}
-                    onChange={(v) => {
-                      const next = v ?? '';
-                      setTicketStatus(next);
-                      if (next === 'closed') {
-                        setOnlyOpen(false);
-                      }
-                    }}
-                    options={[
-                      { value: 'investigating', label: '排查中' },
-                      { value: 'waiting_info', label: '待补充' },
-                      { value: 'waiting_tech_assist', label: '待技术协助' },
-                      { value: 'confirmed_issue', label: '已确认缺陷' },
-                      { value: 'answered', label: '已答复' },
-                      { value: 'escalated', label: '已转人工' },
-                      { value: 'human_handling', label: '人工处理中' },
-                      { value: 'closed', label: '已关闭' },
-                    ]}
-                  />
-                  <Select
-                    allowClear
-                    showSearch
-                    style={{ width: 140 }}
-                    placeholder="筛选上报人"
-                    value={ticketReporter || undefined}
-                    onChange={(v) => setTicketReporter(v ?? '')}
-                    options={reporterOptions}
-                  />
-                  <Checkbox
-                    checked={onlyOpen}
-                    onChange={(e) => {
-                      const checked = e.target.checked;
-                      setOnlyOpen(checked);
-                      if (checked && ticketStatus === 'closed') {
-                        setTicketStatus('');
-                      }
-                    }}
-                  >
-                    只显示打开的工单
-                  </Checkbox>
-                </Space>
-                <Button type="primary" icon={<PlusOutlined />} onClick={() => setNewTicketOpen(true)}>
-                  新建工单
-                </Button>
-              </div>
-              {visibleSelectedTickets.length > 0 && (
+              <TicketToolbar
+                compact={compact}
+                query={ticketQuery}
+                onQueryChange={setTicketQuery}
+                status={ticketStatus}
+                onStatusChange={(next) => {
+                  setTicketStatus(next);
+                  if (next === 'closed') setOnlyOpen(false);
+                }}
+                reporter={ticketReporter}
+                onReporterChange={setTicketReporter}
+                reporterOptions={reporterOptions}
+                onlyOpen={onlyOpen}
+                onOnlyOpenChange={(checked) => {
+                  setOnlyOpen(checked);
+                  if (checked && ticketStatus === 'closed') setTicketStatus('');
+                }}
+                onCreate={() => setNewTicketOpen(true)}
+              />
+              {!compact && visibleSelectedTickets.length > 0 && (
                 <div
                   style={{
                     display: 'flex',
@@ -780,53 +821,80 @@ export function ProjectDetailPage() {
                 </div>
               )}
               {/* Column widths include the 16px cell padding of .niuma-table-card--with-toolbar. */}
-              <Table<Ticket>
-                size="small"
-                rowKey="id"
-                tableLayout="fixed"
-                loading={ticketsLoading}
-                dataSource={displayedTickets}
-                rowClassName={(record) => (record.id === previewTicketId ? 'niuma-ticket-row--active' : '')}
-                rowSelection={{
-                  selectedRowKeys: visibleSelectedKeys,
-                  onChange: (keys) => setSelectedRowKeys(keys as string[]),
-                }}
-                onRow={(record) => ({
-                  onClick: (e) => {
-                    const target = e.target as HTMLElement;
-                    if (target.closest('.niuma-row-actions, .ant-table-selection-column, button, a, .ant-dropdown-trigger')) return;
-                    setPreviewTicketId(record.id);
-                  },
-                  style: { cursor: 'pointer' },
-                })}
-                columns={
-                  previewTicketId
-                    ? [
-                        { title: '编号', dataIndex: 'number', width: 96, ellipsis: true, render: (v: string) => <Typography.Text strong>{v}</Typography.Text> },
-                        { title: '标题', dataIndex: 'title', ellipsis: true },
-                        { title: '状态', dataIndex: 'status', width: 100, render: (s, item) => <TicketStatusTag status={s} resolution={item.resolution} /> },
-                        ticketTimeColumn,
-                        ticketActionColumn,
-                      ]
-                    : [
-                        { title: '编号', dataIndex: 'number', width: 96, ellipsis: true, render: (v: string) => <Typography.Text strong>{v}</Typography.Text> },
-                        { title: '标题', dataIndex: 'title', ellipsis: true },
-                        { title: '来源', width: 220, ellipsis: true, render: (_, item) => <TicketSourceTag source={item.source} /> },
-                        { title: '状态', dataIndex: 'status', width: 100, render: (s, item) => <TicketStatusTag status={s} resolution={item.resolution} /> },
-                        { title: '模式', dataIndex: 'handling_mode', width: 94, render: (m) => <HandlingModeTag mode={m} /> },
-                        { title: '优先级', dataIndex: 'priority', width: 84, render: (v: string) => <PriorityTag priority={v} /> },
-                        { title: '上报人', dataIndex: 'reporter_name', width: 96, ellipsis: true, render: (v: string) => v || '-' },
-                        ticketTimeColumn,
-                        ticketActionColumn,
-                      ]
-                }
-              />
+              {compact ? (
+                <MobileTicketList
+                  tickets={displayedTickets}
+                  loading={ticketsLoading}
+                  page={currentTicketPage}
+                  pageSize={MOBILE_TICKET_PAGE_SIZE}
+                  onPageChange={(next) => {
+                    setTicketPage(next);
+                    window.scrollTo({ top: 0 });
+                  }}
+                  onOpen={(tk) => {
+                    storeTicketListView(projectId, {
+                      query: ticketQuery,
+                      status: ticketStatus,
+                      reporter: ticketReporter,
+                      onlyOpen,
+                      page: currentTicketPage,
+                      scrollY: window.scrollY,
+                    });
+                    // A ticket page that is already loaded shows at once and would keep this offset.
+                    window.scrollTo({ top: 0 });
+                    navigate(`/tickets/${tk.id}`);
+                  }}
+                  menuItems={rowStatusMenuItems}
+                />
+              ) : (
+                <Table<Ticket>
+                  size="small"
+                  rowKey="id"
+                  tableLayout="fixed"
+                  loading={ticketsLoading}
+                  dataSource={displayedTickets}
+                  rowClassName={(record) => (record.id === previewTicketId ? 'niuma-ticket-row--active' : '')}
+                  rowSelection={{
+                    selectedRowKeys: visibleSelectedKeys,
+                    onChange: (keys) => setSelectedRowKeys(keys as string[]),
+                  }}
+                  onRow={(record) => ({
+                    onClick: (e) => {
+                      const target = e.target as HTMLElement;
+                      if (target.closest('.niuma-row-actions, .ant-table-selection-column, button, a, .ant-dropdown-trigger')) return;
+                      setPreviewTicketId(record.id);
+                    },
+                    style: { cursor: 'pointer' },
+                  })}
+                  columns={
+                    previewTicketId
+                      ? [
+                          { title: '编号', dataIndex: 'number', width: 96, ellipsis: true, render: (v: string) => <Typography.Text strong>{v}</Typography.Text> },
+                          { title: '标题', dataIndex: 'title', ellipsis: true },
+                          { title: '状态', dataIndex: 'status', width: 100, render: (s, item) => <TicketStatusTag status={s} resolution={item.resolution} /> },
+                          ticketTimeColumn,
+                          ticketActionColumn,
+                        ]
+                      : [
+                          { title: '编号', dataIndex: 'number', width: 96, ellipsis: true, render: (v: string) => <Typography.Text strong>{v}</Typography.Text> },
+                          { title: '标题', dataIndex: 'title', ellipsis: true },
+                          { title: '来源', width: 220, ellipsis: true, render: (_, item) => <TicketSourceTag source={item.source} /> },
+                          { title: '状态', dataIndex: 'status', width: 100, render: (s, item) => <TicketStatusTag status={s} resolution={item.resolution} /> },
+                          { title: '模式', dataIndex: 'handling_mode', width: 94, render: (m) => <HandlingModeTag mode={m} /> },
+                          { title: '优先级', dataIndex: 'priority', width: 84, render: (v: string) => <PriorityTag priority={v} /> },
+                          { title: '上报人', dataIndex: 'reporter_name', width: 96, ellipsis: true, render: (v: string) => v || '-' },
+                          ticketTimeColumn,
+                          ticketActionColumn,
+                        ]
+                  }
+                />
+              )}
             </Card>
           </div>
           <TicketPreviewDrawer
             ticketId={previewTicketId}
             initialTicket={displayedTickets.find((tk) => tk.id === previewTicketId)}
-            open={Boolean(previewTicketId)}
+            open={showPreview}
             onClose={() => setPreviewTicketId(null)}
             onOpenFullPage={(id) => {
               setPreviewTicketId(null);

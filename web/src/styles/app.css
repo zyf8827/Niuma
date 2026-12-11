@@ -462,6 +462,24 @@ html {
   font-size: 13.5px;
 }
 
+.niuma-scope-crumb {
+  flex: 1 1 0;
+  align-self: center;
+  min-width: 0;
+  margin-inline-start: 8px;
+  overflow: hidden;
+  color: var(--niuma-muted);
+  font-size: 13.5px;
+  text-decoration: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.niuma-scope-crumb:hover {
+  color: var(--niuma-text);
+  text-decoration: underline;
+}
+
 .niuma-scope-option {
   display: flex;
   align-items: center;
@@ -1250,7 +1268,9 @@ html {
   white-space: nowrap;
 }
 
-@media (max-width: 767px) {
+/* The compact layout: every width up to 767px, and a phone turned sideways. The query is
+   COMPACT_LAYOUT_QUERY in utils/useMediaQuery.ts; keep the two the same. */
+@media (max-width: 767px), (max-width: 959px) and (max-height: 500px) and (pointer: coarse) {
   .niuma-frame {
     padding-inline: 12px;
   }
@@ -1403,6 +1423,178 @@ html {
 .niuma-row-action-btn--close.ant-btn:hover {
   color: #dc2626 !important;
   background: #fef2f2 !important;
+}
+
+/* Phone layout of a project's tickets, rendered instead of the table in the compact layout. */
+
+.niuma-toolbar--compact {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 10px 12px;
+  padding: 12px 14px;
+}
+
+/* The search takes the first row alone; the "open only" box and the create button the last. On
+   the narrowest phones the button drops to a row of its own, still at the right. */
+.niuma-toolbar__search,
+.niuma-toolbar__end {
+  grid-column: 1 / -1;
+}
+
+.niuma-toolbar__end {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.niuma-toolbar__end .ant-checkbox-wrapper {
+  white-space: nowrap;
+}
+
+.niuma-toolbar__end > .ant-btn {
+  margin-left: auto;
+}
+
+/* A phone turned sideways has the width for the search and the two filters on one row. */
+@media (min-width: 600px) {
+  .niuma-toolbar--compact {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr);
+  }
+
+  .niuma-toolbar__search {
+    grid-column: auto;
+  }
+}
+
+.niuma-mticket-list {
+  background: #fff;
+}
+
+.niuma-mticket {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--niuma-border);
+  cursor: pointer;
+}
+
+.niuma-mticket:last-child {
+  border-bottom: 0;
+}
+
+.niuma-mticket:active {
+  background: var(--niuma-surface-subtle);
+}
+
+.niuma-mticket__top,
+.niuma-mticket__meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+/* The tags take the width they need; on the narrowest phones the time drops to a line of its own. */
+.niuma-mticket__top {
+  flex-wrap: wrap;
+}
+
+.niuma-mticket__top .ant-tag {
+  margin-inline-end: 0;
+}
+
+.niuma-mticket__number {
+  flex: none;
+  color: #4f46e5;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.niuma-mticket__time {
+  flex: none;
+  margin-left: auto;
+  color: var(--niuma-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.niuma-mticket__title {
+  display: -webkit-box;
+  overflow: hidden;
+  font-size: 15px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.niuma-mticket__source {
+  overflow: hidden;
+  color: var(--niuma-muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.niuma-mticket__more.ant-btn {
+  flex: none;
+  min-width: 32px;
+  margin-left: auto;
+  padding-inline: 0;
+  color: var(--niuma-muted);
+}
+
+.niuma-mticket-list__state {
+  padding: 40px 0;
+  text-align: center;
+}
+
+.niuma-mticket-list__state.ant-empty {
+  margin: 0;
+}
+
+.niuma-mticket-list__pager {
+  display: flex;
+  justify-content: center;
+  padding: 12px 0;
+  border-top: 1px solid var(--niuma-border);
+}
+
+/* Phone layout of a ticket page. The header carries what the attribute card held on the wide
+   layout, and its actions take a row of their own under the title. */
+
+.niuma-ticket-facts {
+  display: grid;
+  /* Two columns from 360px up; the narrowest phones get one, instead of cut-off values. */
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 2px 12px;
+  margin-top: 10px;
+  font-size: 12px;
+  line-height: 20px;
+}
+
+.niuma-ticket-fact {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.niuma-ticket-fact__label {
+  margin-right: 6px;
+  color: var(--niuma-muted);
+}
+
+.niuma-ticket-actions {
+  display: flex;
+  flex: 1 0 100%;
+  gap: 10px;
+}
+
+.niuma-ticket-actions > .ant-btn {
+  flex: 1 1 0;
+  min-width: 0;
 }
 
 @media (max-width: 1080px) {

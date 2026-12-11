@@ -133,7 +133,8 @@ web/src/
 ├── types/domain.ts        # 与 Go 结构体一一对应的类型（snake_case）
 ├── App.tsx                # QueryClient、路由表、AuthGate（未登录显示 LoginPage）
 ├── layouts/               # AppLayout（顶栏加作用域栏的外壳）、ProjectScopeBar、TicketScopeBar、projectSections（项目分区的路径映射）、navigation（顶栏入口）、ProjectNav（顶栏的项目菜单）、recentProjects（最近选择的项目）
-├── components/            # PageHead、CommandPalette（⌘K 搜索）、CodeEditor（CodeMirror 6）、AccountsPanel、ProjectReposPanel、ProjectRuntimePanel、ProjectIMAccounts、IMAccountDebug、AgentExecutionRecords、TicketTimeline、kb/ProjectKBPanel、TicketBadges、LDAPSettingsButton
+├── components/            # PageHead、CommandPalette（⌘K 搜索）、CodeEditor（CodeMirror 6）、AccountsPanel、ProjectReposPanel、ProjectRuntimePanel、ProjectIMAccounts、IMAccountDebug、AgentExecutionRecords、TicketTimeline、TicketToolbar（工单列表的搜索与筛选）、MobileTicketList（紧凑布局的工单卡片）、kb/ProjectKBPanel、TicketBadges、LDAPSettingsButton
+├── utils/                 # useMediaQuery（紧凑布局断点）、normalizeText
 └── pages/                 # Dashboard、TicketDetail、Projects、ProjectDetail、SystemSettings、Login
 ```
 
@@ -145,9 +146,12 @@ web/src/
 
 - 超管可在「项目设置 → 项目档案」改名，或在「危险操作」中输入「项目代号/项目名称」确认删除。删除成功后返回全部项目。
 - 页面是具名导出的函数组件（`export function XxxPage`），没有默认导出，也没有状态管理库。
-- 外壳没有侧边栏。`AppLayout` 是一条顶栏（工作台、项目、系统设置，以及搜索、待协助角标和账号菜单），下面按路由挂一条作用域栏：项目内是返回「全部项目」、对象分区和「项目设置」入口，工单页是返回加所属项目的面包屑。当前项目的名称和切换只在顶栏的「项目」入口，作用域栏不再重复。设置分区（`settings/` 下五个，含「工单通知」）在页面内用左侧菜单切换，交互对齐系统设置的左置 Tabs；作用域栏的「项目设置」只负责进入第一个设置页。顶栏、作用域栏和页面内容共用 `.niuma-frame`，左右边缘对齐；两者整体吸顶。待协助角标与工作台共用 `['tickets', 'all']` 查询，随 `/live` 刷新。
-- 顶栏的「项目」是拆分按钮（`ProjectNav`）：悬停展开菜单，点文案进入默认项目；触屏设备（主指针不可悬停）不响应悬停，点文案进入默认项目、点箭头开合菜单。菜单直接列至多 5 个项目，最近打开的在前，其余按项目列表顺序补足，末尾是「全部项目」，点击进入项目列表。列表和「全部项目」之间是搜索框：输入后按项目名称或 key（不分大小写）在全部项目里筛选，不限于最近打开的，结果替换上面的列表。列表是固定高度的窗口，行数取项目数与 5 的较小值，结果再多也只在窗口内滚动，输入框不会随结果数上下移动；结果比窗口少时窗口下方留白。↑↓ 在结果间移动，回车打开指向的结果（未指向时打开第一个），Esc 先清空搜索、再按一次关闭菜单。输入框有焦点时指针移开菜单也不关闭，失焦后仍按悬停处理。打开项目的任意页面就算一次选择，从项目列表或这个菜单进入都算；列表按账号存在 `localStorage` 的 `niuma:recent-projects:<用户 ID>`，最新在前，所以项目列表返回之前和下次登录时就能显示上次的项目。文案就是点击后去的地方：项目内是当前项目，项目列表页和没选过项目时是「全部项目」，其它页面是最近一次打开的项目。项目被删除或改名后随项目列表校正。从项目内切换时保留当前分区。
+- 外壳没有侧边栏。`AppLayout` 是一条顶栏（工作台、项目、系统设置，以及搜索、待协助角标和账号菜单），下面按路由挂一条作用域栏：项目内是返回「全部项目」、对象分区和「项目设置」入口，工单页是返回加所属项目的面包屑（紧凑布局只留所属项目一项，与返回同排）。当前项目的名称和切换只在顶栏的「项目」入口，作用域栏不再重复。设置分区（`settings/` 下五个，含「工单通知」）在页面内用左侧菜单切换，交互对齐系统设置的左置 Tabs；作用域栏的「项目设置」只负责进入第一个设置页。顶栏、作用域栏和页面内容共用 `.niuma-frame`，左右边缘对齐；两者整体吸顶。待协助角标与工作台共用 `['tickets', 'all']` 查询，随 `/live` 刷新。
+- 顶栏的「项目」是拆分按钮（`ProjectNav`）：悬停展开菜单，点文案进入默认项目；触屏设备（主指针不可悬停）不响应悬停，点文案进入默认项目、点箭头开合菜单。菜单直接列至多 5 个项目，最近打开的在前，其余按项目列表顺序补足，末尾是「全部项目」，点击进入项目列表。列表和「全部项目」之间是搜索框：输入后按项目名称或 key（不分大小写）在全部项目里筛选，不限于最近打开的，结果替换上面的列表。列表是固定高度的窗口，行数取项目数与 5 的较小值，结果再多也只在窗口内滚动，输入框不会随结果数上下移动；结果比窗口少时窗口下方留白。↑↓ 在结果间移动，回车打开指向的结果（未指向时打开第一个），Esc 先清空搜索、再按一次关闭菜单。输入框有焦点时指针移开菜单也不关闭，失焦后仍按悬停处理。打开项目的任意页面就算一次选择，从项目列表或这个菜单进入都算；列表按账号存在 `localStorage` 的 `niuma:recent-projects:<用户 ID>`，最新在前，所以项目列表返回之前和下次登录时就能显示上次的项目。文案就是点击后去的地方：项目内是当前项目，项目列表页和没选过项目时是「全部项目」，其它页面是最近一次打开的项目。项目被删除或改名后随项目列表校正。从项目内切换时保留当前分区。紧凑布局（见下一条）只显示图标，没有文案，整个入口点按即开合菜单，并且始终按点击触发：桌面浏览器模拟手机时仍然报告可悬停。
 - `overflow-x` 只能设在 `html` 上。设在 `body` 或 `#root` 上会让它们变成滚动容器，吸顶随之失效。
+- 页面在紧凑布局下按手机版渲染：宽度不超过 767px，或者宽度不超过 959px、高度不超过 500px 且主指针是触摸（`pointer: coarse`），也就是横过来的手机，手机转向不会换来桌面布局。判断统一用 `utils/useMediaQuery.ts` 的 `useMediaQuery(COMPACT_LAYOUT_QUERY)`，`styles/app.css` 的媒体查询与它保持一致。平板和窄的桌面窗口仍用桌面布局。
+  - 项目的工单列表用 `MobileTicketList` 的卡片代替表格：每张卡片是编号、状态、优先级、人工处理标记、最近活动时间、两行以内的标题和来源，状态已是「人工处理中」或「已转人工」时不再加人工处理标记；点卡片进入工单页，不打开侧边预览，也没有勾选和批量操作；卡片右下的菜单只列该状态下可用的操作。每页 20 条，换项目或改筛选回到第一页。`TicketToolbar` 在紧凑布局让搜索独占一行、两个筛选并排，末行是「只显示打开的工单」和「新建工单」，宽度 600px 以上时搜索和两个筛选同排。从卡片进入工单后返回（工单页的「返回」或浏览器的后退），列表回到离开时的筛选、页码和滚动位置：离开时的状态按项目记在 `sessionStorage` 的 `niuma:ticket-list:<项目 ID>`，只用于下一次进入，其它方式进入列表都从默认状态开始。
+  - 工单详情（`TicketDetailPage`）的头部列出编号、状态、处理模式、问题类型、优先级和来源，下面是上报人、创建时间，以及有值时的认领人和解决版本。操作收成一个按钮加「更多操作」菜单：按钮取主操作（智能体继续处理、标记已修复、标记已解决，按此先后），没有主操作时取第一个；其余只剩一项时直接显示为按钮。技术协助投递、执行记录、工单关联、工单属性和模型消耗只在宽屏显示。
 - 项目页是一个组件按路由分区渲染。访问过的分区保持挂载、只隐藏，切换分区时未保存的表单和编辑器内容不会丢；「运行状态」例外，每次进入都重新挂载以重放入场动画。切换分区会回到页面顶部。
 - ⌘K / Ctrl K 打开命令面板（`CommandPalette`），可以跳转页面或项目，也可以按编号、标题搜索工单。顶栏的「搜索」和账号菜单里另有入口。
 - 服务端状态一律走 TanStack Query 的 `useQuery` / `useMutation`，`queryKey` 以资源名开头；全局配置 `retry: false`、`refetchOnWindowFocus: false`。

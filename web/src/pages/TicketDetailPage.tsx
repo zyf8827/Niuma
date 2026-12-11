@@ -1,6 +1,7 @@
 import {
   CheckCircleOutlined,
   DownloadOutlined,
+  DownOutlined,
   RobotOutlined,
   SendOutlined,
   StopOutlined,
@@ -16,6 +17,7 @@ import {
   Collapse,
   Descriptions,
   Divider,
+  Dropdown,
   Form,
   Image,
   Input,
@@ -30,7 +32,7 @@ import {
   message,
 } from 'antd';
 import type { UploadFile } from 'antd/es/upload/interface';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { useParams } from 'react-router-dom';
 import { api } from '../api/client';
 import { AgentExecutionRecords } from '../components/AgentExecutionRecords';
@@ -40,11 +42,25 @@ import { TicketHandoffCard, TicketTimeline, attachmentDisplayName, formatTimelin
 import { HandlingModeTag, IssueKindTag, PriorityTag, TicketSourceTag, TicketStatusTag, priorityLevel } from '../components/TicketBadges';
 import { TicketAssistDeliveryPanel, TicketPhenomenonPanel, TicketRelationsPanel, newRequestId, postExplicitAction, submitExplicitTechAssist, submitSupplement } from '../components/TicketCasePanels';
 import type { AgentEvent } from '../types/domain';
+import { COMPACT_LAYOUT_QUERY, useMediaQuery } from '../utils/useMediaQuery';
 
 function formatFileSize(size: number): string {
   if (size < 1024) return `${size} B`;
   if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
   return `${(size / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function formatShortTime(value?: string): string {
+  if (!value) return '-';
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return '-';
+  return d.toLocaleString('zh-CN', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
 }
 
 const closeOutcomes = [
@@ -53,9 +69,39 @@ const closeOutcomes = [
   { value: 'invalid', label: '无需处理' },
 ];
 
+interface TicketAction {
+  key: string;
+  label: string;
+  icon?: ReactNode;
+  href?: string;
+  danger?: boolean;
+  primary?: boolean;
+  disabled?: boolean;
+  loading?: boolean;
+  onClick?: () => void;
+}
+
+function actionButton(action: TicketAction) {
+  return (
+    <Button
+      key={action.key}
+      type={action.primary ? 'primary' : 'default'}
+      danger={action.danger}
+      icon={action.icon}
+      href={action.href}
+      loading={action.loading}
+      disabled={action.disabled}
+      onClick={action.onClick}
+    >
+      {action.label}
+    </Button>
+  );
+}
+
 export function TicketDetailPage() {
   const { id = '' } = useParams();
   const qc = useQueryClient();
+  const compact = useMediaQuery(COMPACT_LAYOUT_QUERY);
   const [assistText, setAssistText] = useState('');
   const [assistFiles, setAssistFiles] = useState<UploadFile[]>([]);
   const [textPreviewName, setTextPreviewName] = useState('');
@@ -267,6 +313,59 @@ export function TicketDetailPage() {
   const canReturnToAgent = ticket.handling_mode === 'human' && (ticket.status === 'human_handling' || ticket.status === 'escalated');
   const latestHandoff = canReturnToAgent ? [...timelineItems].reverse().find((event) => event.type === 'agent_budget_exhausted') : undefined;
 
+  // What the header offers for this ticket, in the order the wide layout lists the buttons.
+  const headerActions = ([
+    ticket.handling_mode === 'ai' && ticket.status !== 'closed'
+      ? {
+          key: 'takeover',
+          label: '转为人工处理',
+          icon: <StopOutlined />,
+          danger: true,
+          loading: actionMut.isPending,
+          onClick: () => actionMut.mutate({ action: 'takeover', reason: '转为人工处理，停止自动回复' }),
+        }
+      : null,
+    canReturnToAgent
+      ? {
+          key: 'return_to_ai',
+          label: '智能体继续处理',
+          icon: <RobotOutlined />,
+          primary: true,
+          loading: actionMut.isPending,
+          disabled: assistMut.isPending,
+          onClick: () => actionMut.mutate({ action: 'return_to_ai' }),
+        }
+      : null,
+    (ticket.status === 'confirmed_issue' || ticket.status === 'human_handling')
+      ? {
+          key: 'mark_fixed',
+          label: '标记已修复',
+          icon: <CheckCircleOutlined />,
+          primary: !canReturnToAgent,
+          onClick: () => setFixModalOpen(true),
+        }
+      : null,
+    ticket.source_account_id
+      ? {
+          key: 'relay',
+          label: ticket.conversation_type === 'direct' ? '代发回复到单聊' : '代发回复到群聊',
+          icon: <SendOutlined />,
+          onClick: () => setRelayModalOpen(true),
+        }
+      : null,
+    ticket.can_mark_resolved
+      ? { key: 'mark_resolved', label: '标记已解决', icon: <CheckCircleOutlined />, primary: true, onClick: () => showOutcomeDialog('resolve') }
+      : null,
+    ticket.status !== 'closed'
+      ? { key: 'close', label: '关闭工单', onClick: () => showOutcomeDialog('close') }
+      : { key: 'reopen', label: '重开工单', onClick: () => actionMut.mutate({ action: 'reopen' }) },
+    { key: 'export', label: '导出 Zip', icon: <DownloadOutlined />, href: `/api/v1/tickets/${ticket.id}/export` },
+  ] as (TicketAction | null)[]).filter((action): action is TicketAction => action !== null);
+  // The compact header keeps one action as a button and puts the rest in one menu: the primary
+  // one where there is any, else the first, which is the one that changes who handles the ticket.
+  const featuredAction = headerActions[Math.max(headerActions.findIndex((action) => action.primary), 0)];
+  const menuActions = headerActions.filter((action) => action !== featuredAction);
+
   let latestWaitingInfo: { why?: string; questions: string[] } | null = null;
   for (let i = timelineItems.length - 1; i >= 0; i--) {
     const ev = timelineItems[i];
@@ -300,55 +399,65 @@ export function TicketDetailPage() {
               <TicketStatusTag status={ticket.status} resolution={ticket.resolution} />
               <HandlingModeTag mode={ticket.handling_mode} />
               <IssueKindTag kind={ticket.issue_kind} />
+              {compact && <PriorityTag priority={ticket.priority} />}
               {sourceTag}
             </Space>
+            {/* The compact layout drops the attribute card, so who reported the ticket and when
+                moves up here. */}
+            {compact && (
+              <div className="niuma-ticket-facts">
+                <span className="niuma-ticket-fact">
+                  <span className="niuma-ticket-fact__label">上报人</span>
+                  {ticket.reporter_name || '-'}
+                </span>
+                <span className="niuma-ticket-fact">
+                  <span className="niuma-ticket-fact__label">创建时间</span>
+                  {formatShortTime(ticket.created_at)}
+                </span>
+                {!!ticket.assignee_name && (
+                  <span className="niuma-ticket-fact">
+                    <span className="niuma-ticket-fact__label">认领人</span>
+                    {ticket.assignee_name}
+                  </span>
+                )}
+                {!!ticket.fixed_version && (
+                  <span className="niuma-ticket-fact">
+                    <span className="niuma-ticket-fact__label">解决版本</span>
+                    {ticket.fixed_version}
+                  </span>
+                )}
+              </div>
+            )}
           </div>
-          <Space wrap size={[8, 8]} style={{ marginLeft: 'auto', justifyContent: 'flex-end' }}>
-            {ticket.handling_mode === 'ai' && ticket.status !== 'closed' && (
-              <Button
-                danger
-                icon={<StopOutlined />}
-                loading={actionMut.isPending}
-                onClick={() => actionMut.mutate({ action: 'takeover', reason: '转为人工处理，停止自动回复' })}
-              >
-                转为人工处理
-              </Button>
-            )}
-            {canReturnToAgent && (
-              <Button
-                type="primary"
-                icon={<RobotOutlined />}
-                loading={actionMut.isPending}
-                disabled={assistMut.isPending}
-                onClick={() => actionMut.mutate({ action: 'return_to_ai' })}
-              >
-                智能体继续处理
-              </Button>
-            )}
-            {(ticket.status === 'confirmed_issue' || ticket.status === 'human_handling') && (
-              <Button type={canReturnToAgent ? 'default' : 'primary'} icon={<CheckCircleOutlined />} onClick={() => setFixModalOpen(true)}>
-                标记已修复
-              </Button>
-            )}
-            {ticket.source_account_id && (
-              <Button icon={<SendOutlined />} onClick={() => setRelayModalOpen(true)}>
-                {ticket.conversation_type === 'direct' ? '代发回复到单聊' : '代发回复到群聊'}
-              </Button>
-            )}
-            {ticket.can_mark_resolved && (
-              <Button type="primary" icon={<CheckCircleOutlined />} onClick={() => showOutcomeDialog('resolve')}>
-                标记已解决
-              </Button>
-            )}
-            {ticket.status !== 'closed' ? (
-              <Button onClick={() => showOutcomeDialog('close')}>关闭工单</Button>
-            ) : (
-              <Button onClick={() => actionMut.mutate({ action: 'reopen' })}>重开工单</Button>
-            )}
-            <Button icon={<DownloadOutlined />} href={`/api/v1/tickets/${ticket.id}/export`}>
-              导出 Zip
-            </Button>
-          </Space>
+          {compact ? (
+            <div className="niuma-ticket-actions">
+              {actionButton(featuredAction)}
+              {menuActions.length === 1 ? (
+                actionButton(menuActions[0])
+              ) : (
+                <Dropdown
+                  trigger={['click']}
+                  menu={{
+                    items: menuActions.map((action) => ({
+                      key: action.key,
+                      icon: action.icon,
+                      label: action.label,
+                      href: action.href,
+                      danger: action.danger,
+                      disabled: action.disabled,
+                      onClick: action.href ? undefined : action.onClick,
+                    })),
+                  }}
+                >
+                  <Button icon={<DownOutlined />}>更多操作</Button>
+                </Dropdown>
+              )}
+            </div>
+          ) : (
+            <Space wrap size={[8, 8]} style={{ marginLeft: 'auto', justifyContent: 'flex-end' }}>
+              {headerActions.map(actionButton)}
+            </Space>
+          )}
         </div>
       </Card>
 
@@ -444,7 +553,9 @@ export function TicketDetailPage() {
                 )}
               </Card>
             )}
-            <TicketAssistDeliveryPanel ticket={ticket} />
+            {/* The phone layout keeps what moves the ticket on; the delivery log, the relations
+                and the model usage stay on the wide one. */}
+            {!compact && <TicketAssistDeliveryPanel ticket={ticket} />}
 
             <Card>
               <Tabs
@@ -626,83 +737,89 @@ export function TicketDetailPage() {
                         <TicketTimeline events={timelineItems} projectId={ticket.project_id} />
                       ),
                   },
-                  {
-                    key: 'runs',
-                    label: (
-                      <Space size={4}>
-                        <RobotOutlined />
-                        <span>执行记录 ({runItems.length})</span>
-                      </Space>
-                    ),
-                    children: (
-                      <AgentExecutionRecords
-                        runs={runItems}
-                        selectedRunId={activeRunId}
-                        onSelectRun={setSelectedRunId}
-                        events={displayedEvents}
-                        loading={runEventsLoading}
-                      />
-                    ),
-                  },
+                  ...(!compact
+                    ? [
+                        {
+                          key: 'runs',
+                          label: (
+                            <Space size={4}>
+                              <RobotOutlined />
+                              <span>执行记录 ({runItems.length})</span>
+                            </Space>
+                          ),
+                          children: (
+                            <AgentExecutionRecords
+                              runs={runItems}
+                              selectedRunId={activeRunId}
+                              onSelectRun={setSelectedRunId}
+                              events={displayedEvents}
+                              loading={runEventsLoading}
+                            />
+                          ),
+                        },
+                      ]
+                    : []),
                 ]}
               />
             </Card>
           </Space>
         </Col>
 
-        <Col xs={24} xl={8}>
-          <Space direction="vertical" size={16} style={{ width: '100%' }}>
-            <TicketRelationsPanel key={ticket.id} ticket={ticket} />
-            <Card title="工单属性">
-            <Descriptions column={1} size="small">
-              <Descriptions.Item label="来源渠道">{sourceTag}</Descriptions.Item>
-              <Descriptions.Item label="上报人">{ticket.reporter_name || '-'}</Descriptions.Item>
-              {ticket.participants && ticket.participants.length > 0 && (
-                <Descriptions.Item label="相关讨论人">
-                  <Space wrap size={4}>
-                    {ticket.participants.map((p) => (
-                      <Tag key={p.id} style={{ marginInlineEnd: 0 }}>
-                        {p.name || p.id}
+        {!compact && (
+          <Col xs={24} xl={8}>
+            <Space direction="vertical" size={16} style={{ width: '100%' }}>
+              <TicketRelationsPanel key={ticket.id} ticket={ticket} />
+              <Card title="工单属性">
+              <Descriptions column={1} size="small">
+                <Descriptions.Item label="来源渠道">{sourceTag}</Descriptions.Item>
+                <Descriptions.Item label="上报人">{ticket.reporter_name || '-'}</Descriptions.Item>
+                {ticket.participants && ticket.participants.length > 0 && (
+                  <Descriptions.Item label="相关讨论人">
+                    <Space wrap size={4}>
+                      {ticket.participants.map((p) => (
+                        <Tag key={p.id} style={{ marginInlineEnd: 0 }}>
+                          {p.name || p.id}
+                        </Tag>
+                      ))}
+                    </Space>
+                  </Descriptions.Item>
+                )}
+                <Descriptions.Item label="优先级">
+                  <Space size={8}>
+                    <PriorityTag priority={ticket.priority} />
+                    <Typography.Text type="secondary">
+                      {priorityLevel(ticket.priority).name}：{priorityLevel(ticket.priority).rule}
+                    </Typography.Text>
+                  </Space>
+                </Descriptions.Item>
+                <Descriptions.Item label="分类">{ticket.category}</Descriptions.Item>
+                <Descriptions.Item label="认领人">{ticket.assignee_name || '-'}</Descriptions.Item>
+                <Descriptions.Item label="影响版本">{ticket.affected_version || '-'}</Descriptions.Item>
+                <Descriptions.Item label="解决版本">{ticket.fixed_version || '-'}</Descriptions.Item>
+                <Descriptions.Item label="修复说明">{ticket.fix_ref || '-'}</Descriptions.Item>
+              </Descriptions>
+              {ticket.repo_snapshots && ticket.repo_snapshots.length > 0 && (
+                <>
+                  <Divider style={{ margin: '12px 0' }} />
+                  <Typography.Text strong style={{ display: 'block', marginBottom: 8 }}>
+                    建单时的代码版本
+                  </Typography.Text>
+                  <Space direction="vertical" size={6} style={{ width: '100%' }}>
+                    {ticket.repo_snapshots.map((s, i) => (
+                      <Tag key={i} className="niuma-tag-wrap" style={{ marginInlineEnd: 0 }}>
+                        {s.repo_name} ({s.branch}@{s.commit_sha})
                       </Tag>
                     ))}
                   </Space>
-                </Descriptions.Item>
+                </>
               )}
-              <Descriptions.Item label="优先级">
-                <Space size={8}>
-                  <PriorityTag priority={ticket.priority} />
-                  <Typography.Text type="secondary">
-                    {priorityLevel(ticket.priority).name}：{priorityLevel(ticket.priority).rule}
-                  </Typography.Text>
-                </Space>
-              </Descriptions.Item>
-              <Descriptions.Item label="分类">{ticket.category}</Descriptions.Item>
-              <Descriptions.Item label="认领人">{ticket.assignee_name || '-'}</Descriptions.Item>
-              <Descriptions.Item label="影响版本">{ticket.affected_version || '-'}</Descriptions.Item>
-              <Descriptions.Item label="解决版本">{ticket.fixed_version || '-'}</Descriptions.Item>
-              <Descriptions.Item label="修复说明">{ticket.fix_ref || '-'}</Descriptions.Item>
-            </Descriptions>
-            {ticket.repo_snapshots && ticket.repo_snapshots.length > 0 && (
-              <>
-                <Divider style={{ margin: '12px 0' }} />
-                <Typography.Text strong style={{ display: 'block', marginBottom: 8 }}>
-                  建单时的代码版本
-                </Typography.Text>
-                <Space direction="vertical" size={6} style={{ width: '100%' }}>
-                  {ticket.repo_snapshots.map((s, i) => (
-                    <Tag key={i} className="niuma-tag-wrap" style={{ marginInlineEnd: 0 }}>
-                      {s.repo_name} ({s.branch}@{s.commit_sha})
-                    </Tag>
-                  ))}
-                </Space>
-              </>
-            )}
-            </Card>
-            <Card title="模型消耗">
-              <ModelUsagePanel ticketId={id} />
-            </Card>
-          </Space>
-        </Col>
+              </Card>
+              <Card title="模型消耗">
+                <ModelUsagePanel ticketId={id} />
+              </Card>
+            </Space>
+          </Col>
+        )}
       </Row>
 
       <Image
