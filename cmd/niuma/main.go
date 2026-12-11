@@ -98,6 +98,7 @@ func main() {
 	}
 	sched.Add("repo_fetch", repoFetchInterval, srv.SyncAllProjectRepos)
 	sched.Add("worktree_cleanup", 6*time.Hour, srv.PruneWorktrees)
+	sched.Add("workspace_cleanup", time.Hour, srv.CleanupTicketWorkspaces)
 	sched.Add("agent_events_cleanup", 24*time.Hour, srv.CleanupAgentEvents)
 	sched.Add("memory_reflect", time.Minute, srv.RunDueMemoryReflections)
 	sched.Add("dingtalk_poll", time.Second, srv.PollDingTalkGroups)
@@ -114,10 +115,14 @@ func main() {
 		if err := srv.SyncAllProjectRepos(schedCtx); err != nil && schedCtx.Err() == nil {
 			logger.Warn("initial repo sync failed", "error", err)
 		}
-		// The scheduled cleanup only fires after its first interval; run it once so the per-ticket
-		// worktrees of earlier versions release their disk space right after an upgrade.
+		// The scheduled cleanup only fires after its first interval; run both once so the per-ticket
+		// worktrees of earlier versions and the workspaces of closed tickets release their disk
+		// space right after an upgrade.
 		if err := srv.PruneWorktrees(schedCtx); err != nil && schedCtx.Err() == nil {
 			logger.Warn("initial worktree cleanup failed", "error", err)
+		}
+		if err := srv.CleanupTicketWorkspaces(schedCtx); err != nil && schedCtx.Err() == nil {
+			logger.Warn("initial workspace cleanup failed", "error", err)
 		}
 	}()
 	srv.SetScheduler(sched)

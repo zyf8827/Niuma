@@ -75,6 +75,8 @@ type Server struct {
 	ticketRunning  int
 	ticketProjects map[string]int
 
+	ticketWorkspaceBusy map[string]bool
+
 	memoryReflections sync.Map
 }
 
@@ -101,6 +103,8 @@ func NewServer(cfg *config.Config, st store.Store, authSvc *auth.Service, mem *m
 		live:           NewLiveBroker(),
 		logger:         logger,
 		ticketProjects: map[string]int{},
+
+		ticketWorkspaceBusy: map[string]bool{},
 	}
 	if kb != nil {
 		kb.PathSuspended = srv.knowledgePathSuspended

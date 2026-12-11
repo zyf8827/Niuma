@@ -87,6 +87,24 @@ func (s *Server) releaseTicketSlot(projectID string) {
 	delete(s.ticketProjects, projectID)
 }
 
+// claimTicketWorkspace reserves the workspace of one ticket for a run or for its removal, so a
+// reopened ticket never starts in a directory that is being deleted.
+func (s *Server) claimTicketWorkspace(ticketID string) bool {
+	s.ticketMu.Lock()
+	defer s.ticketMu.Unlock()
+	if s.ticketWorkspaceBusy[ticketID] {
+		return false
+	}
+	s.ticketWorkspaceBusy[ticketID] = true
+	return true
+}
+
+func (s *Server) releaseTicketWorkspace(ticketID string) {
+	s.ticketMu.Lock()
+	defer s.ticketMu.Unlock()
+	delete(s.ticketWorkspaceBusy, ticketID)
+}
+
 // ProcessTicketAgentEvent processes one pending ticket event. The lease outlasts the run deadline.
 func (s *Server) ProcessTicketAgentEvent(ctx context.Context) error {
 	return s.processTicketAgentEvent(ctx, domain.TicketAgentRunTimeout)
@@ -125,6 +143,11 @@ func (s *Server) processTicketAgentEvent(ctx context.Context, runFor time.Durati
 	if tk.Status != domain.TicketStatusInvestigating || tk.HandlingMode != domain.HandlingModeAI {
 		return s.store.CompleteTicketAgentEvent(ctx, ev.ID, token)
 	}
+	if !s.claimTicketWorkspace(tk.ID) {
+		// The workspace of the closed ticket is still being removed; start on the next pass.
+		return s.store.RenewTicketAgentLease(ctx, ev.ID, token, time.Now().UTC().Add(5*time.Second))
+	}
+	defer s.releaseTicketWorkspace(tk.ID)
 	prj, err := s.store.GetProject(ctx, tk.ProjectID)
 	if err != nil {
 		return err
