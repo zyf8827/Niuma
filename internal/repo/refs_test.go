@@ -47,7 +47,6 @@ func TestService_ResolveRefAcceptsBranchTagAndCommit(t *testing.T) {
 		// An annotated tag resolves to the commit it points at, not to the tag object.
 		{"v1.1.0", c2},
 		{c3, c3},
-		{c3[:8], c3},
 		{"  main  ", c2},
 	} {
 		got, err := svc.ResolveRef(ctx, "ERP", "backend", tc.ref)
@@ -56,7 +55,7 @@ func TestService_ResolveRefAcceptsBranchTagAndCommit(t *testing.T) {
 		}
 	}
 
-	// A branch spelled like an abbreviated hash wins over the hash, as it does in git.
+	// A branch whose name is spelled like a hash wins over the hash, as it does in git.
 	if _, err := runGit(ctx, src, "branch", c2[:8], c1); err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +66,9 @@ func TestService_ResolveRefAcceptsBranchTagAndCommit(t *testing.T) {
 		t.Fatalf("ResolveRef(%q) = %q, %v; want the branch tip %s", c2[:8], got, err, c1)
 	}
 
-	for _, ref := range []string{"", "no-such-branch", "main~1", "main^{tree}", "--all", "v9.9.9"} {
+	// A shortened hash is not a ref: a name made of hex digits that is neither a branch nor a tag is
+	// missing, not the start of some commit.
+	for _, ref := range []string{"", "no-such-branch", "main~1", "main^{tree}", "--all", "v9.9.9", c3[:8]} {
 		got, err := svc.ResolveRef(ctx, "ERP", "backend", ref)
 		if !errors.Is(err, ErrRefNotFound) {
 			t.Fatalf("ResolveRef(%q) = %q, %v; want ErrRefNotFound", ref, got, err)

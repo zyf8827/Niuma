@@ -4,6 +4,7 @@ import {
   Alert,
   Button,
   Card,
+  Checkbox,
   Drawer,
   Form,
   Input,
@@ -21,6 +22,7 @@ import type { ColumnsType } from 'antd/es/table';
 import type { DefaultOptionType } from 'antd/es/select';
 import { useState, type CSSProperties } from 'react';
 import { api } from '../api/client';
+import { projectSectionPath } from '../layouts/projectSections';
 import type {
   ProjectRepo,
   ProjectVersion,
@@ -75,6 +77,11 @@ function shortRef(ref: string): string {
   return /^[0-9a-f]{40}$/i.test(ref) ? shortSha(ref) : ref;
 }
 
+// A version records the commit its ref resolved to; a ref the repository did not have left none.
+function commitLabel(commit: string): string {
+  return commit ? shortSha(commit) : '未解析到提交';
+}
+
 function inFlight(status: ProjectVersionReviewStatus): boolean {
   return status === 'pending' || status === 'running';
 }
@@ -105,8 +112,8 @@ function RepoRefCell({ refs }: { refs: ProjectVersionRepo[] }) {
       {refs.map((ref) => {
         const moved = !!ref.from_commit && ref.from_commit !== ref.commit;
         const title = [
-          `本版本提交 ${shortSha(ref.commit)}`,
-          ref.from_commit ? `上一版本提交 ${shortSha(ref.from_commit)}` : '上一版本没有这个仓库的记录',
+          `本版本提交 ${commitLabel(ref.commit)}`,
+          ref.from_commit ? `上一版本提交 ${commitLabel(ref.from_commit)}` : '上一版本没有这个仓库的记录',
           moved ? `区间内 ${ref.commit_count} 个提交` : '与上一版本相同',
         ].join('\n');
         return (
@@ -221,9 +228,9 @@ function VersionDetailDrawer({ projectId, version, onClose }: { projectId: strin
             <Typography.Text type="secondary" style={{ marginLeft: 12 }}>
               {ref.from_commit
                 ? ref.from_commit === ref.commit
-                  ? `与上一版本相同（${shortSha(ref.commit)}）`
-                  : `${shortSha(ref.from_commit)} → ${shortSha(ref.commit)}，${ref.commit_count} 个提交`
-                : `提交 ${shortSha(ref.commit)}，上一版本没有记录`}
+                  ? `与上一版本相同（${commitLabel(ref.commit)}）`
+                  : `${commitLabel(ref.from_commit)} → ${commitLabel(ref.commit)}，${ref.commit_count} 个提交`
+                : `提交 ${commitLabel(ref.commit)}，上一版本没有记录`}
             </Typography.Text>
           </div>
         ))}
@@ -378,7 +385,8 @@ function VersionRefField({ projectId, repo, value, onChange }: VersionRefFieldPr
 interface CreateVersionModalProps {
   projectId: string;
   repos: ProjectRepo[];
-  // The current version. A repository left blank continues from it; without one every repository has to be named.
+  // The newest version. What it held for each repository is where the next one starts, and it is what the
+  // new one is compared with.
   previous?: ProjectVersion;
   onClose: () => void;
 }
@@ -386,6 +394,8 @@ interface CreateVersionModalProps {
 interface VersionFormValues {
   version: string;
   refs: Record<string, string>;
+  // Only offered once the project has a version: the first one is current whatever the form says.
+  current: boolean;
 }
 
 function CreateVersionModal({ projectId, repos, previous, onClose }: CreateVersionModalProps) {
@@ -396,32 +406,42 @@ function CreateVersionModal({ projectId, repos, previous, onClose }: CreateVersi
   const createMut = useMutation({
     mutationFn: (body: ProjectVersionInput) => api.createProjectVersion(projectId, body),
     onSuccess: (saved) => {
-      message.success(inFlight(saved.review_status) ? `已记录版本 ${saved.version}，正在分析本版本的变更` : `已记录版本 ${saved.version}`);
+      const savedText = `已记录版本 ${saved.version}`;
+      message.success(
+        inFlight(saved.review_status)
+          ? `${savedText}，正在分析本版本的变更`
+          : saved.is_current && previous
+            ? `${savedText}，各代码仓库的默认分支已一起切换`
+            : savedText,
+      );
       setOpen(false);
       void qc.invalidateQueries({ queryKey: ['project-versions', projectId] });
+      if (saved.is_current) void qc.invalidateQueries({ queryKey: ['project-repos', projectId] });
     },
     onError: (e: Error) => message.error(e.message),
   });
 
-  // What the previous version held for each repository is where the next one starts.
+  // What the previous version held for each repository is where the next one starts. A first version
+  // is the baseline, so each repository starts from the default branch it is on: recorded as it is, the
+  // version moves nothing when it becomes current.
   const initialRefs: Record<string, string> = {};
-  for (const ref of previous?.repo_refs ?? []) {
-    initialRefs[ref.repo_id] = ref.ref;
+  for (const repo of repos) {
+    const held = previous?.repo_refs.find((ref) => ref.repo_id === repo.id);
+    initialRefs[repo.id] = held?.ref ?? (previous ? '' : repo.prod_branch || 'main');
   }
 
   function submit(values: VersionFormValues) {
     createMut.mutate({
       version: values.version.trim(),
-      repos: repos.flatMap((repo) => {
-        const ref = (values.refs[repo.id] ?? '').trim();
-        return ref ? [{ repo_id: repo.id, ref }] : [];
-      }),
+      // Every repository has its place: the form does not submit without one for each.
+      repos: repos.map((repo) => ({ repo_id: repo.id, ref: (values.refs[repo.id] ?? '').trim() })),
+      current: !!previous && values.current === true,
     });
   }
 
   return (
     <Modal
-      title={previous ? `新建版本（当前 ${previous.version}）` : '新建版本'}
+      title={previous ? `新建版本（上一版本 ${previous.version}）` : '新建版本'}
       open={open}
       width={640}
       okText={previous ? '保存并分析' : '保存'}
@@ -431,7 +451,12 @@ function CreateVersionModal({ projectId, repos, previous, onClose }: CreateVersi
       onCancel={() => setOpen(false)}
       afterClose={onClose}
     >
-      <Form<VersionFormValues> form={form} layout="vertical" onFinish={submit} initialValues={{ version: '', refs: initialRefs }}>
+      <Form<VersionFormValues>
+        form={form}
+        layout="vertical"
+        onFinish={submit}
+        initialValues={{ version: '', refs: initialRefs, current: false }}
+      >
         <Form.Item
           name="version"
           label="产品版本号"
@@ -443,10 +468,10 @@ function CreateVersionModal({ projectId, repos, previous, onClose }: CreateVersi
           <Input placeholder={previous ? `要大于 ${previous.version}，例如再往上一位` : '例如 v2.5.1'} autoFocus />
         </Form.Item>
         <Typography.Paragraph type="secondary" style={{ marginBottom: 12 }}>
-          为每个仓库选择本版本对应的分支、标签或提交号。
+          每个代码仓库都要指定本版本对应的分支、标签或提交号。
           {previous
-            ? '留空的仓库沿用上一版本。保存后会分析上一版本到本版本的变更，并复核知识库与角色记忆。'
-            : '首个版本只记录各仓库的基线，不做分析；之后的版本号递增时会自动分析变更。'}
+            ? '保存后分析上一版本到本版本的变更，并复核知识库与角色记忆。'
+            : '首个版本创建后即为当前版本，各代码仓库的默认分支切换为下面指定的引用；它只记录基线，不做分析。'}
         </Typography.Paragraph>
         {repos.map((repo) => {
           const held = previous?.repo_refs.find((ref) => ref.repo_id === repo.id);
@@ -457,18 +482,23 @@ function CreateVersionModal({ projectId, repos, previous, onClose }: CreateVersi
               label={repo.name}
               extra={
                 held
-                  ? `上一版本 ${previous?.version}：${shortRef(held.ref)}（${shortSha(held.commit)}）`
+                  ? `上一版本 ${previous?.version}：${shortRef(held.ref)}（${commitLabel(held.commit)}）`
                   : previous
-                    ? '上一版本没有这个仓库的记录，本版本不填则不纳入'
+                    ? '上一版本没有这个仓库的记录，本版本没有可对比的基线'
                     : undefined
               }
-              rules={previous ? [] : [{ required: true, whitespace: true, message: '请选择版本引用' }]}
+              rules={[{ required: true, whitespace: true, message: '请选择版本引用' }]}
             >
               <VersionRefField projectId={projectId} repo={repo} />
             </Form.Item>
           );
         })}
         {repos.length === 0 && <Alert type="info" showIcon message="项目还没有代码仓库，本版本只记录版本号。" />}
+        {previous && (
+          <Form.Item name="current" valuePropName="checked" style={{ marginBottom: 0 }}>
+            <Checkbox>创建后设为当前版本，各代码仓库的默认分支一起切换到本版本</Checkbox>
+          </Form.Item>
+        )}
       </Form>
     </Modal>
   );
@@ -481,7 +511,8 @@ interface ProjectVersionsPanelProps {
 
 export function ProjectVersionsPanel({ projectId, readonly = false }: ProjectVersionsPanelProps) {
   const qc = useQueryClient();
-  // The same list the repository table above shows; the query key is shared with it.
+  // The repositories of the project, which every version has to name in full. The query key is the one
+  // the repository page uses.
   const repos = useQuery({
     queryKey: ['project-repos', projectId],
     queryFn: () => api.listProjectRepos(projectId),
@@ -505,18 +536,31 @@ export function ProjectVersionsPanel({ projectId, readonly = false }: ProjectVer
     },
     onError: (e: Error) => message.error(e.message),
   });
+  const currentMut = useMutation({
+    mutationFn: (version: ProjectVersion) => api.setCurrentProjectVersion(projectId, version.id),
+    onSuccess: (saved) => {
+      message.success(`已切换到版本 ${saved.version}，各代码仓库的默认分支已一起切换`);
+      void qc.invalidateQueries({ queryKey: ['project-versions', projectId] });
+      void qc.invalidateQueries({ queryKey: ['project-repos', projectId] });
+    },
+    onError: (e: Error) => message.error(e.message),
+  });
   const deleteMut = useMutation({
     mutationFn: (version: ProjectVersion) => api.deleteProjectVersion(projectId, version.id),
     onSuccess: () => {
       message.success('已删除该版本记录');
       setDetail(null);
       void qc.invalidateQueries({ queryKey: ['project-versions', projectId] });
+      void qc.invalidateQueries({ queryKey: ['project-repos', projectId] });
     },
     onError: (e: Error) => message.error(e.message),
   });
 
   const items = versions.data?.items ?? [];
-  const current = items[0];
+  // The current version is the one the repositories follow. The newest record is another thing: it is
+  // what a new version is compared with, and the only one that can be deleted.
+  const current = items.find((item) => item.is_current);
+  const newest = items[0];
 
   const columns: ColumnsType<ProjectVersion> = [
     {
@@ -525,9 +569,10 @@ export function ProjectVersionsPanel({ projectId, readonly = false }: ProjectVer
       width: 170,
       render: (version: string, record) => (
         <div style={{ minWidth: 0 }}>
-          <Typography.Text strong style={{ ...clipLine, display: 'block' }}>
-            {version}
-          </Typography.Text>
+          <div style={{ ...clipLine, display: 'flex', alignItems: 'center', gap: 6 }}>
+            <Typography.Text strong style={{ ...clipLine }}>{version}</Typography.Text>
+            {record.is_current && <Tag color="blue" style={{ flex: 'none', marginInlineEnd: 0 }}>当前</Tag>}
+          </div>
           <Typography.Text type="secondary" style={{ ...clipLine, display: 'block', fontSize: 12 }}>
             {record.created_by || '未知'} · {formatTime(record.created_at)}
           </Typography.Text>
@@ -540,7 +585,7 @@ export function ProjectVersionsPanel({ projectId, readonly = false }: ProjectVer
     {
       title: '操作',
       key: 'actions',
-      width: readonly ? 80 : 200,
+      width: readonly ? 80 : 300,
       fixed: 'right',
       render: (_, record) => (
         <Space size={0}>
@@ -549,6 +594,20 @@ export function ProjectVersionsPanel({ projectId, readonly = false }: ProjectVer
           </Button>
           {!readonly && (
             <>
+              {/* The repositories of the project follow the current version, so switching it moves them all. */}
+              {!record.is_current && (
+                <Popconfirm
+                  title={`将当前版本切换为「${record.version}」？`}
+                  description="各代码仓库的默认分支一起切换到这个版本的引用，工单 Agent 下次排查时读取新分支的最新代码。"
+                  okText="切换"
+                  cancelText="取消"
+                  onConfirm={() => currentMut.mutate(record)}
+                >
+                  <Button type="link" size="small" loading={currentMut.isPending && currentMut.variables?.id === record.id}>
+                    设为当前版本
+                  </Button>
+                </Popconfirm>
+              )}
               {(record.review_status === 'completed' || record.review_status === 'failed') && (
                 <Button
                   type="link"
@@ -560,10 +619,16 @@ export function ProjectVersionsPanel({ projectId, readonly = false }: ProjectVer
                 </Button>
               )}
               {/* Only the newest record goes, so a mistyped version number can be corrected. */}
-              {current?.id === record.id && !inFlight(record.review_status) && (
+              {newest?.id === record.id && !inFlight(record.review_status) && (
                 <Popconfirm
                   title={`确定删除版本「${record.version}」的记录？`}
-                  description="只删除这条版本记录，分析已写入的知识库与角色记忆不会回滚。"
+                  description={
+                    !record.is_current
+                      ? '只删除这条版本记录，分析已写入的知识库与角色记忆不会回滚。'
+                      : items.length > 1
+                        ? `它是当前版本，删除后当前版本变为 ${items.find((item) => item.id !== record.id)?.version}，各代码仓库的默认分支随之切换。分析已写入的知识库与角色记忆不会回滚。`
+                        : '它是唯一的一条版本记录，删除后不再有当前版本，各代码仓库沿用现在的默认分支。分析已写入的知识库与角色记忆不会回滚。'
+                  }
                   okText="删除"
                   cancelText="取消"
                   okButtonProps={{ danger: true }}
@@ -582,29 +647,29 @@ export function ProjectVersionsPanel({ projectId, readonly = false }: ProjectVer
   ];
 
   return (
-    <div style={{ marginTop: 28 }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 16, marginBottom: 8 }}>
-        <Typography.Title level={5} style={{ margin: 0 }}>
-          版本迭代
-        </Typography.Title>
+    <div>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 16, marginBottom: 12 }}>
+        <Typography.Text type="secondary">
+          记录产品版本对应的各代码仓库版本。当前版本决定各仓库的默认分支；版本号递增时自动分析两个版本之间的代码变更，并复核知识库与角色记忆。
+        </Typography.Text>
+        {/* The form starts from where the repositories are, so it opens once their list is in. */}
         {!readonly && (
-          <Button type="primary" style={{ flex: 'none' }} onClick={() => setCreating(true)}>
+          <Button type="primary" style={{ flex: 'none' }} disabled={!repos.isSuccess} onClick={() => setCreating(true)}>
             新建版本
           </Button>
         )}
       </div>
-      <div style={{ marginBottom: 12 }}>
-        <Typography.Text type="secondary">
-          记录产品版本对应的各仓库版本。版本号递增时自动分析两个版本之间的代码变更，并复核知识库与角色记忆，改掉已经不准确的内容。
-        </Typography.Text>
-        {current && (
-          <div style={{ marginTop: 6 }}>
+      <div style={{ marginBottom: 12, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+        {current ? (
+          <Typography.Text type="secondary">
             当前版本 <Typography.Text strong>{current.version}</Typography.Text>
-            {current.review_status === 'completed' && outcomeText(current) ? (
-              <Typography.Text type="secondary">，{outcomeText(current)}</Typography.Text>
-            ) : null}
-          </div>
-        )}
+            ，各代码仓库的默认分支与它保持一致：切换当前版本会一起切换，在
+            <Link to={projectSectionPath(projectId, 'repos')}>代码仓库</Link>
+            里切换分支也会同步更新它。
+          </Typography.Text>
+        ) : versions.isSuccess ? (
+          <Typography.Text type="secondary">还没有记录版本。记录后，各代码仓库的默认分支跟随当前版本。</Typography.Text>
+        ) : null}
       </div>
 
       {versions.error ? (
@@ -616,7 +681,7 @@ export function ProjectVersionsPanel({ projectId, readonly = false }: ProjectVer
           rowKey="id"
           size="small"
           tableLayout="fixed"
-          scroll={{ x: 980 }}
+          scroll={{ x: 1180 }}
           loading={versions.isLoading}
           dataSource={items}
           columns={columns}
@@ -631,7 +696,7 @@ export function ProjectVersionsPanel({ projectId, readonly = false }: ProjectVer
         <CreateVersionModal
           projectId={projectId}
           repos={repos.data?.items ?? []}
-          previous={current}
+          previous={newest}
           onClose={() => setCreating(false)}
         />
       )}

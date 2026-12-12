@@ -227,12 +227,50 @@ func mirrorRemote(remote string) string {
 	return remote
 }
 
-func mirrorCommit(ctx context.Context, mirror, branch string) (string, error) {
-	if branch == "" {
-		branch = "main"
+// mirrorCommit returns the commit that ref points at in the bare mirror at mirror. ref is whatever a
+// repository's default branch is set to: a branch name, or the tag name or commit hash that the current
+// version holds for the repository. A name is only looked up under refs/heads/ and refs/tags/, and a commit
+// only by a hash written out in full, so neither can be read as a git option or as a wider revision
+// expression. Branches and tags win over a hash of the same spelling, as they do in git. An empty ref is main.
+func mirrorCommit(ctx context.Context, mirror, ref string) (string, error) {
+	name := strings.TrimSpace(ref)
+	if name == "" {
+		name = "main"
 	}
-	out, err := runGit(ctx, mirror, "rev-parse", "--verify", "refs/heads/"+branch+"^{commit}")
-	return strings.TrimSpace(out), err
+	if validRefName(name) {
+		for _, prefix := range []string{"refs/heads/", "refs/tags/"} {
+			commit, err := mirrorRevParse(ctx, mirror, prefix+name+"^{commit}")
+			if err == nil {
+				return commit, nil
+			}
+			if ctx.Err() != nil {
+				return "", ctx.Err()
+			}
+		}
+	}
+	// A shorter string of hex digits is a branch or tag that is missing, not the start of whichever commit
+	// happens to share its digits: a branch called 2026 that was deleted must not resolve to some commit.
+	if isFullHash(name) {
+		if commit, err := mirrorRevParse(ctx, mirror, name+"^{commit}"); err == nil {
+			return commit, nil
+		}
+	}
+	return "", fmt.Errorf("%w: %q", ErrRefNotFound, name)
+}
+
+// isFullHash reports whether name is a commit hash written out in full: the 40 hex digits of SHA-1 or the
+// 64 of SHA-256, and nothing else.
+func isFullHash(name string) bool {
+	if len(name) != 40 && len(name) != 64 {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
 }
 
 // Branch is one branch or tag head as the remote advertises it. UpdatedAt is the commit time when

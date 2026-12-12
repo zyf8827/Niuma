@@ -364,11 +364,24 @@ func (p *PostgresStore) ListProjectRepos(ctx context.Context, projectID string) 
 		}
 		out = append(out, r)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := p.followCurrentVersion(ctx, out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (p *PostgresStore) GetProjectRepo(ctx context.Context, projectID, repoID string) (*domain.ProjectRepo, error) {
-	return p.scanProjectRepo(p.pool.QueryRow(ctx, `SELECT `+projectRepoColumns+` FROM project_repos WHERE project_id=$1 AND id=$2`, projectID, repoID))
+	r, err := p.scanProjectRepo(p.pool.QueryRow(ctx, `SELECT `+projectRepoColumns+` FROM project_repos WHERE project_id=$1 AND id=$2`, projectID, repoID))
+	if err != nil {
+		return nil, err
+	}
+	if err := p.followCurrentVersion(ctx, []*domain.ProjectRepo{r}); err != nil {
+		return nil, err
+	}
+	return r, nil
 }
 
 func (p *PostgresStore) CreateProjectRepo(ctx context.Context, r *domain.ProjectRepo) error {

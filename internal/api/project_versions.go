@@ -28,8 +28,12 @@ const versionReviewTimeout = 25 * time.Minute
 
 var (
 	errVersionRepoNotFound = errors.New("代码仓库不存在")
-	errVersionRefBlank     = errors.New("请为每个纳入版本的仓库选择版本引用")
+	errVersionRepoMissing  = errors.New("每个代码仓库都必须指定版本引用，还缺")
+	errVersionRefBlank     = errors.New("请为每个代码仓库指定版本引用")
 	errVersionRefNotFound  = errors.New("找不到版本引用")
+	// errVersionReviewInFlight refuses a change to where a repository stands while the version that holds it
+	// is being reviewed: the review would end on refs that are no longer the version's.
+	errVersionReviewInFlight = errors.New("该版本的分析正在进行，结束后才能切换仓库的默认分支")
 )
 
 type projectVersionRepoPick struct {
@@ -40,6 +44,9 @@ type projectVersionRepoPick struct {
 type projectVersionPayload struct {
 	Version string                   `json:"version"`
 	Repos   []projectVersionRepoPick `json:"repos"`
+	// Current asks for the new version to be the current one, so the repositories follow it at once. The
+	// first version of a project is current whatever this says.
+	Current bool `json:"current"`
 }
 
 func (s *Server) handleListProjectVersions(w http.ResponseWriter, r *http.Request) {
@@ -61,7 +68,8 @@ func (s *Server) handleListProjectVersions(w http.ResponseWriter, r *http.Reques
 }
 
 // handleCreateProjectVersion records the next version of a project and starts the review of what it
-// changed. The version number has to be greater than the current one: going back is not supported.
+// changed. The version number has to be greater than the newest one recorded: going back is not supported.
+// Every repository of the project has to have its place in the version.
 func (s *Server) handleCreateProjectVersion(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	projectID := chi.URLParam(r, "id")
@@ -90,12 +98,12 @@ func (s *Server) handleCreateProjectVersion(w http.ResponseWriter, r *http.Reque
 		writeErr(w, http.StatusInternalServerError, "无法读取版本列表")
 		return
 	}
-	// Versions only grow, so the newest record is the current one.
+	// The newest record is what a new version builds on and has to follow.
 	var baseline *domain.ProjectVersion
 	if len(previous) > 0 {
 		baseline = previous[0]
 		if c, err := domain.CompareVersion(version, baseline.Version); err != nil || c <= 0 {
-			writeErr(w, http.StatusBadRequest, "新版本号必须大于当前版本 "+baseline.Version+"，暂不支持回退")
+			writeErr(w, http.StatusBadRequest, "新版本号必须大于已记录的最高版本 "+baseline.Version+"，暂不支持回退")
 			return
 		}
 	}
@@ -105,7 +113,7 @@ func (s *Server) handleCreateProjectVersion(w http.ResponseWriter, r *http.Reque
 		switch {
 		case errors.Is(err, errVersionRepoNotFound):
 			writeErr(w, http.StatusNotFound, err.Error())
-		case errors.Is(err, errVersionRefBlank), errors.Is(err, errVersionRefNotFound):
+		case errors.Is(err, errVersionRepoMissing), errors.Is(err, errVersionRefBlank), errors.Is(err, errVersionRefNotFound):
 			writeErr(w, http.StatusBadRequest, err.Error())
 		default:
 			s.logger.Error("resolve project version refs failed", "project_id", projectID, "error", err)
@@ -116,24 +124,18 @@ func (s *Server) handleCreateProjectVersion(w http.ResponseWriter, r *http.Reque
 
 	now := time.Now().UTC()
 	created := &domain.ProjectVersion{
-		ID:           domain.NewID("ver"),
-		ProjectID:    projectID,
-		Version:      version,
-		RepoRefs:     refs,
-		ReviewStatus: domain.ProjectVersionReviewPending,
-		ReviewItems:  []domain.ProjectVersionReviewItem{},
-		CreatedBy:    currentUsername(ctx),
-		CreatedAt:    now,
+		ID:        domain.NewID("ver"),
+		ProjectID: projectID,
+		Version:   version,
+		// A project that has versions always has a current one, so the first is current; the repositories
+		// only follow a later version when it is asked for.
+		IsCurrent:   baseline == nil || body.Current,
+		RepoRefs:    refs,
+		ReviewItems: []domain.ProjectVersionReviewItem{},
+		CreatedBy:   currentUsername(ctx),
+		CreatedAt:   now,
 	}
-	// A version with nothing to compare needs no model, so it never waits for one.
-	switch {
-	case baseline == nil:
-		created.ReviewStatus, created.Summary, created.ReviewedAt = domain.ProjectVersionReviewSkipped,
-			"首个版本只记录各仓库的基线，没有可对比的上一版本。", &now
-	case !versionHasChanges(created):
-		created.ReviewStatus, created.Summary, created.ReviewedAt = domain.ProjectVersionReviewSkipped,
-			"各仓库在本版本与上一版本之间没有代码变更，知识库与角色记忆无需复核。", &now
-	}
+	planInitialReview(created, baseline != nil, now)
 	if err := s.store.CreateProjectVersion(ctx, created); err != nil {
 		if errors.Is(err, store.ErrConflict) {
 			writeErr(w, http.StatusConflict, "版本 "+version+" 已存在")
@@ -148,9 +150,60 @@ func (s *Server) handleCreateProjectVersion(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusCreated, created)
 }
 
-// resolveProjectVersionRefs settles where every repository stands in the new version. A repository
-// the request names is synchronized and its ref resolved to a commit; one it leaves out keeps the ref
-// and the commit of the previous version. The baseline of each is the commit the previous version had.
+// handleSetCurrentProjectVersion makes a version the current one of its project. The default branch of
+// every repository the version lists follows at once, so this moves the whole project to another version.
+func (s *Server) handleSetCurrentProjectVersion(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	projectID, versionID := chi.URLParam(r, "id"), chi.URLParam(r, "version_id")
+	v, err := s.store.GetProjectVersion(ctx, projectID, versionID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeErr(w, http.StatusNotFound, "版本不存在")
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, "无法读取版本")
+		return
+	}
+	if err := s.store.SetCurrentProjectVersion(ctx, projectID, v.ID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeErr(w, http.StatusNotFound, "版本不存在")
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, "无法切换当前版本")
+		return
+	}
+	v.IsCurrent = true
+	// The repositories now stand on other refs; their mirrors are fetched so the ticket agent reads them.
+	if prj, err := s.store.GetProject(ctx, projectID); err == nil {
+		go func() {
+			syncCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Minute)
+			defer cancel()
+			for _, r := range v.RepoRefs {
+				s.syncConfiguredRepo(syncCtx, prj.Key, prj.ID, r.RepoID)
+			}
+		}()
+	}
+	writeJSON(w, http.StatusOK, v)
+}
+
+// planInitialReview is what the review of a version is before anything ran. There is nothing to review
+// without a previous version, or when no repository moved since it; otherwise the review waits to run.
+func planInitialReview(v *domain.ProjectVersion, hasBaseline bool, now time.Time) {
+	switch {
+	case !hasBaseline:
+		v.ReviewStatus, v.Summary, v.ReviewedAt = domain.ProjectVersionReviewSkipped,
+			"首个版本只记录各仓库的基线，没有可对比的上一版本。", &now
+	case !versionHasChanges(v):
+		v.ReviewStatus, v.Summary, v.ReviewedAt = domain.ProjectVersionReviewSkipped,
+			"各仓库在本版本与上一版本之间没有代码变更，知识库与角色记忆无需复核。", &now
+	default:
+		v.ReviewStatus = domain.ProjectVersionReviewPending
+	}
+}
+
+// resolveProjectVersionRefs settles where every repository of the project stands in a new version. Each one
+// has to be named; its ref is synchronized and resolved to a commit, and the commit of the previous version
+// is what it is compared with.
 func (s *Server) resolveProjectVersionRefs(ctx context.Context, prj *domain.Project, picked []projectVersionRepoPick, baseline *domain.ProjectVersion) ([]domain.ProjectVersionRepo, error) {
 	repos, err := s.store.ListProjectRepos(ctx, prj.ID)
 	if err != nil {
@@ -160,65 +213,215 @@ func (s *Server) resolveProjectVersionRefs(ctx context.Context, prj *domain.Proj
 	for _, r := range repos {
 		byID[r.ID] = r
 	}
-
-	refs := make([]domain.ProjectVersionRepo, 0, len(picked))
+	// A repository named twice keeps its first ref.
+	choices := make([]projectVersionRepoPick, 0, len(repos))
 	seen := make(map[string]bool, len(picked))
-	// The mirrors are fetched in turn under one process-wide lock, so all of them share one budget.
-	syncCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
 	for _, pick := range picked {
 		r, ok := byID[pick.RepoID]
 		if !ok {
 			return nil, fmt.Errorf("%w：%s", errVersionRepoNotFound, pick.RepoID)
 		}
-		// A repository named twice keeps its first ref.
 		if seen[r.ID] {
 			continue
 		}
 		seen[r.ID] = true
-		ref := strings.TrimSpace(pick.Ref)
-		if ref == "" {
+		if strings.TrimSpace(pick.Ref) == "" {
 			return nil, fmt.Errorf("%w：仓库「%s」", errVersionRefBlank, r.Name)
 		}
-		s.syncConfiguredRepo(syncCtx, prj.Key, prj.ID, r.ID)
-		commit, err := s.repos.ResolveRef(syncCtx, prj.Key, r.Name, ref)
-		if err != nil {
-			return nil, fmt.Errorf("%w：仓库「%s」中没有「%s」，请确认分支、标签或提交号已推送到远端", errVersionRefNotFound, r.Name, ref)
-		}
-		out := domain.ProjectVersionRepo{RepoID: r.ID, RepoName: r.Name, Ref: ref, Commit: commit}
-		if baseline != nil {
-			for _, prev := range baseline.RepoRefs {
-				// A repository deleted and added back under the same name continues from that name.
-				if prev.RepoID == r.ID || prev.RepoName == r.Name {
-					out.FromCommit = prev.Commit
-					break
-				}
-			}
-		}
-		if out.FromCommit != "" && out.FromCommit != commit {
-			if count, err := s.repos.CountCommits(syncCtx, prj.Key, r.Name, out.FromCommit, commit); err == nil {
-				out.CommitCount = count
-			} else {
-				s.logger.Warn("count version commits failed", "project_id", prj.ID, "repo", r.Name, "error", err)
-			}
-		}
-		refs = append(refs, out)
+		choices = append(choices, projectVersionRepoPick{RepoID: r.ID, Ref: strings.TrimSpace(pick.Ref)})
 	}
-	if baseline != nil {
-		for _, prev := range baseline.RepoRefs {
-			if seen[prev.RepoID] {
-				continue
-			}
-			if r, ok := byID[prev.RepoID]; ok {
-				seen[r.ID] = true
-				refs = append(refs, domain.ProjectVersionRepo{
-					RepoID: r.ID, RepoName: r.Name, Ref: prev.Ref, Commit: prev.Commit, FromCommit: prev.Commit,
-				})
-			}
+	var missing []string
+	for _, r := range repos {
+		if !seen[r.ID] {
+			missing = append(missing, "「"+r.Name+"」")
 		}
+	}
+	if len(missing) > 0 {
+		return nil, fmt.Errorf("%w：%s", errVersionRepoMissing, strings.Join(missing, "、"))
+	}
+
+	// The mirrors are fetched in turn under one process-wide lock, so all of them share one budget.
+	syncCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	refs := make([]domain.ProjectVersionRepo, 0, len(choices))
+	for _, pick := range choices {
+		r := byID[pick.RepoID]
+		s.syncConfiguredRepo(syncCtx, prj.Key, prj.ID, r.ID)
+		entry, err := s.versionRepoEntry(syncCtx, prj, r, pick.Ref, versionRepoBaseline(baseline, r))
+		if err != nil {
+			return nil, fmt.Errorf("%w：仓库「%s」中没有「%s」，请确认分支、标签或提交号已推送到远端", errVersionRefNotFound, r.Name, pick.Ref)
+		}
+		refs = append(refs, entry)
 	}
 	slices.SortFunc(refs, func(a, b domain.ProjectVersionRepo) int { return strings.Compare(a.RepoName, b.RepoName) })
 	return refs, nil
+}
+
+// versionRepoBaseline is the commit a previous version held for a repository, or empty when it did not have
+// the repository. One deleted and added back under the same name continues from that name.
+func versionRepoBaseline(baseline *domain.ProjectVersion, r *domain.ProjectRepo) string {
+	if baseline == nil {
+		return ""
+	}
+	for _, prev := range baseline.RepoRefs {
+		if prev.RepoID == r.ID || prev.RepoName == r.Name {
+			return prev.Commit
+		}
+	}
+	return ""
+}
+
+// versionRepoEntry records where a repository stands in a version: the ref picked for it, the commit the
+// ref resolves to in the local mirror, and how many commits lie between that and the previous version's.
+func (s *Server) versionRepoEntry(ctx context.Context, prj *domain.Project, r *domain.ProjectRepo, ref, fromCommit string) (domain.ProjectVersionRepo, error) {
+	commit, err := s.repos.ResolveRef(ctx, prj.Key, r.Name, ref)
+	if err != nil {
+		return domain.ProjectVersionRepo{}, err
+	}
+	entry := domain.ProjectVersionRepo{RepoID: r.ID, RepoName: r.Name, Ref: ref, Commit: commit, FromCommit: fromCommit}
+	if fromCommit != "" && fromCommit != commit {
+		if count, err := s.repos.CountCommits(ctx, prj.Key, r.Name, fromCommit, commit); err == nil {
+			entry.CommitCount = count
+		} else {
+			s.logger.Warn("count version commits failed", "project_id", prj.ID, "repo", r.Name, "error", err)
+		}
+	}
+	return entry, nil
+}
+
+// currentProjectVersion is the version the repositories of a project follow, or nil while it has none.
+func (s *Server) currentProjectVersion(ctx context.Context, projectID string) (*domain.ProjectVersion, error) {
+	versions, err := s.store.ListProjectVersions(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	return domain.CurrentProjectVersion(versions), nil
+}
+
+// versionRepoIndex is where a version holds a repository, or -1 when it does not.
+func versionRepoIndex(v *domain.ProjectVersion, repoID string) int {
+	if v == nil {
+		return -1
+	}
+	return slices.IndexFunc(v.RepoRefs, func(ref domain.ProjectVersionRepo) bool { return ref.RepoID == repoID })
+}
+
+// saveRepoDefaultBranch stores a repository whose default branch was set, then fetches its mirror. While
+// the project has a current version that holds the repository, the branch is also the version's ref for
+// it, so the version is kept in step (see linkRepoDefaultBranch).
+func (s *Server) saveRepoDefaultBranch(ctx context.Context, prj *domain.Project, r *domain.ProjectRepo) error {
+	mu := s.versionLinkLock(prj.ID)
+	mu.Lock()
+	defer mu.Unlock()
+	current, err := s.currentProjectVersion(ctx, prj.ID)
+	if err != nil {
+		return err
+	}
+	if versionRepoIndex(current, r.ID) >= 0 && current.ReviewStatus.InFlight() {
+		return fmt.Errorf("%w（%s）", errVersionReviewInFlight, current.Version)
+	}
+	if err := s.store.UpdateProjectRepo(ctx, r); err != nil {
+		return err
+	}
+	if versionRepoIndex(current, r.ID) < 0 {
+		go s.syncConfiguredRepo(context.WithoutCancel(ctx), prj.Key, prj.ID, r.ID)
+		return nil
+	}
+	return s.linkRepoDefaultBranch(ctx, prj, r, current)
+}
+
+// versionLinkLock is the lock that keeps the changes to where the repositories of a project stand in its
+// current version one at a time: each reads the version and writes it back whole, so two at once would
+// have the second undo the first.
+func (s *Server) versionLinkLock(projectID string) *sync.Mutex {
+	held, _ := s.versionLinkMus.LoadOrStore(projectID, &sync.Mutex{})
+	return held.(*sync.Mutex)
+}
+
+// linkRepoDefaultBranch carries the default branch of a repository into the current version, which from
+// then on holds it as the repository's ref. The branch is resolved to a commit; when that is not the commit
+// the version recorded, the version covers changes that were never reviewed, so its review starts over.
+func (s *Server) linkRepoDefaultBranch(ctx context.Context, prj *domain.Project, r *domain.ProjectRepo, current *domain.ProjectVersion) error {
+	idx := versionRepoIndex(current, r.ID)
+	fromCommit := current.RepoRefs[idx].FromCommit
+	// The mirrors are fetched under one process-wide lock, so the fetch and the lookup share one budget.
+	syncCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	s.syncConfiguredRepo(syncCtx, prj.Key, prj.ID, r.ID)
+	entry, err := s.versionRepoEntry(syncCtx, prj, r, r.ProdBranch, fromCommit)
+	if err != nil {
+		// The branch is kept as typed, as it is for a repository no version holds; only its commit is
+		// unknown until the mirror has the branch.
+		s.logger.Warn("resolve default branch of current version failed", "project_id", prj.ID, "repo", r.Name, "error", err)
+		entry = domain.ProjectVersionRepo{RepoID: r.ID, RepoName: r.Name, Ref: r.ProdBranch, FromCommit: fromCommit}
+	}
+	moved := entry.Commit != "" && entry.Commit != current.RepoRefs[idx].Commit
+	current.RepoRefs[idx] = entry
+	slices.SortFunc(current.RepoRefs, func(a, b domain.ProjectVersionRepo) int { return strings.Compare(a.RepoName, b.RepoName) })
+	if err := s.store.UpdateProjectVersionRefs(ctx, current); err != nil {
+		return err
+	}
+	if !moved {
+		return nil
+	}
+	s.restartVersionReview(ctx, prj, current)
+	if err := s.store.UpdateProjectVersionReview(ctx, current); err != nil {
+		return err
+	}
+	if current.ReviewStatus == domain.ProjectVersionReviewPending {
+		go s.runProjectVersionReview(context.WithoutCancel(ctx), prj.ID, current.ID)
+	}
+	return nil
+}
+
+// addRepoToCurrentVersion gives a repository that was just added its place in the current version, so
+// that the version keeps listing every repository of the project. It reports whether the project had a
+// current version: the mirror is then fetched at once, to resolve the branch to a commit.
+func (s *Server) addRepoToCurrentVersion(ctx context.Context, prj *domain.Project, r *domain.ProjectRepo) bool {
+	mu := s.versionLinkLock(prj.ID)
+	mu.Lock()
+	defer mu.Unlock()
+	current, err := s.currentProjectVersion(ctx, prj.ID)
+	if err != nil {
+		s.logger.Warn("load current version failed", "project_id", prj.ID, "error", err)
+		return false
+	}
+	if current == nil {
+		return false
+	}
+	// A repository deleted and added back under the same name continues from where the old one stood.
+	fromCommit := ""
+	refs := make([]domain.ProjectVersionRepo, 0, len(current.RepoRefs)+1)
+	for _, ref := range current.RepoRefs {
+		if ref.RepoName == r.Name {
+			fromCommit = ref.FromCommit
+			continue
+		}
+		refs = append(refs, ref)
+	}
+	syncCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	s.syncConfiguredRepo(syncCtx, prj.Key, prj.ID, r.ID)
+	entry, err := s.versionRepoEntry(syncCtx, prj, r, r.ProdBranch, fromCommit)
+	if err != nil {
+		s.logger.Warn("resolve default branch of added repository failed", "project_id", prj.ID, "repo", r.Name, "error", err)
+		entry = domain.ProjectVersionRepo{RepoID: r.ID, RepoName: r.Name, Ref: r.ProdBranch, FromCommit: fromCommit}
+	}
+	refs = append(refs, entry)
+	slices.SortFunc(refs, func(a, b domain.ProjectVersionRepo) int { return strings.Compare(a.RepoName, b.RepoName) })
+	current.RepoRefs = refs
+	if err := s.store.UpdateProjectVersionRefs(ctx, current); err != nil {
+		s.logger.Warn("add repository to current version failed", "project_id", prj.ID, "repo", r.Name, "error", err)
+	}
+	return true
+}
+
+// restartVersionReview puts the review of a version back to where it starts, as if the version had just
+// been recorded with the refs it holds now, and leaves a review that has to run to its caller.
+func (s *Server) restartVersionReview(ctx context.Context, prj *domain.Project, v *domain.ProjectVersion) {
+	v.ReviewRunID, v.ReviewError, v.Summary, v.ReviewedAt = "", "", "", nil
+	v.ReviewItems = []domain.ProjectVersionReviewItem{}
+	planInitialReview(v, s.previousProjectVersion(ctx, prj.ID, v.ID) != "", time.Now().UTC())
 }
 
 // versionHasChanges reports whether any repository moved between the previous and this version.
@@ -269,6 +472,7 @@ func (s *Server) handleReviewProjectVersion(w http.ResponseWriter, r *http.Reque
 
 // handleDeleteProjectVersion removes a version record. Only the newest one goes, so a mistyped
 // version number can be corrected; what its review wrote to the knowledge base or the memory stays.
+// A current version that goes makes the newest one left current, so the repositories follow that one.
 func (s *Server) handleDeleteProjectVersion(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	projectID, versionID := chi.URLParam(r, "id"), chi.URLParam(r, "version_id")

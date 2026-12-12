@@ -1,6 +1,6 @@
 // Sections of a project. Objects live on the scope bar; settings sit one level
 // deeper under the "项目设置" menu. Paths are relative to /projects/:projectId.
-export type ProjectSection = 'tickets' | 'runtime' | 'knowledge' | 'repos' | 'im' | 'notifications' | 'profile' | 'config' | 'memory';
+export type ProjectSection = 'tickets' | 'runtime' | 'knowledge' | 'repos' | 'versions' | 'im' | 'notifications' | 'profile' | 'config' | 'memory';
 
 interface ProjectSectionMeta {
   key: ProjectSection;
@@ -13,6 +13,7 @@ export const PROJECT_OBJECT_SECTIONS: ProjectSectionMeta[] = [
   { key: 'runtime', label: '运行状态', path: 'runtime' },
   { key: 'knowledge', label: '知识库', path: 'knowledge' },
   { key: 'repos', label: '代码仓库', path: 'repos' },
+  { key: 'versions', label: '版本迭代', path: 'versions' },
 ];
 
 export const PROJECT_SETTINGS_SECTIONS: ProjectSectionMeta[] = [

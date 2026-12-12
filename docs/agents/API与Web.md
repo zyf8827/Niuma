@@ -45,14 +45,15 @@
 | `PUT /projects/{id}/profile` | 更新项目档案 `profile_md` |
 | `PUT /projects/{id}/agent-config` | **整体替换** `agent_config`；模型字段（含 `models.kb_migrator` 和 `models.role_fallback_profiles`）必须是系统已定义且类型匹配的档位名或留空，`memory.reflect_cron` 必须是合法的五段式 Cron（可带 `TZ=` 前缀，留空按 `0 3 * * *`），否则 400。升级/技术协助/缺陷确认通知 Webhook、外部源 `dsn` / `headers` 只写不回显，省略原字段时保留已有值。工单通知使用 `notify_policy.ticket_event_emails`（逗号分隔）、`ticket_event_webhook_url`、`ticket_event_sign_secret`、`ticket_event_keyword`；其中 Webhook 与加签密钥在项目响应中明文回显，保存按提交值写入，传空字符串清除对应值，省略则保留原值 |
 | `POST /projects/{id}/external-sources/test` | 仅超管。测试项目外部知识源（MCP / 只读 SQL / 钉钉文档）连通性，返回 `ok` 与耗时 |
-| `GET /projects/{id}/repos` | 已登录可读。列出项目配置的代码仓库（含 `has_secret`、`last_synced_at` 与脱敏后的 `last_sync_error`，不含 `secret`） |
-| `POST /projects/{id}/repos`、`PUT`、`DELETE /projects/{id}/repos/{repo_id}` | 仅管理员。新增、更新、删除项目代码仓库；更新时 `secret` 留空保留原值，传 `clear_secret=true` 清除 |
+| `GET /projects/{id}/repos` | 已登录可读。列出项目配置的代码仓库（含 `has_secret`、`last_synced_at` 与脱敏后的 `last_sync_error`，不含 `secret`）。`prod_branch` 是生效的默认分支：项目有当前版本且该版本登记了这个仓库时，就是它在当前版本里的引用，否则是仓库自己保存的默认分支 |
+| `POST /projects/{id}/repos`、`PUT`、`DELETE /projects/{id}/repos/{repo_id}` | 仅管理员。新增、更新、删除项目代码仓库；更新时 `secret` 留空保留原值，传 `clear_secret=true` 清除。项目有当前版本时，新增的仓库同时记入当前版本；更新时改了默认分支的，与当前版本联动，规则同下面的 `PATCH` |
 | `POST /projects/{id}/repos/branches` | 仅管理员。列出远端分支与标签供下拉筛选，用 `git ls-remote` 实时查询，不依赖本地镜像与已配置的默认分支。`items` 是分支，`head` 是远端默认分支，最近提交的排在前面，镜像里没有的提交算最新且不带 `updated_at`；`tags` 是标签，带注释的标签按它指向的提交列出。请求带 `repo_id` 时用已保存的地址与凭证，未保存的仓库传 `url` / `auth_type` / `username` / `secret`，留空字段沿用已保存的值（含 `secret`），因此查分支不需要重输凭证；远端不可达返回 522，错误文本已脱敏 |
-| `PATCH /projects/{id}/repos/{repo_id}` | 仅管理员。单独切换默认分支：请求体只收 `prod_branch`，其余字段与凭证保持不变 |
-| `GET /projects/{id}/versions` | 已登录可读。产品版本列表，最新在前。每条带 `repo_refs`（各仓库的引用 `ref`、解析后的提交 `commit`、上一版本的提交 `from_commit`、区间提交数 `commit_count`）、复核状态 `review_status`（`pending`、`running`、`completed`、`failed`、`skipped`）、总结 `summary` 与逐条结论 `review_items`（`kind` 为 `kb` 或 `memory`、`target`、`verdict` 为 `updated`、`unchanged`、`needs_human`、`reason`、`evidence`，以及写入产生的 Git 提交 `ref`） |
-| `POST /projects/{id}/versions` | 仅超管。记录新版本并启动复核，返回 201。请求体 `{version, repos:[{repo_id, ref}]}`，`ref` 是分支、标签或提交号，请求里没写的仓库沿用上一版本的引用与提交。版本号须是点分数字（可带前导 `v`，如 `2.5.1`、`v2.5.10`）且大于当前版本，否则 400，不支持回退；引用在仓库里找不到返回 400。首个版本和与上一版本之间没有代码变更的版本直接记为 `skipped`，不调用模型 |
+| `PATCH /projects/{id}/repos/{repo_id}` | 仅管理员。单独切换默认分支：请求体只收 `prod_branch`，其余字段与凭证保持不变。项目有当前版本时，这个分支同时是当前版本里该仓库的引用：当前版本随之更新；分支解析到另一个提交时，这个版本的复核从头再跑一遍（没有上一版本可比的除外）。当前版本的复核进行中返回 409 |
+| `GET /projects/{id}/versions` | 已登录可读。产品版本列表，最新在前。每条带 `is_current`（是否当前版本）、`repo_refs`（各仓库的引用 `ref`、解析后的提交 `commit`、上一版本的提交 `from_commit`、区间提交数 `commit_count`）、复核状态 `review_status`（`pending`、`running`、`completed`、`failed`、`skipped`）、总结 `summary` 与逐条结论 `review_items`（`kind` 为 `kb` 或 `memory`、`target`、`verdict` 为 `updated`、`unchanged`、`needs_human`、`reason`、`evidence`，以及写入产生的 Git 提交 `ref`） |
+| `POST /projects/{id}/versions` | 仅超管。记录新版本并启动复核，返回 201。请求体 `{version, repos:[{repo_id, ref}], current}`，`ref` 是分支、标签或写全的提交号，项目的每个代码仓库都必须出现在 `repos` 里，缺的返回 400 并点名，不沿用上一版本的引用。版本号须是点分数字（可带前导 `v`，如 `2.5.1`、`v2.5.10`）且大于已记录的最高版本，否则 400，不支持回退；引用在仓库里找不到返回 400。首个版本自动成为当前版本，之后的版本只有传 `current: true` 才成为当前版本。首个版本和与上一版本之间没有代码变更的版本直接记为 `skipped`，不调用模型 |
+| `POST /projects/{id}/versions/{version_id}/current` | 仅超管。把一个版本设为当前版本，返回 200，版本不存在返回 404。各代码仓库的默认分支一起变成它们在这个版本里的引用 |
 | `POST /projects/{id}/versions/{version_id}/review` | 仅超管。重新分析，返回 202；该版本的分析进行中返回 409 |
-| `DELETE /projects/{id}/versions/{version_id}` | 仅超管。只能删除最新的一条版本记录，否则 409；分析进行中不能删除。只删记录，这个版本的分析已经写入的知识库与角色记忆不回滚 |
+| `DELETE /projects/{id}/versions/{version_id}` | 仅超管。只能删除最新的一条版本记录，否则 409；分析进行中不能删除。删掉的是当前版本时，剩下最新的一条接替；一条不剩时各仓库保持当时的默认分支。只删记录，这个版本的分析已经写入的知识库与角色记忆不回滚 |
 | `GET`、`PUT /projects/{id}/agent-memory/{role}` | 读取、人工编辑私有记忆（写 Git 提交与变更记录） |
 | `GET /projects/{id}/agent-memory/{role}/changes` | 记忆变更记录，按时间倒序分页。`limit` 默认 10、最大 100，`offset` 默认 0；返回 `items`（空页为 `[]`）与 `total` |
 | `GET /projects/{id}/agent-memory/{role}/changes/{commit}/diff` | 指定提交对该角色 `MEMORY.md` 的统一 diff：`commit`、`date`、`author`、`message`、`diff`（该提交未改动文件时为空串）。`commit` 不是十六进制对象名返回 `400`，提交不存在返回 `404` |
@@ -107,6 +108,8 @@
 | `POST /system/dws/login/cancel` | 仅超管。取消进行中的 `dws` 设备流登录 |
 | `POST /system/dws/logout` | 仅超管。清除当前 `dws` 配置目录的钉钉登录态 |
 
+当前版本把版本迭代和代码仓库连在一起。项目有版本记录时恰有一个当前版本，各代码仓库的默认分支就是它在当前版本里的引用，两边是同一个事实：切换当前版本，所有仓库一起切；在代码仓库页切换某个仓库的分支，当前版本里它的引用跟着变。把当前版本存成 `project_versions.is_current`，仓库读取时套用，`project_repos.prod_branch` 只在没有当前版本时生效。改动当前版本里各仓库引用的请求（切换分支、新增仓库）在同一个项目内串行执行。
+
 ## 4. 配置接口的语义
 
 - `PUT /system/config` 里 `sandbox / channel / harness / notify / retention` 是**整段替换**；`llm` 是逐字段合并，provider 的 `api_key` 可写但不回显（留空保留原值，响应通过 `has_api_key` 表示是否已配置）。调用方必须回传完整段落。`retention.agent_events_days` 是保留窗口（管理台显示为「历史数据保留天数」，默认 180 天），同时决定运行明细、非图片工单附件的清理和超期未更新工单工作区的删除。 `channel.dingtalk_poll_interval_sec` 为所有项目共用的 dws 拉取间隔，范围 10–300 秒，默认 30 秒。`server` 只接受 `public_base_url`：空字符串清空，省略该段则保留原值。地址须是 `http` 或 `https` 根地址，不能带账号、路径、参数或锚点，末尾斜杠会被去掉。管理台在「系统设置 → 基础设置」编辑。该地址用于独立 IM 账号回调、机器人消息和结论卡片中的工单链接，以及邮件和群通知里的处理链接。响应另有 `default_public_base_url`：配置为空时链接使用这个本机地址（`http://127.0.0.1` 加监听端口）。正式部署必须填写外部地址。
@@ -142,11 +145,11 @@ web/src/
 └── pages/                 # Dashboard、TicketDetail、Projects、ProjectDetail、SystemSettings、Login
 ```
 
-路由：`/`、`/projects`、`/tickets/:id`、`/system`（`/agents`、`/tickets`、`/knowledge` 重定向至 `/projects`），以及项目分区 `/projects/:projectId/{section}`。对象分区是 `tickets`（工单）、`runtime`（运行状态）、`knowledge`（知识库）、`repos`（代码仓库）；配置分区在 `settings/` 下，有 `im`、`profile`、`agents`、`memory`。`/projects/:projectId` 跳转到 `tickets`，旧的 `?tab=<分区键>` 链接跳转到对应路径，分区键不变。分区与路径的对应关系只在 `layouts/projectSections.ts` 定义，作用域栏、命令面板和页面都从那里取。一次只看当前项目。
+路由：`/`、`/projects`、`/tickets/:id`、`/system`（`/agents`、`/tickets`、`/knowledge` 重定向至 `/projects`），以及项目分区 `/projects/:projectId/{section}`。对象分区是 `tickets`（工单）、`runtime`（运行状态）、`knowledge`（知识库）、`repos`（代码仓库）、`versions`（版本迭代）；配置分区在 `settings/` 下，有 `im`、`profile`、`agents`、`memory`。`/projects/:projectId` 跳转到 `tickets`，旧的 `?tab=<分区键>` 链接跳转到对应路径，分区键不变。分区与路径的对应关系只在 `layouts/projectSections.ts` 定义，作用域栏、命令面板和页面都从那里取。一次只看当前项目。
 
 工单时间线的知识沉淀记录会链接到项目知识库的具体条目，知识库通过 `doc` 查询参数定位文件。历史事件以保存的路径显示入口。「版本迭代」的分析详情也用同样的方式链接被核对的知识条目，记忆条目链到「项目设置 → 角色记忆」。
 
-「代码仓库」分区是上下两块：`ProjectReposPanel`（仓库表格）和 `ProjectVersionsPanel`（版本迭代）。超管以外的账号只能读，看不到「添加仓库」「新建版本」「重新分析」「删除」。版本表格在有分析进行时每 3 秒刷新一次，其余时间每分钟刷新。
+「代码仓库」分区是 `ProjectReposPanel`（仓库表格），「版本迭代」分区是 `ProjectVersionsPanel`，两个独立页面。超管以外的账号只能读，看不到「添加仓库」「新建版本」「设为当前版本」「重新分析」「删除」。项目有当前版本时，代码仓库页说明默认分支跟随当前版本，切换分支的弹窗说明当前版本会一起更新。版本表格在有分析进行时每 3 秒刷新一次，其余时间每分钟刷新；新建版本时每个仓库都必须选引用（表单预填：之后的版本带入最新一条里的引用，第一个版本带入各仓库当前的默认分支），第一个版本自动成为当前版本，之后的版本可以勾选「创建后设为当前版本」。
 
 约定：
 

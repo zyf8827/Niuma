@@ -66,9 +66,12 @@ type ProjectVersionReviewItem struct {
 
 // ProjectVersion is one product version of a project, with the review of the changes it brought.
 type ProjectVersion struct {
-	ID           string                     `json:"id"`
-	ProjectID    string                     `json:"project_id"`
-	Version      string                     `json:"version"`
+	ID        string `json:"id"`
+	ProjectID string `json:"project_id"`
+	Version   string `json:"version"`
+	// IsCurrent says the repositories of the project follow this version: the default branch of a repository
+	// it lists is the ref the version holds for it. A project has one current version as soon as it has any.
+	IsCurrent    bool                       `json:"is_current"`
 	RepoRefs     []ProjectVersionRepo       `json:"repo_refs"`
 	ReviewStatus ProjectVersionReviewStatus `json:"review_status"`
 	ReviewRunID  string                     `json:"review_run_id,omitempty"`
@@ -78,6 +81,16 @@ type ProjectVersion struct {
 	ReviewedAt   *time.Time                 `json:"reviewed_at,omitempty"`
 	CreatedBy    string                     `json:"created_by"`
 	CreatedAt    time.Time                  `json:"created_at"`
+}
+
+// CurrentProjectVersion is the version of versions that the repositories follow, or nil when there is none.
+func CurrentProjectVersion(versions []*ProjectVersion) *ProjectVersion {
+	for _, v := range versions {
+		if v.IsCurrent {
+			return v
+		}
+	}
+	return nil
 }
 
 // ErrInvalidVersion is returned for a version number that cannot be ordered against another one.

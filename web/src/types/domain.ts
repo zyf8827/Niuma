@@ -358,6 +358,9 @@ export interface ProjectVersion {
   id: string;
   project_id: string;
   version: string;
+  // The repositories of the project follow the current version: the default branch of a repository is
+  // its ref in that version. A project has one current version as soon as it has any.
+  is_current: boolean;
   repo_refs: ProjectVersionRepo[];
   review_status: ProjectVersionReviewStatus;
   review_run_id?: string;
@@ -371,8 +374,10 @@ export interface ProjectVersion {
 
 export interface ProjectVersionInput {
   version: string;
-  // The repositories named for the version. One left out keeps the ref of the previous version.
+  // Where every repository of the project stands in the version; none may be left out.
   repos: { repo_id: string; ref: string }[];
+  // Asks for the new version to be the current one. The first version of a project is current anyway.
+  current?: boolean;
 }
 
 export type TicketStatus =

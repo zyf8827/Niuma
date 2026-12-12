@@ -102,6 +102,9 @@ type Store interface {
 	FinishIMDelivery(ctx context.Context, out domain.IMDelivery, event *domain.TicketEvent) error
 
 	// Project Code Repositories
+	// While a project has a current version, the default branch of a repository that version lists is the
+	// ref the version holds for it: the listing and GetProjectRepo return that branch, and what is stored
+	// with the repository only applies while no version is current.
 	ListProjectRepos(ctx context.Context, projectID string) ([]*domain.ProjectRepo, error)
 	GetProjectRepo(ctx context.Context, projectID, repoID string) (*domain.ProjectRepo, error)
 	CreateProjectRepo(ctx context.Context, r *domain.ProjectRepo) error
@@ -115,10 +118,18 @@ type Store interface {
 	// ListProjectVersions returns the product versions of a project, newest first, each with its review.
 	ListProjectVersions(ctx context.Context, projectID string) ([]*domain.ProjectVersion, error)
 	GetProjectVersion(ctx context.Context, projectID, versionID string) (*domain.ProjectVersion, error)
-	// CreateProjectVersion stores a new version. The version number has to be unique in its project.
+	// CreateProjectVersion stores a new version. The version number has to be unique in its project. A new
+	// current version leaves the project with no other current one.
 	CreateProjectVersion(ctx context.Context, v *domain.ProjectVersion) error
+	// SetCurrentProjectVersion makes one version the current one of its project, and the only current one.
+	SetCurrentProjectVersion(ctx context.Context, projectID, versionID string) error
+	// UpdateProjectVersionRefs saves where the repositories of a version stand. The refs of a version change
+	// with the default branches of its repositories while it is current.
+	UpdateProjectVersionRefs(ctx context.Context, v *domain.ProjectVersion) error
 	// UpdateProjectVersionReview saves the outcome of a review: status, run, error, summary, items and time.
 	UpdateProjectVersionReview(ctx context.Context, v *domain.ProjectVersion) error
+	// DeleteProjectVersion removes a version. When the current one goes, the newest one left is current
+	// after it; when none is left, the repositories keep the branches they had.
 	DeleteProjectVersion(ctx context.Context, projectID, versionID string) error
 
 	// Tickets & Timeline

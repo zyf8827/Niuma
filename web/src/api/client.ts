@@ -123,6 +123,8 @@ export const api = {
     request<{ items: ProjectVersion[] }>(`/api/v1/projects/${projectId}/versions`),
   createProjectVersion: (projectId: string, body: ProjectVersionInput) =>
     request<ProjectVersion>(`/api/v1/projects/${projectId}/versions`, { method: 'POST', body: JSON.stringify(body) }),
+  setCurrentProjectVersion: (projectId: string, versionId: string) =>
+    request<ProjectVersion>(`/api/v1/projects/${projectId}/versions/${versionId}/current`, { method: 'POST' }),
   reviewProjectVersion: (projectId: string, versionId: string) =>
     request<ProjectVersion>(`/api/v1/projects/${projectId}/versions/${versionId}/review`, { method: 'POST' }),
   deleteProjectVersion: (projectId: string, versionId: string) =>

@@ -80,6 +80,9 @@ type Server struct {
 	memoryReflections sync.Map
 	// versionReviewMus holds, per project, the lock that keeps its version reviews one at a time.
 	versionReviewMus sync.Map
+	// versionLinkMus holds, per project, the lock that keeps changes to where its repositories stand in
+	// the current version one at a time.
+	versionLinkMus sync.Map
 }
 
 func (s *Server) SetScheduler(sched ScheduleLookup) {
@@ -169,6 +172,7 @@ func (s *Server) Router() http.Handler {
 			r.With(requireSuperAdmin).Patch("/projects/{id}/repos/{repo_id}", s.handleUpdateProjectRepoBranch)
 			r.Get("/projects/{id}/versions", s.handleListProjectVersions)
 			r.With(requireSuperAdmin).Post("/projects/{id}/versions", s.handleCreateProjectVersion)
+			r.With(requireSuperAdmin).Post("/projects/{id}/versions/{version_id}/current", s.handleSetCurrentProjectVersion)
 			r.With(requireSuperAdmin).Post("/projects/{id}/versions/{version_id}/review", s.handleReviewProjectVersion)
 			r.With(requireSuperAdmin).Delete("/projects/{id}/versions/{version_id}", s.handleDeleteProjectVersion)
 

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -36,15 +37,27 @@ type versionFixture struct {
 	repo   *domain.ProjectRepo
 	oldSHA string
 	fixSHA string
-	admin  string
-	dev    string
-	doReq  func(method, path, token, body string) *httptest.ResponseRecorder
+	// patchSHA is the fix commit and one more, on the branch patch.
+	patchSHA string
+	admin    string
+	dev      string
+	doReq    func(method, path, token, body string) *httptest.ResponseRecorder
 }
 
 type scriptedVersionModel struct {
 	mu    sync.Mutex
 	steps []string
 	calls int
+	// hold, when set before the first request, keeps that request waiting until it is closed, so that a
+	// review stays in flight for as long as a test needs.
+	hold chan struct{}
+}
+
+// count is how many requests the model has answered so far.
+func (m *scriptedVersionModel) count() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.calls
 }
 
 func (m *scriptedVersionModel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -52,6 +65,14 @@ func (m *scriptedVersionModel) ServeHTTP(w http.ResponseWriter, r *http.Request)
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		return
+	}
+	if m.hold != nil {
+		m.mu.Lock()
+		first := m.calls == 0
+		m.mu.Unlock()
+		if first {
+			<-m.hold
+		}
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -138,6 +159,15 @@ func newVersionFixture(t *testing.T, withModel bool) (*versionFixture, *Server, 
 	runGitReleaseFixture(t, src, "commit", "-qm", "fix: export timeout")
 	fx.fixSHA = runGitReleaseFixture(t, src, "rev-parse", "HEAD")
 	runGitReleaseFixture(t, src, "tag", "v2.5.2")
+	// A further fix on a branch of its own: somewhere a repository's default branch can move to.
+	runGitReleaseFixture(t, src, "checkout", "-q", "-b", "patch")
+	if err := os.WriteFile(filepath.Join(src, "export.go"), []byte("package main\nfunc export() { /* retry once */ }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitReleaseFixture(t, src, "add", ".")
+	runGitReleaseFixture(t, src, "commit", "-qm", "fix: export retry")
+	fx.patchSHA = runGitReleaseFixture(t, src, "rev-parse", "HEAD")
+	runGitReleaseFixture(t, src, "checkout", "-q", "main")
 
 	fx.repo = &domain.ProjectRepo{
 		ID: "r1", ProjectID: fx.prj.ID, Name: "backend", URL: src, ProdBranch: "main",
@@ -188,6 +218,45 @@ func newVersionFixture(t *testing.T, withModel bool) (*versionFixture, *Server, 
 		return rec
 	}
 	return fx, s, model
+}
+
+// versionBody is what records a version: its number, whether it is to be current, and a ref per repository.
+func versionBody(version string, current bool, repos ...map[string]string) string {
+	raw, _ := json.Marshal(map[string]any{"version": version, "current": current, "repos": repos})
+	return string(raw)
+}
+
+// repoBranch is the default branch the repository is listed with.
+func repoBranch(t *testing.T, fx *versionFixture, repoID string) string {
+	t.Helper()
+	rec := fx.doReq(http.MethodGet, "/api/v1/projects/"+fx.prj.ID+"/repos", fx.admin, "")
+	var out struct {
+		Items []domain.ProjectRepo `json:"items"`
+	}
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &out) != nil {
+		t.Fatalf("listing repositories: %d %s", rec.Code, rec.Body.String())
+	}
+	for _, r := range out.Items {
+		if r.ID == repoID {
+			return r.ProdBranch
+		}
+	}
+	t.Fatalf("repository %s is not listed: %s", repoID, rec.Body.String())
+	return ""
+}
+
+// waitVersionRunning returns once the review of a version is under way.
+func waitVersionRunning(t *testing.T, fx *versionFixture, versionID string) {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline) {
+		v, err := fx.st.GetProjectVersion(t.Context(), fx.prj.ID, versionID)
+		if err == nil && v.ReviewStatus == domain.ProjectVersionReviewRunning {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("the review of version %s did not start", versionID)
 }
 
 // waitProjectVersionReview returns the version once its review is no longer in flight.
@@ -248,10 +317,15 @@ func TestProjectVersions_BaselineThenReviewTheNextVersion(t *testing.T) {
 	if len(first.RepoRefs) != 1 || first.RepoRefs[0].Commit != fx.oldSHA || first.RepoRefs[0].FromCommit != "" || first.RepoRefs[0].Ref != "v2.5.1" {
 		t.Fatalf("first version repo refs = %+v, want %s resolved from tag v2.5.1 with no baseline", first.RepoRefs, fx.oldSHA)
 	}
+	// A project that has versions has a current one, so the first is current: the repository's default
+	// branch is its ref in that version.
+	if !first.IsCurrent || repoBranch(t, fx, fx.repo.ID) != "v2.5.1" {
+		t.Fatalf("first version current=%v, repository default branch %q; want current and v2.5.1", first.IsCurrent, repoBranch(t, fx, fx.repo.ID))
+	}
 
 	// Versions only grow, and a ref has to exist in the repository.
 	rec = fx.doReq(http.MethodPost, base, fx.admin, pick("v2.5.0", "v2.5.1"))
-	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "必须大于当前版本 v2.5.1") {
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "必须大于已记录的最高版本 v2.5.1") {
 		t.Fatalf("a version going back: %d %s, want 400", rec.Code, rec.Body.String())
 	}
 	rec = fx.doReq(http.MethodPost, base, fx.admin, pick("v2.5.2", "no-such-tag"))
@@ -259,7 +333,7 @@ func TestProjectVersions_BaselineThenReviewTheNextVersion(t *testing.T) {
 		t.Fatalf("a ref the repository does not have: %d %s, want 400", rec.Code, rec.Body.String())
 	}
 	rec = fx.doReq(http.MethodPost, base, fx.admin, pick("v2.5.2", "   "))
-	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "请为每个纳入版本的仓库选择版本引用") {
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "请为每个代码仓库指定版本引用") {
 		t.Fatalf("a blank ref: %d %s, want 400", rec.Code, rec.Body.String())
 	}
 	if model.calls != 0 {
@@ -274,6 +348,10 @@ func TestProjectVersions_BaselineThenReviewTheNextVersion(t *testing.T) {
 	second := decodeVersion(t, rec)
 	if second.ReviewStatus != domain.ProjectVersionReviewPending {
 		t.Fatalf("second version started as %s, want pending", second.ReviewStatus)
+	}
+	// A later version does not take over as current on its own, so the repository stays where it was.
+	if second.IsCurrent || repoBranch(t, fx, fx.repo.ID) != "v2.5.1" {
+		t.Fatalf("second version current=%v and the repository default branch moved to %q", second.IsCurrent, repoBranch(t, fx, fx.repo.ID))
 	}
 	if r := second.RepoRefs[0]; r.Commit != fx.fixSHA || r.FromCommit != fx.oldSHA || r.CommitCount != 1 {
 		t.Fatalf("second version repo ref = %+v, want %s from %s with one commit", r, fx.fixSHA, fx.oldSHA)
@@ -309,6 +387,29 @@ func TestProjectVersions_BaselineThenReviewTheNextVersion(t *testing.T) {
 		t.Fatalf("listing versions as an engineer: %d %s", rec.Code, rec.Body.String())
 	}
 
+	// Making a version current moves every repository to it. Only a super administrator does that, and
+	// an older version can be current again.
+	rec = fx.doReq(http.MethodPost, base+"/"+second.ID+"/current", fx.dev, "")
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("an engineer switching the current version: %d, want 403", rec.Code)
+	}
+	rec = fx.doReq(http.MethodPost, base+"/missing/current", fx.admin, "")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("making an unknown version current: %d, want 404", rec.Code)
+	}
+	rec = fx.doReq(http.MethodPost, base+"/"+second.ID+"/current", fx.admin, "")
+	if rec.Code != http.StatusOK || !decodeVersion(t, rec).IsCurrent || repoBranch(t, fx, fx.repo.ID) != "v2.5.2" {
+		t.Fatalf("making the second version current: %d %s, repository default branch %q", rec.Code, rec.Body.String(), repoBranch(t, fx, fx.repo.ID))
+	}
+	rec = fx.doReq(http.MethodPost, base+"/"+first.ID+"/current", fx.admin, "")
+	if rec.Code != http.StatusOK || repoBranch(t, fx, fx.repo.ID) != "v2.5.1" {
+		t.Fatalf("making the first version current again: %d %s, repository default branch %q", rec.Code, rec.Body.String(), repoBranch(t, fx, fx.repo.ID))
+	}
+	versions, err := fx.st.ListProjectVersions(t.Context(), fx.prj.ID)
+	if err != nil || len(versions) != 2 || versions[0].IsCurrent || !versions[1].IsCurrent {
+		t.Fatalf("versions = %+v, err=%v; want only the first current", versions, err)
+	}
+
 	// Only the newest version goes, so a mistyped number can be corrected; an older one stays.
 	rec = fx.doReq(http.MethodDelete, base+"/"+first.ID, fx.admin, "")
 	if rec.Code != http.StatusConflict {
@@ -317,6 +418,10 @@ func TestProjectVersions_BaselineThenReviewTheNextVersion(t *testing.T) {
 	rec = fx.doReq(http.MethodDelete, base+"/"+second.ID, fx.admin, "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("deleting the newest version: %d %s", rec.Code, rec.Body.String())
+	}
+	// The first version is the only one left, so it is current; the repository had stayed on it.
+	if versions, err = fx.st.ListProjectVersions(t.Context(), fx.prj.ID); err != nil || len(versions) != 1 || !versions[0].IsCurrent || repoBranch(t, fx, fx.repo.ID) != "v2.5.1" {
+		t.Fatalf("after the delete versions = %+v err=%v, repository default branch %q; want the first current", versions, err, repoBranch(t, fx, fx.repo.ID))
 	}
 	// What the review wrote stays written after the record is gone.
 	if doc, _, err := fx.kb.Read(fx.prj.Key, "known-issues/open-export.md"); err != nil || !strings.Contains(doc, "first_fixed_in: 2.5.2") {
@@ -407,54 +512,275 @@ func TestProjectVersions_ReviewFailsClearlyWithoutACuratorModel(t *testing.T) {
 	}
 }
 
-func TestProjectVersions_RepositoriesLeftOutFollowThePreviousVersion(t *testing.T) {
+func TestProjectVersions_EveryRepositoryHasToBeNamed(t *testing.T) {
 	fx, _, _ := newVersionFixture(t, true)
 	ctx := t.Context()
+	// A second repository exists, so every version has to say where both stand.
 	now := time.Now().UTC()
-	// A second repository exists, but only the first one is picked for the new version.
 	other := &domain.ProjectRepo{ID: "r2", ProjectID: fx.prj.ID, Name: "frontend", URL: fx.repo.URL, ProdBranch: "main", AuthType: domain.RepoAuthNone, CreatedAt: now, UpdatedAt: now}
 	if err := fx.st.CreateProjectRepo(ctx, other); err != nil {
 		t.Fatal(err)
 	}
 	base := "/api/v1/projects/" + fx.prj.ID + "/versions"
+	backend, frontend := map[string]string{"repo_id": fx.repo.ID}, map[string]string{"repo_id": other.ID}
 
-	// First version: only backend is named, so frontend is not part of it.
-	rec := fx.doReq(http.MethodPost, base, fx.admin, `{"version":"2.5.1","repos":[{"repo_id":"r1","ref":"v2.5.1"}]}`)
-	if rec.Code != http.StatusCreated || len(decodeVersion(t, rec).RepoRefs) != 1 {
-		t.Fatalf("first version: %d %s", rec.Code, rec.Body.String())
+	rec := fx.doReq(http.MethodPost, base, fx.admin, versionBody("v2.5.1", false, map[string]string{"repo_id": fx.repo.ID, "ref": "v2.5.1"}))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "每个代码仓库都必须指定版本引用") || !strings.Contains(rec.Body.String(), "frontend") {
+		t.Fatalf("a version that leaves a repository out: %d %s, want 400 naming frontend", rec.Code, rec.Body.String())
 	}
-	// Second version names both: the hex form of a commit resolves too.
-	rec = fx.doReq(http.MethodPost, base, fx.admin, `{"version":"V2.5.2","repos":[{"repo_id":"r2","ref":"main"},{"repo_id":"r1","ref":"`+fx.fixSHA+`"}]}`)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("second version: %d %s", rec.Code, rec.Body.String())
+	if versions, err := fx.st.ListProjectVersions(ctx, fx.prj.ID); err != nil || len(versions) != 0 {
+		t.Fatalf("versions = %+v, err=%v; want none recorded", versions, err)
 	}
-	second := decodeVersion(t, rec)
-	if len(second.RepoRefs) != 2 || second.RepoRefs[0].RepoName != "backend" || second.RepoRefs[1].RepoName != "frontend" {
-		t.Fatalf("second version repo refs = %+v, want backend then frontend", second.RepoRefs)
-	}
-	if r := second.RepoRefs[0]; r.Commit != fx.fixSHA || r.FromCommit != fx.oldSHA || r.Ref != fx.fixSHA {
-		t.Fatalf("backend = %+v, want the commit given by hash with the first version as baseline", r)
-	}
-	// Frontend is new to the versions, so it has a commit but nothing to compare with.
-	if r := second.RepoRefs[1]; r.Commit != fx.fixSHA || r.FromCommit != "" || r.CommitCount != 0 {
-		t.Fatalf("frontend = %+v, want no baseline", r)
-	}
-	waitProjectVersionReview(t, fx, second.ID)
 
-	// The third version names frontend only: backend keeps the ref and commit of the second.
-	rec = fx.doReq(http.MethodPost, base, fx.admin, `{"version":"v2.5.3","repos":[{"repo_id":"r2","ref":"v2.5.2"}]}`)
+	// Both repositories named: the version is current, and each repository follows its ref in it.
+	backend["ref"], frontend["ref"] = "v2.5.1", "main"
+	rec = fx.doReq(http.MethodPost, base, fx.admin, versionBody("v2.5.1", false, backend, frontend))
+	if rec.Code != http.StatusCreated || !decodeVersion(t, rec).IsCurrent {
+		t.Fatalf("creating the first version: %d %s", rec.Code, rec.Body.String())
+	}
+	if repoBranch(t, fx, fx.repo.ID) != "v2.5.1" || repoBranch(t, fx, other.ID) != "main" {
+		t.Fatalf("repository default branches %q and %q, want the first version's refs", repoBranch(t, fx, fx.repo.ID), repoBranch(t, fx, other.ID))
+	}
+
+	// A later version stays off the repositories until it is asked for: here one names a commit by its
+	// full hash and a branch, and is current from the start.
+	backend["ref"], frontend["ref"] = fx.fixSHA, "patch"
+	rec = fx.doReq(http.MethodPost, base, fx.admin, versionBody("v2.5.2", true, backend, frontend))
+	if rec.Code != http.StatusCreated || !decodeVersion(t, rec).IsCurrent {
+		t.Fatalf("creating a version that is to be current: %d %s", rec.Code, rec.Body.String())
+	}
+	versions, err := fx.st.ListProjectVersions(ctx, fx.prj.ID)
+	if err != nil || len(versions) != 2 || !versions[0].IsCurrent || versions[1].IsCurrent {
+		t.Fatalf("versions = %+v, err=%v; want only the newest current", versions, err)
+	}
+	if repoBranch(t, fx, fx.repo.ID) != fx.fixSHA || repoBranch(t, fx, other.ID) != "patch" {
+		t.Fatalf("repository default branches %q and %q, want the hash and the branch of the current version", repoBranch(t, fx, fx.repo.ID), repoBranch(t, fx, other.ID))
+	}
+	// Each repository's baseline is where the previous version had it: frontend has the retry to review.
+	if r := versions[0].RepoRefs[1]; r.RepoName != "frontend" || r.Commit != fx.patchSHA || r.FromCommit != fx.fixSHA || r.CommitCount != 1 {
+		t.Fatalf("frontend in the second version = %+v, want the retry commit from main", r)
+	}
+	waitProjectVersionReview(t, fx, versions[0].ID)
+}
+
+func TestProjectVersions_RepoBranchSwitchUpdatesTheCurrentVersion(t *testing.T) {
+	fx, _, model := newVersionFixture(t, true)
+	base := "/api/v1/projects/" + fx.prj.ID + "/versions"
+	repos := "/api/v1/projects/" + fx.prj.ID + "/repos"
+	for _, ref := range []string{"v2.5.1", "v2.5.2"} {
+		if rec := fx.doReq(http.MethodPost, base, fx.admin, versionBody(ref, false, map[string]string{"repo_id": fx.repo.ID, "ref": ref})); rec.Code != http.StatusCreated {
+			t.Fatalf("creating %s: %d %s", ref, rec.Code, rec.Body.String())
+		}
+	}
+	versions, err := fx.st.ListProjectVersions(t.Context(), fx.prj.ID)
+	if err != nil || len(versions) != 2 {
+		t.Fatalf("versions = %+v, err=%v", versions, err)
+	}
+	current, first := versions[0], versions[1]
+	if reviewed := waitProjectVersionReview(t, fx, current.ID); reviewed.ReviewStatus != domain.ProjectVersionReviewCompleted || len(reviewed.ReviewItems) != 2 {
+		t.Fatalf("first review = %+v", reviewed)
+	}
+	callsAfterReview := model.count()
+	if repoBranch(t, fx, fx.repo.ID) != "v2.5.1" {
+		t.Fatalf("repository default branch = %q before the second version is current", repoBranch(t, fx, fx.repo.ID))
+	}
+
+	// The default branch of a repository is the ref the current version holds for it. A branch that
+	// points at the same commit is only a new name for it: nothing moved, nothing to review.
+	rec := fx.doReq(http.MethodPost, base+"/"+current.ID+"/current", fx.admin, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("making the second version current: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = fx.doReq(http.MethodPatch, repos+"/"+fx.repo.ID, fx.admin, `{"prod_branch":"main"}`)
+	if rec.Code != http.StatusOK || repoBranch(t, fx, fx.repo.ID) != "main" {
+		t.Fatalf("switching the default branch to main: %d %s", rec.Code, rec.Body.String())
+	}
+	stored, err := fx.st.GetProjectVersion(t.Context(), fx.prj.ID, current.ID)
+	if err != nil || len(stored.RepoRefs) != 1 || stored.RepoRefs[0].Ref != "main" || stored.RepoRefs[0].Commit != fx.fixSHA || stored.RepoRefs[0].CommitCount != 1 {
+		t.Fatalf("current version after the switch = %+v, err=%v; want main at the fix commit", stored.RepoRefs, err)
+	}
+	if stored.ReviewStatus != domain.ProjectVersionReviewCompleted || len(stored.ReviewItems) != 2 || model.count() != callsAfterReview {
+		t.Fatalf("a branch on the same commit restarted the review: %s, %d items, %d model calls (were %d)",
+			stored.ReviewStatus, len(stored.ReviewItems), model.count(), callsAfterReview)
+	}
+	// The earlier version is a record of the past and keeps what it had.
+	if kept, err := fx.st.GetProjectVersion(t.Context(), fx.prj.ID, first.ID); err != nil || kept.RepoRefs[0].Ref != "v2.5.1" || kept.RepoRefs[0].Commit != fx.oldSHA {
+		t.Fatalf("the earlier version followed the switch: %+v, err=%v", kept.RepoRefs, err)
+	}
+
+	// A branch with a further commit is a change the version never reviewed, so the version's review
+	// runs again over what lies between the previous version and the new commit.
+	rec = fx.doReq(http.MethodPatch, repos+"/"+fx.repo.ID, fx.admin, `{"prod_branch":"patch"}`)
+	if rec.Code != http.StatusOK || repoBranch(t, fx, fx.repo.ID) != "patch" {
+		t.Fatalf("switching the default branch to patch: %d %s", rec.Code, rec.Body.String())
+	}
+	stored, err = fx.st.GetProjectVersion(t.Context(), fx.prj.ID, current.ID)
+	if err != nil || stored.RepoRefs[0].Ref != "patch" || stored.RepoRefs[0].Commit != fx.patchSHA || stored.RepoRefs[0].FromCommit != fx.oldSHA ||
+		stored.RepoRefs[0].CommitCount != 2 || !stored.ReviewStatus.InFlight() || len(stored.ReviewItems) != 0 {
+		t.Fatalf("current version after the switch to patch = %+v, err=%v; want the retry commit, two commits on, under review", stored, err)
+	}
+	reviewed := waitProjectVersionReview(t, fx, current.ID)
+	if reviewed.ReviewStatus != domain.ProjectVersionReviewCompleted || model.count() <= callsAfterReview {
+		t.Fatalf("second review = %s with %d model calls (were %d), want completed after more calls", reviewed.ReviewStatus, model.count(), callsAfterReview)
+	}
+
+	// Saving the repository form with the branch it already has changes nothing in the version.
+	callsAfterSwitch := model.count()
+	form := fmt.Sprintf(`{"name":%q,"url":%q,"prod_branch":"patch","auth_type":"none"}`, fx.repo.Name, fx.repo.URL)
+	rec = fx.doReq(http.MethodPut, repos+"/"+fx.repo.ID, fx.admin, form)
+	if rec.Code != http.StatusOK || model.count() != callsAfterSwitch {
+		t.Fatalf("saving the repository form: %d %s, %d model calls (were %d)", rec.Code, rec.Body.String(), model.count(), callsAfterSwitch)
+	}
+	if stored, err = fx.st.GetProjectVersion(t.Context(), fx.prj.ID, current.ID); err != nil || stored.ReviewStatus != domain.ProjectVersionReviewCompleted || stored.RepoRefs[0].Ref != "patch" {
+		t.Fatalf("current version after the form was saved = %+v, err=%v", stored, err)
+	}
+}
+
+func TestProjectVersions_RepoBranchHeldWhileTheVersionIsReviewed(t *testing.T) {
+	fx, _, model := newVersionFixture(t, true)
+	// The model's first answer is held back, so the review of the second version stays in flight.
+	model.hold = make(chan struct{})
+	base := "/api/v1/projects/" + fx.prj.ID + "/versions"
+	repos := "/api/v1/projects/" + fx.prj.ID + "/repos"
+	pick := map[string]string{"repo_id": fx.repo.ID, "ref": "v2.5.2"}
+	if rec := fx.doReq(http.MethodPost, base, fx.admin, versionBody("v2.5.1", false, map[string]string{"repo_id": fx.repo.ID, "ref": "v2.5.1"})); rec.Code != http.StatusCreated {
+		t.Fatalf("creating v2.5.1: %d %s", rec.Code, rec.Body.String())
+	}
+	rec := fx.doReq(http.MethodPost, base, fx.admin, versionBody("v2.5.2", true, pick))
 	if rec.Code != http.StatusCreated {
-		t.Fatalf("third version: %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("creating v2.5.2 as current: %d %s", rec.Code, rec.Body.String())
 	}
-	third := decodeVersion(t, rec)
-	// Nothing moved anywhere, so there is nothing to review.
-	if third.ReviewStatus != domain.ProjectVersionReviewSkipped || !strings.Contains(third.Summary, "没有代码变更") {
-		t.Fatalf("third version = %s %q, want skipped because nothing changed", third.ReviewStatus, third.Summary)
+	current := decodeVersion(t, rec)
+	waitVersionRunning(t, fx, current.ID)
+
+	// The review reads the version's refs, so they may not move from under it, whichever form the
+	// change comes through. The repository stays where it is.
+	rec = fx.doReq(http.MethodPatch, repos+"/"+fx.repo.ID, fx.admin, `{"prod_branch":"patch"}`)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "分析正在进行") || !strings.Contains(rec.Body.String(), "v2.5.2") {
+		t.Fatalf("switching a branch during the review: %d %s, want 409 naming the version", rec.Code, rec.Body.String())
 	}
-	if len(third.RepoRefs) != 2 {
-		t.Fatalf("third version repo refs = %+v, want both repositories", third.RepoRefs)
+	form := fmt.Sprintf(`{"name":"renamed","url":%q,"prod_branch":"patch","auth_type":"none"}`, fx.repo.URL)
+	rec = fx.doReq(http.MethodPut, repos+"/"+fx.repo.ID, fx.admin, form)
+	if rec.Code != http.StatusConflict || repoBranch(t, fx, fx.repo.ID) != "v2.5.2" {
+		t.Fatalf("saving the repository form during the review: %d %s, branch %q; want 409 and no change", rec.Code, rec.Body.String(), repoBranch(t, fx, fx.repo.ID))
 	}
-	if r := third.RepoRefs[0]; r.RepoID != "r1" || r.Commit != fx.fixSHA || r.FromCommit != fx.fixSHA || r.CommitCount != 0 {
-		t.Fatalf("backend in the third version = %+v, want it carried over unchanged", r)
+
+	close(model.hold)
+	if reviewed := waitProjectVersionReview(t, fx, current.ID); reviewed.ReviewStatus != domain.ProjectVersionReviewCompleted {
+		t.Fatalf("review after the hold = %s %q", reviewed.ReviewStatus, reviewed.ReviewError)
+	}
+	rec = fx.doReq(http.MethodPatch, repos+"/"+fx.repo.ID, fx.admin, `{"prod_branch":"patch"}`)
+	if rec.Code != http.StatusOK || repoBranch(t, fx, fx.repo.ID) != "patch" {
+		t.Fatalf("switching a branch after the review: %d %s", rec.Code, rec.Body.String())
+	}
+	if reviewed := waitProjectVersionReview(t, fx, current.ID); reviewed.ReviewStatus != domain.ProjectVersionReviewCompleted {
+		t.Fatalf("review after the switch = %s %q", reviewed.ReviewStatus, reviewed.ReviewError)
+	}
+}
+
+func TestProjectVersions_RepoAddedLaterJoinsTheCurrentVersion(t *testing.T) {
+	fx, _, _ := newVersionFixture(t, true)
+	ctx := t.Context()
+	base := "/api/v1/projects/" + fx.prj.ID + "/versions"
+	repos := "/api/v1/projects/" + fx.prj.ID + "/repos"
+	if rec := fx.doReq(http.MethodPost, base, fx.admin, versionBody("v2.5.1", false, map[string]string{"repo_id": fx.repo.ID, "ref": "v2.5.1"})); rec.Code != http.StatusCreated {
+		t.Fatalf("creating v2.5.1: %d %s", rec.Code, rec.Body.String())
+	}
+	addRepo := func(branch string) string {
+		t.Helper()
+		body := fmt.Sprintf(`{"name":"frontend","url":%q,"prod_branch":%q,"auth_type":"none"}`, fx.repo.URL, branch)
+		rec := fx.doReq(http.MethodPost, repos, fx.admin, body)
+		var r domain.ProjectRepo
+		if rec.Code != http.StatusCreated || json.Unmarshal(rec.Body.Bytes(), &r) != nil {
+			t.Fatalf("adding the repository: %d %s", rec.Code, rec.Body.String())
+		}
+		return r.ID
+	}
+	refsOfCurrent := func() []domain.ProjectVersionRepo {
+		t.Helper()
+		versions, err := fx.st.ListProjectVersions(ctx, fx.prj.ID)
+		if err != nil || len(versions) != 1 {
+			t.Fatalf("versions = %+v, err=%v", versions, err)
+		}
+		return versions[0].RepoRefs
+	}
+
+	// A repository added while a version is current gets its place in that version, with the commit its
+	// branch resolves to. The earlier versions, of which there are none here, are records and stay.
+	frontendID := addRepo("main")
+	refs := refsOfCurrent()
+	if len(refs) != 2 || refs[0].RepoName != "backend" || refs[0].Ref != "v2.5.1" || refs[1].RepoID != frontendID || refs[1].Ref != "main" || refs[1].Commit != fx.fixSHA || refs[1].FromCommit != "" {
+		t.Fatalf("current version after the repository was added = %+v, want backend then frontend at main", refs)
+	}
+	// The next version cannot leave it out.
+	rec := fx.doReq(http.MethodPost, base, fx.admin, versionBody("v2.5.2", false, map[string]string{"repo_id": fx.repo.ID, "ref": "v2.5.2"}))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "frontend") {
+		t.Fatalf("a version leaving out the added repository: %d %s, want 400 naming frontend", rec.Code, rec.Body.String())
+	}
+
+	// Deleting the repository leaves the version as it was recorded; adding one under the same name
+	// again gives it the old one's place, with its own branch.
+	if rec := fx.doReq(http.MethodDelete, repos+"/"+frontendID, fx.admin, ""); rec.Code != http.StatusOK {
+		t.Fatalf("deleting the repository: %d %s", rec.Code, rec.Body.String())
+	}
+	if refs = refsOfCurrent(); len(refs) != 2 {
+		t.Fatalf("current version after the repository was deleted = %+v, want its two records", refs)
+	}
+	frontendID = addRepo("patch")
+	refs = refsOfCurrent()
+	if len(refs) != 2 || refs[1].RepoID != frontendID || refs[1].Ref != "patch" || refs[1].Commit != fx.patchSHA || repoBranch(t, fx, frontendID) != "patch" {
+		t.Fatalf("current version after the repository was re-added = %+v, want frontend on the patch branch", refs)
+	}
+}
+
+func TestProjectVersions_ConcurrentBranchSwitchesBothLand(t *testing.T) {
+	fx, _, _ := newVersionFixture(t, true)
+	ctx := t.Context()
+	now := time.Now().UTC()
+	other := &domain.ProjectRepo{ID: "r2", ProjectID: fx.prj.ID, Name: "frontend", URL: fx.repo.URL, ProdBranch: "main", AuthType: domain.RepoAuthNone, CreatedAt: now, UpdatedAt: now}
+	if err := fx.st.CreateProjectRepo(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	base := "/api/v1/projects/" + fx.prj.ID + "/versions"
+	repos := "/api/v1/projects/" + fx.prj.ID + "/repos"
+	rec := fx.doReq(http.MethodPost, base, fx.admin, versionBody("v2.5.1", false,
+		map[string]string{"repo_id": fx.repo.ID, "ref": "v2.5.1"}, map[string]string{"repo_id": other.ID, "ref": "main"}))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("creating the first version: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Two repositories switch branch at the same time. Each switch reads the current version, fetches a
+	// mirror and writes the version back, so without care the second write would carry the first
+	// repository's old ref and undo it.
+	switches := []struct{ repoID, branch, want string }{
+		{fx.repo.ID, "patch", fx.patchSHA},
+		{other.ID, "v2.5.1", fx.oldSHA},
+	}
+	start := make(chan struct{})
+	codes := make(chan int, len(switches))
+	for _, sw := range switches {
+		go func() {
+			<-start
+			codes <- fx.doReq(http.MethodPatch, repos+"/"+sw.repoID, fx.admin, fmt.Sprintf(`{"prod_branch":%q}`, sw.branch)).Code
+		}()
+	}
+	close(start)
+	for range switches {
+		if code := <-codes; code != http.StatusOK {
+			t.Fatalf("a branch switch answered %d, want 200", code)
+		}
+	}
+
+	versions, err := fx.st.ListProjectVersions(ctx, fx.prj.ID)
+	if err != nil || len(versions) != 1 || len(versions[0].RepoRefs) != 2 {
+		t.Fatalf("versions = %+v, err=%v; want one version with two repositories", versions, err)
+	}
+	for i, sw := range switches {
+		if ref := versions[0].RepoRefs[i]; ref.RepoID != sw.repoID || ref.Ref != sw.branch || ref.Commit != sw.want {
+			t.Fatalf("repository %s in the current version = %+v, want %s at %s", sw.repoID, ref, sw.branch, sw.want)
+		}
+		if branch := repoBranch(t, fx, sw.repoID); branch != sw.branch {
+			t.Fatalf("repository %s is listed on %q, want %q", sw.repoID, branch, sw.branch)
+		}
 	}
 }

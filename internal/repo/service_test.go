@@ -214,6 +214,43 @@ func TestService_MirrorAndSnapshot(t *testing.T) {
 	}
 }
 
+// The default branch of a repository is whatever the current version holds for it, which may be a tag or
+// a commit: the mirror, the worktree and the release review all have to read it.
+func TestService_DefaultBranchCanBeATagOrACommit(t *testing.T) {
+	ctx := context.Background()
+	src := initSourceRepo(t, "src-backend", "main")
+	first := commitFile(t, src, "AGENTS.md", "# Backend Guide\n", "init")
+	if _, err := runGit(ctx, src, "tag", "v1.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	second := commitFile(t, src, "order/service.go", "package order\n", "add order service")
+
+	svc := NewService(t.TempDir())
+	for _, tc := range []struct{ branch, want string }{{"v1.0.0", first}, {second, second}, {"main", second}} {
+		cfg := Config{Name: "backend", URL: src, ProdBranch: tc.branch}
+		if synced, err := svc.SyncMirror(ctx, "ERP", cfg); err != nil || synced != tc.want {
+			t.Fatalf("SyncMirror with default branch %q = %q, %v; want %s", tc.branch, synced, err, tc.want)
+		}
+		if snap, err := svc.Snapshot(ctx, "ERP", cfg); err != nil || snap != tc.want {
+			t.Fatalf("Snapshot with default branch %q = %q, %v; want %s", tc.branch, snap, err, tc.want)
+		}
+		if _, commit, err := svc.EnsureWorktree(ctx, "ERP", "backend", tc.branch); err != nil || commit != tc.want {
+			t.Fatalf("EnsureWorktree with default branch %q = %q, %v; want %s", tc.branch, commit, err, tc.want)
+		}
+		if state, err := svc.InspectBranch(ctx, "ERP", "backend", tc.branch); err != nil || state.Commit != tc.want {
+			t.Fatalf("InspectBranch with default branch %q = %+v, %v; want %s", tc.branch, state, err, tc.want)
+		}
+	}
+
+	// A name that is neither a branch nor a tag is missing, even when its digits are the start of a commit.
+	for _, branch := range []string{"no-such-branch", "2026", second[:8]} {
+		cfg := Config{Name: "backend", URL: src, ProdBranch: branch}
+		if _, err := svc.Snapshot(ctx, "ERP", cfg); !errors.Is(err, ErrRefNotFound) {
+			t.Fatalf("Snapshot with default branch %q: %v; want ErrRefNotFound", branch, err)
+		}
+	}
+}
+
 func TestService_EnsureWorktreeIsSharedAndFollowsBranch(t *testing.T) {
 	ctx := context.Background()
 	src := initSourceRepo(t, "src-backend", "prod")

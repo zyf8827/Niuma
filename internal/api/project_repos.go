@@ -116,8 +116,26 @@ func (s *Server) handleCreateProjectRepo(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusInternalServerError, "无法创建代码仓库")
 		return
 	}
-	go s.syncConfiguredRepo(context.WithoutCancel(r.Context()), prj.Key, projectID, repo.ID)
+	if !s.addRepoToCurrentVersion(r.Context(), prj, repo) {
+		go s.syncConfiguredRepo(context.WithoutCancel(r.Context()), prj.Key, projectID, repo.ID)
+	}
 	writeJSON(w, http.StatusCreated, repo)
+}
+
+// writeRepoBranchError answers a failed attempt to save a repository together with its default branch: a
+// branch that may not change while the current version is reviewed, a name another repository has, or a
+// repository that is gone. Anything else is message, for a store that could not save.
+func writeRepoBranchError(w http.ResponseWriter, err error, message string) {
+	switch {
+	case errors.Is(err, errVersionReviewInFlight):
+		writeErr(w, http.StatusConflict, err.Error())
+	case errors.Is(err, store.ErrConflict):
+		writeErr(w, http.StatusConflict, "该项目下已存在同名代码仓库")
+	case errors.Is(err, store.ErrNotFound):
+		writeErr(w, http.StatusNotFound, "代码仓库不存在")
+	default:
+		writeErr(w, http.StatusInternalServerError, message)
+	}
 }
 
 func (s *Server) handleUpdateProjectRepo(w http.ResponseWriter, r *http.Request) {
@@ -163,6 +181,7 @@ func (s *Server) handleUpdateProjectRepo(w http.ResponseWriter, r *http.Request)
 	} else if sVal := strings.TrimSpace(body.Secret); sVal != "" {
 		secret = sVal
 	}
+	branchChanged := branch != existing.ProdBranch
 	existing.Name = name
 	existing.Description = strings.TrimSpace(body.Description)
 	existing.URL = repoURL
@@ -173,16 +192,30 @@ func (s *Server) handleUpdateProjectRepo(w http.ResponseWriter, r *http.Request)
 	existing.HasSecret = secret != ""
 	existing.UpdatedAt = time.Now().UTC()
 
-	if err := s.store.UpdateProjectRepo(r.Context(), existing); err != nil {
-		if errors.Is(err, store.ErrConflict) {
-			writeErr(w, http.StatusConflict, "该项目下已存在同名代码仓库")
+	if !branchChanged {
+		if err := s.store.UpdateProjectRepo(r.Context(), existing); err != nil {
+			writeRepoBranchError(w, err, "无法更新代码仓库")
 			return
 		}
-		writeErr(w, http.StatusInternalServerError, "无法更新代码仓库")
+		if prj, err := s.store.GetProject(r.Context(), projectID); err == nil {
+			go s.syncConfiguredRepo(context.WithoutCancel(r.Context()), prj.Key, projectID, repoID)
+		}
+		writeJSON(w, http.StatusOK, existing)
 		return
 	}
-	if prj, err := s.store.GetProject(r.Context(), projectID); err == nil {
-		go s.syncConfiguredRepo(context.WithoutCancel(r.Context()), prj.Key, projectID, repoID)
+	// A branch that changed goes through the current version when the project has one.
+	prj, err := s.store.GetProject(r.Context(), projectID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeErr(w, http.StatusNotFound, "项目不存在")
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, "无法读取项目")
+		return
+	}
+	if err := s.saveRepoDefaultBranch(r.Context(), prj, existing); err != nil {
+		writeRepoBranchError(w, err, "代码仓库已保存，但默认分支未能同步到当前版本，请重新保存")
+		return
 	}
 	writeJSON(w, http.StatusOK, existing)
 }
@@ -279,6 +312,8 @@ func (s *Server) handleListProjectRepoBranches(w http.ResponseWriter, r *http.Re
 
 // handleUpdateProjectRepoBranch switches the default branch on its own. Switching is routine, and the form of
 // the full update carries the credentials, which have nothing to do with a branch and are left untouched here.
+// While the project has a current version, the branch is that version's ref for the repository, so the
+// version follows the switch.
 func (s *Server) handleUpdateProjectRepoBranch(w http.ResponseWriter, r *http.Request) {
 	projectID := chi.URLParam(r, "id")
 	repoID := chi.URLParam(r, "repo_id")
@@ -307,16 +342,18 @@ func (s *Server) handleUpdateProjectRepoBranch(w http.ResponseWriter, r *http.Re
 	if branch != existing.ProdBranch {
 		existing.ProdBranch = branch
 		existing.UpdatedAt = time.Now().UTC()
-		if err := s.store.UpdateProjectRepo(r.Context(), existing); err != nil {
+		prj, err := s.store.GetProject(r.Context(), projectID)
+		if err != nil {
 			if errors.Is(err, store.ErrNotFound) {
-				writeErr(w, http.StatusNotFound, "代码仓库不存在")
+				writeErr(w, http.StatusNotFound, "项目不存在")
 				return
 			}
-			writeErr(w, http.StatusInternalServerError, "无法更新代码仓库")
+			writeErr(w, http.StatusInternalServerError, "无法读取项目")
 			return
 		}
-		if prj, err := s.store.GetProject(r.Context(), projectID); err == nil {
-			go s.syncConfiguredRepo(context.WithoutCancel(r.Context()), prj.Key, projectID, repoID)
+		if err := s.saveRepoDefaultBranch(r.Context(), prj, existing); err != nil {
+			writeRepoBranchError(w, err, "无法更新代码仓库")
+			return
 		}
 	}
 	writeJSON(w, http.StatusOK, existing)

@@ -321,6 +321,7 @@ func (m *MemoryStore) ListProjectRepos(_ context.Context, projectID string) ([]*
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
+	followVersion(out, m.currentVersionRefsLocked(projectID))
 	return out, nil
 }
 
@@ -333,6 +334,7 @@ func (m *MemoryStore) GetProjectRepo(_ context.Context, projectID, repoID string
 	}
 	cp := *r
 	cp.HasSecret = cp.Secret != ""
+	followVersion([]*domain.ProjectRepo{&cp}, m.currentVersionRefsLocked(projectID))
 	return &cp, nil
 }
 

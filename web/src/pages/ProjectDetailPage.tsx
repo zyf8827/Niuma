@@ -905,13 +905,9 @@ export function ProjectDetailPage() {
 
       {pane('knowledge', <ProjectKBPanel projectId={projectId} projectKey={project.key} />)}
 
-      {pane(
-        'repos',
-        <>
-          <ProjectReposPanel projectId={projectId} readonly={!isSuperAdmin} />
-          <ProjectVersionsPanel projectId={projectId} readonly={!isSuperAdmin} />
-        </>,
-      )}
+      {pane('repos', <ProjectReposPanel projectId={projectId} readonly={!isSuperAdmin} />)}
+
+      {pane('versions', <ProjectVersionsPanel projectId={projectId} readonly={!isSuperAdmin} />)}
 
       {/* Settings sections share a persistent left menu, like the system settings page. The
           wrapper stays mounted on object sections (hidden) so visited panes keep unsaved

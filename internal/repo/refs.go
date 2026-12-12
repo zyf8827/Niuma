@@ -28,32 +28,21 @@ var (
 const maxRangeCommits = 500
 
 // ResolveRef returns the commit that ref points at in the local mirror. ref is a branch name, a tag
-// name or a commit hash. A name is only ever looked up under refs/heads/ and refs/tags/, and a hash
-// has to be hex, so neither can be read as a git option or as a wider revision expression. Branches
-// and tags win over an abbreviated hash of the same spelling, as they do in git.
+// name or a commit hash written out in full, read the way a repository's default branch is (see
+// mirrorCommit).
 func (s *Service) ResolveRef(ctx context.Context, projectKey, repoName, ref string) (string, error) {
-	name := strings.TrimSpace(ref)
 	mirror := s.mirrorPath(projectKey, repoName)
-	if validRefName(name) {
-		for _, prefix := range []string{"refs/heads/", "refs/tags/"} {
-			commit, err := mirrorRevParse(ctx, mirror, prefix+name+"^{commit}")
-			if err == nil {
-				return commit, nil
-			}
-			if ctx.Err() != nil {
-				return "", ctx.Err()
-			}
+	// An empty ref names nothing, where an empty default branch means main.
+	if strings.TrimSpace(ref) == "" {
+		return "", fmt.Errorf("%w: %q", ErrRefNotFound, "")
+	}
+	commit, err := mirrorCommit(ctx, mirror, ref)
+	if errors.Is(err, ErrRefNotFound) {
+		if _, statErr := os.Stat(mirror); statErr != nil {
+			return "", fmt.Errorf("%w: %q, repository mirror is not synchronized yet", ErrRefNotFound, strings.TrimSpace(ref))
 		}
 	}
-	if validGitObjectName(name) {
-		if commit, err := mirrorRevParse(ctx, mirror, name+"^{commit}"); err == nil {
-			return commit, nil
-		}
-	}
-	if _, err := os.Stat(mirror); err != nil {
-		return "", fmt.Errorf("%w: %q, repository mirror is not synchronized yet", ErrRefNotFound, name)
-	}
-	return "", fmt.Errorf("%w: %q", ErrRefNotFound, name)
+	return commit, err
 }
 
 // Commit is one commit of a version range, laid out for a model to read.

@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { EditOutlined } from '@ant-design/icons';
+import { Link } from 'react-router-dom';
 import {
   Alert,
   Button,
@@ -22,9 +23,11 @@ import type { ColumnsType } from 'antd/es/table';
 import type { DefaultOptionType } from 'antd/es/select';
 import { useState, type CSSProperties, type ReactNode } from 'react';
 import { api } from '../api/client';
+import { projectSectionPath } from '../layouts/projectSections';
 import type {
   ProjectRepo,
   ProjectRepoInput,
+  ProjectVersion,
   RepoAuthType,
   RepoBranch,
   RepoBranchList,
@@ -226,12 +229,14 @@ function BranchSourceNote({ branches, onReload, idle }: BranchSourceNoteProps) {
 interface RepoBranchModalProps {
   projectId: string;
   repo: ProjectRepo;
+  // The version the repositories follow. While there is one, the default branch is its ref for the repository.
+  currentVersion?: ProjectVersion;
   onClose: () => void;
 }
 
 // Switching the default branch is routine, so it has an entry of its own: the remote is asked with the saved
 // address and credentials, and nothing else about the repository can be changed here.
-function RepoBranchModal({ projectId, repo, onClose }: RepoBranchModalProps) {
+function RepoBranchModal({ projectId, repo, currentVersion, onClose }: RepoBranchModalProps) {
   const qc = useQueryClient();
   // The parent unmounts the dialog once it has faded out, so that the next one starts clean.
   const [open, setOpen] = useState(true);
@@ -253,6 +258,8 @@ function RepoBranchModal({ projectId, repo, onClose }: RepoBranchModalProps) {
     onSuccess: (saved) => {
       message.success(`已将「${saved.name}」的默认分支切换为 ${saved.prod_branch}`);
       void qc.invalidateQueries({ queryKey: ['project-repos', projectId] });
+      // The current version holds the branch too, so its listing shows the new one.
+      void qc.invalidateQueries({ queryKey: ['project-versions', projectId] });
       setOpen(false);
     },
     onError: (e: Error) => message.error(e.message),
@@ -273,7 +280,14 @@ function RepoBranchModal({ projectId, repo, onClose }: RepoBranchModalProps) {
     >
       <Typography.Paragraph type="secondary">
         「{repo.name}」当前的默认分支是 <Typography.Text code>{current}</Typography.Text>
-        。切换后，工单 Agent 下次排查时读取新分支的最新代码。
+        {currentVersion ? (
+          <>
+            ，来自当前版本 <Typography.Text strong>{currentVersion.version}</Typography.Text>
+            。切换后，当前版本里这个仓库的版本一并更新，工单 Agent 下次排查时读取新分支的最新代码；新分支带来新的代码变更时，该版本会重新分析。
+          </>
+        ) : (
+          '。切换后，工单 Agent 下次排查时读取新分支的最新代码。'
+        )}
       </Typography.Paragraph>
       <Select
         showSearch
@@ -368,6 +382,15 @@ export function ProjectReposPanel({ projectId, readonly = false }: ProjectReposP
     enabled: projectId.length > 0,
     refetchInterval: 60_000,
   });
+
+  // The version the repositories follow. While there is one, the default branch of a repository is its ref
+  // in that version, and the two change together.
+  const versions = useQuery({
+    queryKey: ['project-versions', projectId],
+    queryFn: () => api.listProjectVersions(projectId),
+    enabled: projectId.length > 0,
+  });
+  const currentVersion = versions.data?.items.find((item) => item.is_current);
 
   // Read on demand only: the request carries whatever the form holds, a typed secret included.
   const formBranches = useQuery({
@@ -564,9 +587,17 @@ export function ProjectReposPanel({ projectId, readonly = false }: ProjectReposP
   return (
     <div>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 16, marginBottom: 12 }}>
-        <Typography.Text type="secondary">
-          登记项目关联的 Git 仓库、默认分支和访问方式。
-        </Typography.Text>
+        <div style={{ minWidth: 0 }}>
+          <Typography.Text type="secondary">登记项目关联的 Git 仓库、默认分支和访问方式。</Typography.Text>
+          {currentVersion && (
+            <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12 }}>
+              当前版本 <Typography.Text strong>{currentVersion.version}</Typography.Text>
+              ：各仓库的默认分支跟随当前版本，在这里切换分支会同步更新
+              <Link to={projectSectionPath(projectId, 'versions')}>版本迭代</Link>
+              里对应的引用。
+            </Typography.Text>
+          )}
+        </div>
         {!readonly && (
           <Button type="primary" style={{ flex: 'none' }} onClick={openCreate}>
             添加仓库
@@ -592,7 +623,9 @@ export function ProjectReposPanel({ projectId, readonly = false }: ProjectReposP
         />
       </Card>
 
-      {branchRepo && <RepoBranchModal projectId={projectId} repo={branchRepo} onClose={() => setBranchRepo(null)} />}
+      {branchRepo && (
+        <RepoBranchModal projectId={projectId} repo={branchRepo} currentVersion={currentVersion} onClose={() => setBranchRepo(null)} />
+      )}
 
       <Modal
         title={editing ? '编辑仓库' : '添加仓库'}
